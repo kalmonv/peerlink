@@ -1,0 +1,55 @@
+// Verificado com tsc (npm run test:types): deve compilar sem erros.
+import Peerlink, { PeerlinkError, type PeerHandle, type MessageData } from 'peerlink';
+
+const p = new Peerlink({
+  identifier: 'sala',
+  secret: 'segredo',
+  rtcConfig: { iceServers: [{ urls: 'turn:turn.exemplo.com:3478', username: 'u', credential: 'c' }] },
+  fileOptions: { maxFileSize: 1024 },
+});
+
+p.on('peerconnect', async (peer: PeerHandle) => {
+  const latency: number = peer.latency;
+  const [, reply, next] = await p.send<{ ok: boolean }>(peer, { q: 1 }, { awaitReply: true });
+  if (reply?.ok && next) await next.reply('ok');
+  await peer.respond(new Uint8Array([1, 2]));
+  peer.once('close', () => console.log('fechou', latency));
+  void p.sendMedia(peer, new MediaStream());
+});
+
+p.on('msg', (_peer, msg: MessageData) => { void msg.reply(msg.data); });
+p.on('trackerwarning', (err) => { const code: string = err.code; void code; });
+p.on('error', (err) => {
+  if (err instanceof PeerlinkError && err.code === 'AUTH_FAILED') console.log(err.peerId);
+});
+p.on('file', async (_peer, offer) => {
+  const size: number | null = offer.size;
+  const incoming = await offer.accept();
+  incoming.on('progress', ({ received, total }) => console.log(received, total, size));
+  const blob: Blob = await incoming.blob();
+  void blob;
+});
+p.on('stream', async (_peer, readable, meta) => { await readable.getReader().read(); void meta; });
+p.on('media', (_peer, stream) => { const s: MediaStream = stream; void s; });
+
+const handler = () => {};
+p.once('peerclose', handler);
+p.off('peerclose', handler);
+
+async function sendAll(peer: PeerHandle) {
+  const tx = p.sendFile(peer, new File(['x'], 'a.txt'), { hash: true, signal: AbortSignal.timeout(1000) });
+  tx.on('progress', ({ sent, speed }) => console.log(sent, speed)).on('done', () => {});
+  await tx.promise;
+  const ws = await p.createStream(peer, { label: 'log' });
+  await ws.getWriter().close();
+  await p.setIdentifier('outra');
+  const peers: Map<string, PeerHandle> = await p.requestMorePeers();
+  void peers;
+}
+void sendAll;
+await p.start();
+
+// @ts-expect-error evento inexistente
+p.on('nao-existe', () => {});
+// @ts-expect-error helpers de stream do Node não existem no entry do browser
+import('peerlink').then(m => m.toNodeReadable);

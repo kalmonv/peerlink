@@ -1,47 +1,271 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <title>Peerlink Browser Test Runner</title>
+  <title>Peerlink — teste no browser</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+    #status { font-size: 1.2rem; font-weight: 600; padding: .6rem .9rem; border-radius: 6px; background: #eef; }
+    #status[data-result="pass"] { background: #e3f6e5; color: #1b5e20; }
+    #status[data-result="fail"] { background: #fde7e7; color: #b71c1c; }
+    table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+    td { padding: .35rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
+    td.r { width: 2rem; text-align: center; }
+    td.t { width: 6rem; text-align: right; color: #777; font-variant-numeric: tabular-nums; }
+    .err { color: #b71c1c; font-size: .9em; white-space: pre-wrap; }
+    pre { background: #f6f6f6; padding: .6rem; max-height: 220px; overflow: auto; font-size: .85em; }
+    code { background: #f2f2f2; padding: 0 .25rem; border-radius: 3px; }
+  </style>
 </head>
 <body>
-  <h1>Peerlink Browser Test</h1>
-  <div id="status">Starting...</div>
-  <pre id="output"></pre>
+  <h1>Peerlink — teste no browser</h1>
+  <p>
+    Duas instâncias do Peerlink nesta página se descobrem pelo tracker local e conversam por
+    WebRTC nativo do browser. Rode com <code>npm run testweb</code>.
+    Outro tracker: <code>?tracker=wss://…</code>.
+  </p>
+  <div id="status">Iniciando…</div>
+  <table id="results"></table>
+  <h3>Log</h3>
+  <pre id="log"></pre>
 
   <script type="module">
     import Peerlink from '../src/browser.js';
 
+    const params = new URLSearchParams(location.search);
+    // Porta injetada pelo plugin do vite.config.js (PEERLINK_TRACKER_PORT, padrão 8000)
+    const trackerPort = Number('__PEERLINK_TRACKER_PORT__') || 8000;
+    const trackerUrl = params.get('tracker') || `ws://${location.hostname}:${trackerPort}`;
+    // Sala única por execução: peers de execuções anteriores não interferem.
+    // (crypto.randomUUID só existe em contexto seguro; getRandomValues funciona também via http:// na rede local)
+    const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+    const identifier = 'peerlink-browser-test-' + randomId();
+
     const statusEl = document.getElementById('status');
-    const outEl = document.getElementById('output');
-    function log(msg) {
-      outEl.textContent += msg + '\n';
+    const resultsEl = document.getElementById('results');
+    const logEl = document.getElementById('log');
+    const log = (msg) => { logEl.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`; };
+    const setStatus = (text, result) => {
+      statusEl.textContent = text;
+      if (result) statusEl.dataset.result = result;
+    };
+
+    const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+    const withTimeout = (promise, ms, what) => Promise.race([
+      promise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error(`timeout (${ms} ms): ${what}`)), ms)),
+    ]);
+    const randomBytes = (n) => {
+      const out = new Uint8Array(n);
+      for (let i = 0; i < n; i += 65536) crypto.getRandomValues(out.subarray(i, Math.min(n, i + 65536)));
+      return out;
+    };
+    const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+    const results = [];
+    async function run(name, fn, ms = 15000) {
+      const row = resultsEl.insertRow();
+      row.insertCell().className = 'r';
+      const nameCell = row.insertCell();
+      nameCell.textContent = name;
+      const timeCell = row.insertCell();
+      timeCell.className = 't';
+      row.cells[0].textContent = '⏳';
+      const t0 = performance.now();
+      try {
+        await withTimeout(fn(), ms, name);
+        row.cells[0].textContent = '✅';
+        results.push({ name, ok: true });
+      } catch (err) {
+        row.cells[0].textContent = '❌';
+        const e = document.createElement('div');
+        e.className = 'err';
+        e.textContent = `${err.code ? err.code + ': ' : ''}${err.message}`;
+        nameCell.appendChild(e);
+        results.push({ name, ok: false, error: String(err.message) });
+        log(`FALHOU ${name}: ${err.stack || err}`);
+      }
+      timeCell.textContent = `${Math.round(performance.now() - t0)} ms`;
     }
 
-    const identifier = 'browser-test-room-' + (location.hash || 'default');
-    const p = new Peerlink({
-      identifier,
-      trackers: ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev']
-    });
+    const make = (label) => {
+      const p = new Peerlink({ identifier, trackers: [trackerUrl] });
+      p.on('trackerwarning', (err) => log(`${label} aviso do tracker: ${err?.message ?? err}`));
+      p.on('error', (err) => log(`${label} erro: ${err.code || ''} ${err.message}`));
+      return p;
+    };
 
-    p.on('trackerconnect', (tr) => log('Tracker connected: ' + tr));
-    p.on('peerconnect', async (peer) => {
-      statusEl.textContent = 'Connected to peer ' + peer.id;
-      log('Peer connected: ' + peer.id);
-      
-      const [_, reply] = await p.send(peer, 'hello from browser', { awaitReply: true });
-      log('Received reply: ' + reply);
-    });
+    const a = make('A');
+    const b = make('B');
+    let peerAB; // visão de A sobre B
+    let peerBA; // visão de B sobre A
 
-    p.on('msg', async (peer, msg) => {
-      log('Got msg: ' + msg.data);
-      await msg.reply('echo: ' + msg.data);
-    });
+    try {
+      log(`Tracker: ${trackerUrl}`);
+      log(`Sala: ${identifier}`);
 
-    p.start().then(() => {
-      statusEl.textContent = 'Waiting for peer... Open this page in another tab.';
-    });
+      await run('Descoberta pelo tracker e conexão WebRTC nos dois lados', async () => {
+        const connected = Promise.all([
+          new Promise(r => a.once('peerconnect', r)),
+          new Promise(r => b.once('peerconnect', r)),
+        ]);
+        await Promise.all([a.start(), b.start()]);
+        [peerAB, peerBA] = await connected;
+        assert(peerAB.id === b.id && peerBA.id === a.id, 'ids dos peers não conferem');
+        assert(a.peers.size === 1 && b.peers.size === 1, 'deduplicação: deveria haver 1 peer de cada lado');
+        log(`Conectados: A=${a.id.slice(0, 8)}… B=${b.id.slice(0, 8)}…`);
+      }, 30000);
+
+      if (!peerAB) throw new Error('sem conexão: testes seguintes não podem rodar');
+
+      // B responde a tudo que começar com "ping"
+      b.on('msg', (_, m) => {
+        if (typeof m.data === 'string' && m.data.startsWith('ping')) m.reply('pong:' + m.data);
+      });
+
+      await run('Mensagem com resposta (awaitReply)', async () => {
+        const [, reply] = await a.send(peerAB, 'ping-1', { awaitReply: true });
+        assert(reply === 'pong:ping-1', `resposta inesperada: ${reply}`);
+      });
+
+      await run('Mensagem JSON e binária com confirmação de entrega', async () => {
+        const got = [];
+        const handler = (_, m) => { if (m.data?.kind || m.data instanceof Uint8Array) got.push(m.data); };
+        b.on('msg', handler);
+        await a.send(peerAB, { kind: 'json', n: 42 });
+        await a.send(peerAB, new Uint8Array([1, 2, 3]));
+        b.off('msg', handler);
+        assert(got[0]?.n === 42, 'JSON não chegou');
+        assert(sameBytes(got[1], new Uint8Array([1, 2, 3])), 'binário não chegou');
+      });
+
+      await run('Conversa encadeada (msg.reply com awaitReply)', async () => {
+        const handler = async (_, m) => {
+          if (m.data !== 'nome?') return;
+          const [, q2, m2] = await m.reply('Ana', { awaitReply: true });
+          if (q2 === 'idade?') await m2.reply(30);
+        };
+        b.on('msg', handler);
+        const [, nome, m1] = await a.send(peerAB, 'nome?', { awaitReply: true });
+        const [, idade] = await m1.reply('idade?', { awaitReply: true });
+        b.off('msg', handler);
+        assert(nome === 'Ana' && idade === 30, `conversa inesperada: ${nome}, ${idade}`);
+      });
+
+      await run('Mensagem de 2 MB (fragmentação + janela de créditos)', async () => {
+        const big = 'x'.repeat(2 * 1024 * 1024);
+        const got = new Promise(r => {
+          const h = (_, m) => { if (typeof m.data === 'string' && m.data.length === big.length) { b.off('msg', h); r(m.data); } };
+          b.on('msg', h);
+        });
+        await a.send(peerAB, big);
+        assert((await got) === big, 'conteúdo divergente');
+      }, 30000);
+
+      await run('Arquivo de 5 MB (Blob) com SHA-256 incremental', async () => {
+        const data = randomBytes(5 * 1024 * 1024);
+        const file = new File([data], 'teste.bin', { type: 'application/octet-stream' });
+        const received = new Promise(r => b.once('file', async (_, offer) => {
+          assert(offer.name === 'teste.bin' && offer.size === data.length && offer.hash === true, 'oferta inesperada');
+          const incoming = await offer.accept();
+          r(new Uint8Array(await (await incoming.blob()).arrayBuffer()));
+        }));
+        let progressEvents = 0;
+        const tx = a.sendFile(peerAB, file);
+        tx.on('progress', () => progressEvents++);
+        await tx.promise; // resolve só após o receptor conferir tamanho e hash
+        assert(sameBytes(await received, data), 'bytes divergentes');
+        assert(progressEvents > 0, 'sem eventos de progresso');
+      }, 60000);
+
+      await run('Arquivo rejeitado pelo receptor', async () => {
+        b.once('file', (_, offer) => offer.reject('não quero'));
+        const tx = a.sendFile(peerAB, new Blob(['abc']), { name: 'x.txt' });
+        const err = await tx.promise.then(() => null, e => e);
+        assert(err?.code === 'REJECTED', `esperava REJECTED, veio ${err?.code}`);
+      });
+
+      await run('Dois streams simultâneos com consumidor lento (backpressure)', async () => {
+        const chunk = 64 * 1024, count = 24; // 1,5 MB por stream > janela de 512 KiB
+        const received = new Map();
+        const allDone = new Promise(resolve => {
+          b.on('stream', async (_, readable, meta) => {
+            const reader = readable.getReader();
+            let total = 0;
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              assert(value.every(v => v === meta.fill), `stream ${meta.label} misturou dados`);
+              total += value.length;
+              await new Promise(r => setTimeout(r, 5)); // consumidor lento
+            }
+            received.set(meta.label, total);
+            if (received.size === 2) resolve();
+          });
+        });
+        const write = async (label, fill) => {
+          const ws = await a.createStream(peerAB, { label, fill });
+          const w = ws.getWriter();
+          for (let i = 0; i < count; i++) await w.write(new Uint8Array(chunk).fill(fill));
+          await w.close(); // resolve quando o receptor confirma o fim
+        };
+        await Promise.all([write('s1', 1), write('s2', 2), allDone]);
+        assert(received.get('s1') === chunk * count && received.get('s2') === chunk * count, 'tamanhos divergentes');
+      }, 60000);
+
+      await run('Heartbeat mede a latência', async () => {
+        const t0 = performance.now();
+        while (peerAB.lastSeen < t0 || peerBA.lastSeen < t0) await new Promise(r => setTimeout(r, 200));
+        assert(peerAB.isAlive() && peerBA.isAlive(), 'peers deveriam estar vivos');
+        assert(Number.isFinite(peerAB.latency) && peerAB.latency >= 0, 'latência inválida');
+        log(`Latência A→B: ${peerAB.latency} ms`);
+      }, 15000);
+
+      await run('Sala com secret: autenticação HMAC + fingerprints DTLS', async () => {
+        const secret = 'segredo-' + randomId();
+        const sId = identifier + '-secret';
+        const c = new Peerlink({ identifier: sId, secret, trackers: [trackerUrl] });
+        const d = new Peerlink({ identifier: sId, secret, trackers: [trackerUrl] });
+        const errs = [];
+        c.on('error', e => errs.push(e)); d.on('error', e => errs.push(e));
+        try {
+          const connected = Promise.all([new Promise(r => c.once('peerconnect', r)), new Promise(r => d.once('peerconnect', r))]);
+          await Promise.all([c.start(), d.start()]);
+          const [pc, pd] = await connected;
+          assert(pc.authenticated && pd.authenticated, 'peer não autenticado');
+          // A prova só protege contra MITM se as fingerprints DTLS foram de fato lidas do SDP.
+          const fc = pc._fingerprints(), fd = pd._fingerprints();
+          assert(fc.local && fc.remote && fc.local === fd.remote && fc.remote === fd.local, 'fingerprints DTLS ausentes ou divergentes: ' + JSON.stringify({ fc, fd }));
+          log('Fingerprint DTLS de C: ' + fc.local.slice(0, 30) + '…');
+          const got = new Promise(r => d.once('msg', (_, m) => r(m.data)));
+          await c.send(pc, 'secreto');
+          assert((await got) === 'secreto', 'mensagem não chegou');
+          assert(errs.length === 0, 'erros: ' + errs.map(e => e.code + ' ' + e.message).join('; '));
+        } finally {
+          c.destroy(); d.destroy();
+        }
+      }, 30000);
+
+      await run('destroy() fecha o peer do outro lado', async () => {
+        const closed = new Promise(r => b.once('peerclose', r));
+        a.destroy();
+        await closed;
+        assert(a.peers.size === 0 && b.peers.size === 0, 'peers não foram removidos');
+      }, 40000);
+    } catch (err) {
+      log(`Interrompido: ${err.message}`);
+    } finally {
+      a.destroy();
+      b.destroy();
+      const failed = results.filter(r => !r.ok);
+      const ok = results.length > 0 && failed.length === 0;
+      setStatus(ok
+        ? `PASS — ${results.length} testes`
+        : `FAIL — ${failed.length} de ${results.length} falharam`, ok ? 'pass' : 'fail');
+      // Para automação (ex.: Playwright): window.__PEERLINK_RESULTS__
+      window.__PEERLINK_RESULTS__ = { ok, results };
+      log('Fim.');
+    }
   </script>
 </body>
 </html>
-

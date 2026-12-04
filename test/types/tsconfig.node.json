@@ -1,0 +1,14 @@
+{
+  // Consumidor Node (ESM .mts e CommonJS .cts), sem a lib DOM.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Node16",
+    "moduleResolution": "Node16",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": false
+  },
+  "files": ["node-esm.mts", "node-cjs.cts"]
+}

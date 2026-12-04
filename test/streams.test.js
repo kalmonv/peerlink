@@ -1,4 +1,5 @@
-import { test, expect, beforeAll, afterAll } from 'vitest';
+import { expect, beforeAll, afterAll } from 'vitest';
+import { e2eTest as test } from './helpers/wrtc.js';
 import { startLocalTracker } from './helpers/local-tracker.js';
 import Peerlink from '../src/node.js';
 
@@ -69,4 +70,3 @@ test('Destroy closes peers cleanly', async () => {
 
   p2.destroy();
 }, 25000);
-});

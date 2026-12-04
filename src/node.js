@@ -22,6 +22,8 @@ export default class Peerlink extends PeerlinkCore {
       cryptoAdapter: {
         sha1: async (str) => crypto.createHash('sha1').update(str).digest('hex'),
         sha256: async (u8) => crypto.createHash('sha256').update(u8).digest('hex'),
+        randomBytes: (n) => new Uint8Array(crypto.randomBytes(n)),
+        hmacSha256: async (key, message) => crypto.createHmac('sha256', key).update(message).digest('hex'),
         createHash: (algo) => crypto.createHash(algo)
       }
     });

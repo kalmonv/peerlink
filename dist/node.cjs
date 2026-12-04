@@ -1,0 +1,2043 @@
+"use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+Object.defineProperties(exports, { __esModule: { value: true }, [Symbol.toStringTag]: { value: "Module" } });
+const fs = require("node:fs");
+const node_stream = require("node:stream");
+const crypto = require("node:crypto");
+const Client = require("bittorrent-tracker");
+const reportAsync = (err) => {
+  setTimeout(() => {
+    throw err;
+  }, 0);
+};
+class Emitter {
+  constructor() {
+    this.events = /* @__PURE__ */ new Map();
+    this.onListenerError = null;
+  }
+  on(evt, cb) {
+    if (!this.events.has(evt)) this.events.set(evt, []);
+    this.events.get(evt).push(cb);
+    return this;
+  }
+  once(evt, cb) {
+    const fn = (...args) => {
+      this.off(evt, fn);
+      return cb(...args);
+    };
+    fn.listener = cb;
+    return this.on(evt, fn);
+  }
+  off(evt, cb) {
+    const evts = this.events.get(evt);
+    if (evts) this.events.set(evt, evts.filter((f) => f !== cb && f.listener !== cb));
+    return this;
+  }
+  listenerCount(evt) {
+    const evts = this.events.get(evt);
+    return evts ? evts.length : 0;
+  }
+  // Cada listener é isolado: uma exceção (ou Promise rejeitada) em um deles não
+  // impede os demais nem sobe para quem emitiu — tipicamente o handler de dados
+  // da conexão, que fecharia o peer.
+  emit(evt, ...args) {
+    const evts = this.events.get(evt);
+    if (!evts) return;
+    for (const cb of evts.slice()) {
+      try {
+        const result = cb(...args);
+        if (result && typeof result.then === "function") {
+          result.then(void 0, (err) => this._listenerFailed(err, evt));
+        }
+      } catch (err) {
+        this._listenerFailed(err, evt);
+      }
+    }
+  }
+  _listenerFailed(err, evt) {
+    if (this.onListenerError) {
+      try {
+        this.onListenerError(err, evt);
+        return;
+      } catch (e) {
+        err = e;
+      }
+    }
+    reportAsync(err);
+  }
+  removeAllListeners() {
+    this.events.clear();
+  }
+}
+const TYPES = {
+  MSG: 1,
+  MSG_REPLY: 2,
+  FILE_OFFER: 16,
+  FILE_ACCEPT: 17,
+  FILE_REJECT: 18,
+  FILE_DATA: 19,
+  FILE_END: 20,
+  STREAM_OPEN: 32,
+  STREAM_DATA: 33,
+  STREAM_END: 34,
+  // ACK: o receptor confirma que processou o canal (mensagem completa,
+  // arquivo verificado, fim de stream). Payload vazio.
+  CREDIT: 48,
+  ACK: 49,
+  ABORT: 63,
+  // Heartbeat (canal 0): PING leva um timestamp f64; PONG o devolve igual.
+  PING: 50,
+  PONG: 51,
+  MEDIA_INFO: 64,
+  RENEGOTIATE: 80,
+  // Handshake: os dois lados enviam HELLO; com `secret`, cada um prova o segredo
+  // com AUTH (HMAC sobre os nonces e as fingerprints DTLS). O peer de menor id
+  // (árbitro) responde HELLO_ACK quando aceita a conexão (deduplicação determinística).
+  HELLO: 153,
+  HELLO_ACK: 154,
+  AUTH: 155
+};
+const PROTOCOL_VERSION = 2;
+const MIN_PROTOCOL_VERSION = 2;
+const FLAGS = { NONE: 0, FIN: 1 };
+const HEADER_SIZE = 9;
+const MAX_PAYLOAD = 64 * 1024;
+function encodeFrame(type, flags, channelId, seq, payload) {
+  const buf = new Uint8Array(HEADER_SIZE + (payload ? payload.length : 0));
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  view.setUint8(0, type);
+  view.setUint8(1, flags);
+  view.setUint32(2, channelId, false);
+  view.setUint8(6, seq >> 16 & 255);
+  view.setUint8(7, seq >> 8 & 255);
+  view.setUint8(8, seq & 255);
+  if (payload) buf.set(payload, HEADER_SIZE);
+  return buf;
+}
+function decodeFrame(buf) {
+  if (buf.length < HEADER_SIZE) return null;
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const type = view.getUint8(0);
+  const flags = view.getUint8(1);
+  const channelId = view.getUint32(2, false);
+  const seq = view.getUint8(6) << 16 | view.getUint8(7) << 8 | view.getUint8(8);
+  const payload = buf.subarray(HEADER_SIZE);
+  return { type, flags, channelId, seq, payload };
+}
+class PeerlinkError extends Error {
+  constructor(code, message) {
+    super(message || code);
+    this.name = "PeerlinkError";
+    this.code = code;
+  }
+}
+class FlowController extends Emitter {
+  constructor(peerHandle, initialWindow = 512 * 1024) {
+    super();
+    this.peer = peerHandle;
+    this.initialWindow = initialWindow;
+    this.credits = /* @__PURE__ */ new Map();
+    this.localHighWatermark = 256 * 1024;
+  }
+  // Abre a janela de um canal de envio. Deve ser chamado antes do primeiro acquire().
+  open(channelId) {
+    if (!this.credits.has(channelId)) this.credits.set(channelId, this.initialWindow);
+  }
+  getCredits(channelId) {
+    return this.credits.get(channelId) ?? 0;
+  }
+  addCredits(channelId, amount) {
+    if (!this.credits.has(channelId)) return;
+    this.credits.set(channelId, this.credits.get(channelId) + amount);
+    this.emit(`credit:${channelId}`);
+  }
+  // Libera a janela de um canal de envio que terminou (fim, erro ou abort).
+  release(channelId) {
+    this.credits.delete(channelId);
+    this.emit(`credit:${channelId}`);
+  }
+  async acquire(channelId, size) {
+    for (; ; ) {
+      if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+      if (!this.credits.has(channelId)) throw new PeerlinkError("ABORTED", `Channel ${channelId} is closed`);
+      if (this.credits.get(channelId) >= size) break;
+      await new Promise((resolve, reject) => {
+        const onCredit = () => {
+          cleanup();
+          resolve();
+        };
+        const onClose = () => {
+          cleanup();
+          reject(new PeerlinkError("PEER_CLOSED", "Peer closed"));
+        };
+        const cleanup = () => {
+          this.off(`credit:${channelId}`, onCredit);
+          this.peer.off("close", onClose);
+        };
+        this.on(`credit:${channelId}`, onCredit);
+        this.peer.on("close", onClose);
+      });
+    }
+    this.credits.set(channelId, this.credits.get(channelId) - size);
+    await this.waitLocalBuffer();
+  }
+  async waitLocalBuffer() {
+    const channel = this.peer.channel || this.peer.peer?._channel;
+    if (!channel || channel.readyState !== "open") return;
+    if (channel.bufferedAmount > this.localHighWatermark) {
+      if (!channel.bufferedAmountLowThreshold) {
+        channel.bufferedAmountLowThreshold = 64 * 1024;
+      }
+      await new Promise((resolve) => {
+        let fallbackCheck;
+        const onLow = () => {
+          cleanup();
+          resolve();
+        };
+        const onClose = () => {
+          cleanup();
+          resolve();
+        };
+        const cleanup = () => {
+          clearInterval(fallbackCheck);
+          channel.removeEventListener("bufferedamountlow", onLow);
+          this.peer.off("close", onClose);
+        };
+        channel.addEventListener("bufferedamountlow", onLow);
+        this.peer.on("close", onClose);
+        fallbackCheck = setInterval(() => {
+          if (channel.readyState !== "open" || channel.bufferedAmount <= 64 * 1024) {
+            cleanup();
+            resolve();
+          }
+        }, 50);
+      });
+    }
+  }
+  sendCredits(channelId, amount) {
+    const buf = new Uint8Array(4);
+    new DataView(buf.buffer, buf.byteOffset).setUint32(0, amount, false);
+    this.peer.sendRaw(TYPES.CREDIT, 0, channelId, 0, buf);
+  }
+  destroy() {
+    this.credits.clear();
+    this.removeAllListeners();
+  }
+}
+const randomHex = (bytes = 20, randomBytes = null) => {
+  let arr;
+  if (randomBytes) {
+    arr = randomBytes(bytes);
+  } else {
+    const c = globalThis.crypto;
+    if (!c || typeof c.getRandomValues !== "function") {
+      throw new Error("crypto.getRandomValues is not available");
+    }
+    arr = c.getRandomValues(new Uint8Array(bytes));
+  }
+  return Array.from(arr).map((b) => b.toString(16).padStart(2, "0")).join("");
+};
+const concatUint8 = (arrays) => {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const arr of arrays) {
+    out.set(arr, offset);
+    offset += arr.length;
+  }
+  return out;
+};
+const encodeJSON = (obj) => new TextEncoder().encode(JSON.stringify(obj));
+const decodeJSON = (buf) => JSON.parse(new TextDecoder().decode(buf));
+const MAX_META_BYTES = 64 * 1024;
+const encodeMeta = (obj) => {
+  const u8 = encodeJSON(obj);
+  if (u8.length > MAX_META_BYTES) {
+    throw new PeerlinkError("TOO_LARGE", `Metadata too large: ${u8.length} bytes (max ${MAX_META_BYTES})`);
+  }
+  return u8;
+};
+const decodeMeta = (buf) => {
+  if (!buf || buf.length > MAX_META_BYTES) {
+    throw new PeerlinkError("PROTOCOL", "Metadata payload missing or too large");
+  }
+  return decodeJSON(buf);
+};
+const MAX_REASON_LENGTH = 1024;
+const REMOTE_ABORT_CODES = /* @__PURE__ */ new Set(["ABORTED", "PROTOCOL", "TOO_LARGE", "HASH_MISMATCH"]);
+const encodeReason = (reason, code) => {
+  const payload = { reason: String(reason ?? "").slice(0, MAX_REASON_LENGTH) };
+  if (code && REMOTE_ABORT_CODES.has(code)) payload.code = code;
+  return encodeMeta(payload);
+};
+const decodeAbort = (buf, fallbackReason) => {
+  let o = null;
+  try {
+    o = decodeMeta(buf);
+  } catch (e) {
+  }
+  const r = o && o.reason;
+  return {
+    reason: typeof r === "string" && r ? r.slice(0, MAX_REASON_LENGTH) : fallbackReason,
+    code: o && REMOTE_ABORT_CODES.has(o.code) ? o.code : "ABORTED"
+  };
+};
+const decodeReason = (buf, fallback) => decodeAbort(buf, fallback).reason;
+const unrefTimer = (t) => {
+  if (t && typeof t.unref === "function") t.unref();
+  return t;
+};
+const now = () => globalThis.performance && typeof performance.now === "function" ? performance.now() : Date.now();
+const safeEqual = (a, b) => {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+const isSize = (n) => Number.isSafeInteger(n) && n >= 0;
+const RESERVED_WIN_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const MAX_NAME_LENGTH = 255;
+const sanitizeFileName = (name) => {
+  let n = String(name ?? "").replace(/^.*[\\/]/, "");
+  n = n.replace(/[\x00-\x1f\x7f<>:"|?*]/g, "_");
+  n = n.replace(/^[.\s]+|[.\s]+$/g, "");
+  if (RESERVED_WIN_NAMES.test(n)) n = "_" + n;
+  if (n.length > MAX_NAME_LENGTH) {
+    const ext = (n.match(/\.[^.]{1,16}$/) || [""])[0];
+    n = n.slice(0, MAX_NAME_LENGTH - ext.length) + ext;
+  }
+  return n || "file";
+};
+const settledSafely = (promise) => {
+  promise.catch(() => {
+  });
+  return promise;
+};
+class MessagingHandler {
+  constructor(peer) {
+    this.peer = peer;
+    this.inFlight = /* @__PURE__ */ new Map();
+    this.recvBuffers = /* @__PURE__ */ new Map();
+    this.discarded = /* @__PURE__ */ new Set();
+    this.outgoing = /* @__PURE__ */ new Map();
+    this.lastReceivedId = null;
+  }
+  send(data, opts = {}) {
+    return settledSafely(this._send(TYPES.MSG, data, null, opts));
+  }
+  // Responde à última mensagem recebida deste peer (peer.respond do P2PT).
+  // Sem mensagem recebida ainda, envia uma mensagem nova. Aguarda a resposta por padrão.
+  respond(data, opts = {}) {
+    const awaitOpts = { ...opts, awaitReply: opts.awaitReply !== false };
+    if (this.lastReceivedId === null) return settledSafely(this._send(TYPES.MSG, data, null, awaitOpts));
+    return settledSafely(this._send(TYPES.MSG_REPLY, data, this.lastReceivedId, awaitOpts));
+  }
+  async _send(type, data, replyTo, opts) {
+    if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer is closed");
+    const channelId = this.peer.nextChannelId();
+    let waiter = null;
+    if (opts.awaitReply) {
+      waiter = {};
+      waiter.promise = new Promise((resolve, reject) => {
+        waiter.resolve = resolve;
+        waiter.reject = reject;
+      });
+      waiter.promise.catch(() => {
+      });
+      this.inFlight.set(channelId, waiter);
+    }
+    const delivery = { abortReason: null, abortCode: null, to: null };
+    delivery.promise = new Promise((resolve, reject) => {
+      delivery.resolve = resolve;
+      delivery.reject = reject;
+    });
+    delivery.promise.catch(() => {
+    });
+    this.outgoing.set(channelId, delivery);
+    try {
+      await this._sendChunks(type, channelId, data, replyTo, delivery);
+    } catch (e) {
+      this._settleDelivery(channelId, e);
+      if (waiter) this._clearWaiter(channelId);
+      throw e;
+    }
+    const timeout = this.peer.core.opts.messageTimeout || 3e4;
+    if (waiter) {
+      delivery.promise.catch((err) => {
+        const w = this._clearWaiter(channelId);
+        if (w) w.reject(err);
+      });
+      if (this.inFlight.has(channelId)) {
+        waiter.to = setTimeout(() => {
+          this.inFlight.delete(channelId);
+          this._settleDelivery(channelId, null, true);
+          waiter.reject(new PeerlinkError("TIMEOUT", "Message timed out waiting for reply"));
+        }, timeout);
+      }
+      return waiter.promise;
+    }
+    if (this.outgoing.has(channelId)) {
+      delivery.to = setTimeout(() => {
+        this._settleDelivery(channelId, new PeerlinkError("TIMEOUT", "Message delivery not acknowledged"));
+      }, timeout);
+    }
+    await delivery.promise;
+    return [this.peer, null];
+  }
+  // Encerra o acompanhamento de entrega de um canal enviado.
+  // silent: só limpa, sem resolver/rejeitar (ex.: timeout da resposta já reportado).
+  _settleDelivery(channelId, err, silent = false) {
+    const d = this.outgoing.get(channelId);
+    if (!d) return;
+    clearTimeout(d.to);
+    this.outgoing.delete(channelId);
+    if (silent) return;
+    if (err) d.reject(err);
+    else d.resolve();
+  }
+  handleAck(frame) {
+    this._settleDelivery(frame.channelId, null);
+  }
+  _clearWaiter(channelId) {
+    const w = this.inFlight.get(channelId);
+    if (!w) return null;
+    clearTimeout(w.to);
+    this.inFlight.delete(channelId);
+    return w;
+  }
+  _makeMsg(channelId, data, replyTo) {
+    return {
+      id: channelId,
+      data,
+      replyTo,
+      reply: (payload, opts = {}) => settledSafely(this._send(TYPES.MSG_REPLY, payload, channelId, opts))
+    };
+  }
+  async _sendChunks(type, channelId, data, replyTo, delivery) {
+    let payload, subType;
+    if (typeof data === "string") {
+      payload = new TextEncoder().encode(data);
+      subType = 0;
+    } else if (data instanceof Uint8Array) {
+      payload = data;
+      subType = 2;
+    } else {
+      payload = encodeJSON(data);
+      subType = 1;
+    }
+    const max = this.peer.core.opts.maxMessageSize;
+    if (payload.length > max) {
+      throw new PeerlinkError("TOO_LARGE", `Message too large: ${payload.length} bytes (maxMessageSize ${max}). Use sendFile or createStream.`);
+    }
+    const cs = this.peer.core.opts.chunkSize;
+    this.peer.flow.open(channelId);
+    try {
+      await this._sendFrames(type, channelId, payload, subType, replyTo, cs);
+    } catch (e) {
+      if (delivery.abortReason !== null) throw new PeerlinkError(delivery.abortCode, delivery.abortReason);
+      throw e;
+    } finally {
+      this.peer.flow.release(channelId);
+    }
+  }
+  // ABORT do receptor para uma mensagem nossa (durante ou após o envio).
+  handleAbort(frame) {
+    const delivery = this.outgoing.get(frame.channelId);
+    if (!delivery) return;
+    const { reason, code } = decodeAbort(frame.payload, "Message aborted by remote peer");
+    delivery.abortReason = reason;
+    delivery.abortCode = code;
+    this.peer.flow.release(frame.channelId);
+    this._settleDelivery(frame.channelId, new PeerlinkError(code, reason));
+  }
+  async _sendFrames(type, channelId, payload, subType, replyTo, cs) {
+    let offset = 0, seq = 0;
+    while (offset < payload.length || seq === 0) {
+      if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed during transmission");
+      const isFirst = seq === 0;
+      const hasReplyTo = isFirst && replyTo !== null;
+      let chunkLen = Math.min(payload.length - offset, cs - (isFirst ? 1 : 0) - (hasReplyTo ? 4 : 0));
+      if (chunkLen < 0) chunkLen = 0;
+      const isFin = offset + chunkLen >= payload.length;
+      let chunk = new Uint8Array(chunkLen + (isFirst ? 1 : 0) + (hasReplyTo ? 4 : 0));
+      let ptr = 0;
+      if (hasReplyTo) {
+        new DataView(chunk.buffer, chunk.byteOffset).setUint32(ptr, replyTo, false);
+        ptr += 4;
+      }
+      if (isFirst) {
+        chunk[ptr++] = subType;
+      }
+      chunk.set(payload.subarray(offset, offset + chunkLen), ptr);
+      await this.peer.flow.acquire(channelId, chunk.length);
+      this.peer.sendRaw(type, isFin ? FLAGS.FIN : 0, channelId, seq++, chunk);
+      offset += chunkLen;
+    }
+  }
+  handleMsg(frame, isReply) {
+    const channelId = frame.channelId;
+    const isFin = (frame.flags & FLAGS.FIN) !== 0;
+    if (this.discarded.has(channelId)) {
+      if (isFin) this.discarded.delete(channelId);
+      return;
+    }
+    let buf = this.recvBuffers.get(channelId);
+    if (!buf) {
+      buf = { chunks: [], bytes: 0 };
+      this.recvBuffers.set(channelId, buf);
+    }
+    buf.chunks.push(frame.payload);
+    buf.bytes += frame.payload.length;
+    const max = this.peer.core.opts.maxMessageSize + 5;
+    if (buf.bytes > max) {
+      this.recvBuffers.delete(channelId);
+      if (!isFin) this.discarded.add(channelId);
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason("Message exceeds maxMessageSize", "TOO_LARGE"));
+      this.peer.core.emit("error", new PeerlinkError("TOO_LARGE", `Incoming message exceeds maxMessageSize (${max - 5} bytes)`));
+      return;
+    }
+    this.peer.flow.sendCredits(channelId, frame.payload.length);
+    if (isFin) {
+      this.recvBuffers.delete(channelId);
+      const full = concatUint8(buf.chunks);
+      let ptr = 0, replyTo = null;
+      const reject = (reason) => {
+        this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason, "PROTOCOL"));
+        this.peer.core.emit("error", new PeerlinkError("PROTOCOL", reason));
+      };
+      if (full.length < (isReply ? 5 : 1)) return reject("Truncated message");
+      if (isReply) {
+        replyTo = new DataView(full.buffer, full.byteOffset).getUint32(ptr, false);
+        ptr += 4;
+      }
+      const subType = full[ptr++];
+      const dataBytes = full.subarray(ptr);
+      let data = dataBytes;
+      if (subType === 0) data = new TextDecoder().decode(dataBytes);
+      else if (subType === 1) {
+        try {
+          data = JSON.parse(new TextDecoder().decode(dataBytes));
+        } catch (e) {
+          return reject("Invalid JSON payload");
+        }
+      } else if (subType !== 2) {
+        return reject(`Unknown message subtype ${subType}`);
+      }
+      this.peer.sendRaw(TYPES.ACK, 0, channelId, 0);
+      const msg = this._makeMsg(channelId, data, replyTo);
+      this.lastReceivedId = channelId;
+      const isOurs = replyTo !== null && this.peer._isLocalChannel(replyTo);
+      const waiter = isOurs ? this._clearWaiter(replyTo) : null;
+      if (isOurs) this._settleDelivery(replyTo, null);
+      if (waiter) {
+        waiter.resolve([this.peer, data, msg]);
+      } else {
+        this.peer.core.emit("msg", this.peer, msg);
+      }
+    }
+  }
+  destroy() {
+    for (const d of this.outgoing.values()) {
+      clearTimeout(d.to);
+      d.reject(new PeerlinkError("PEER_CLOSED", "Peer closed"));
+    }
+    for (const req of this.inFlight.values()) {
+      clearTimeout(req.to);
+      req.reject(new PeerlinkError("PEER_CLOSED", "Peer closed"));
+    }
+    this.inFlight.clear();
+    this.recvBuffers.clear();
+    this.discarded.clear();
+    this.outgoing.clear();
+  }
+}
+function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
+  const queue = [];
+  let queuedBytes = 0;
+  let controller = null;
+  let waiting = null;
+  let ended = false;
+  let finished = false;
+  const wake = () => {
+    if (!waiting) return;
+    const resolve = waiting;
+    waiting = null;
+    resolve();
+  };
+  const deliver = () => {
+    const chunk = queue.shift();
+    queuedBytes -= chunk.length;
+    controller.enqueue(chunk);
+    peer.flow.sendCredits(channelId, chunk.length);
+  };
+  const fail = (err) => {
+    if (finished) return;
+    finished = true;
+    queue.length = 0;
+    queuedBytes = 0;
+    try {
+      controller.error(err);
+    } catch (e) {
+    }
+    wake();
+  };
+  const readable = new ReadableStream({
+    start(c) {
+      controller = c;
+    },
+    pull() {
+      if (queue.length > 0) return deliver();
+      if (ended) {
+        finished = true;
+        controller.close();
+        return;
+      }
+      return new Promise((resolve) => {
+        waiting = resolve;
+      });
+    },
+    cancel(reason) {
+      if (finished) return;
+      finished = true;
+      queue.length = 0;
+      queuedBytes = 0;
+      wake();
+      if (onCancel) onCancel(reason);
+    }
+  }, { highWaterMark: 0 });
+  return {
+    readable,
+    push(chunk) {
+      if (finished || ended) return;
+      queue.push(chunk);
+      queuedBytes += chunk.length;
+      if (queuedBytes > peer.flow.initialWindow) {
+        const err = new PeerlinkError("PROTOCOL", `Flow control violation on channel ${channelId}`);
+        fail(err);
+        if (onOverflow) onOverflow(err);
+        return;
+      }
+      if (waiting) {
+        deliver();
+        wake();
+      }
+    },
+    // Fim dos dados: fecha o stream depois que a fila for consumida.
+    end() {
+      if (finished || ended) return;
+      ended = true;
+      if (waiting && queue.length === 0) {
+        finished = true;
+        controller.close();
+        wake();
+      }
+    },
+    error: fail,
+    get queuedBytes() {
+      return queuedBytes;
+    }
+  };
+}
+function parseOffer(payload) {
+  let o;
+  try {
+    o = decodeMeta(payload);
+  } catch (e) {
+    return null;
+  }
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  if (o.size !== null && !isSize(o.size)) return null;
+  if (o.name != null && typeof o.name !== "string") return null;
+  if (o.mime != null && (typeof o.mime !== "string" || o.mime.length > 255)) return null;
+  return {
+    name: o.name || "file",
+    size: o.size,
+    mime: o.mime || "application/octet-stream",
+    hash: o.hash === true
+  };
+}
+class FileHandler {
+  constructor(peer) {
+    this.peer = peer;
+    this.transfers = /* @__PURE__ */ new Map();
+  }
+  sendFile(source, opts = {}) {
+    if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+    if (opts.size != null && !isSize(opts.size)) {
+      throw new RangeError("opts.size must be a non-negative integer");
+    }
+    let name = opts.name || "file";
+    let size = opts.size ?? null;
+    let streamFactory = null;
+    if (typeof Blob !== "undefined" && source instanceof Blob) {
+      size = size ?? source.size;
+      name = opts.name || source.name || "file";
+      streamFactory = () => source.stream();
+    } else if (typeof source === "string") {
+      const fs2 = this.peer.core.opts.fsAdapter;
+      if (!fs2) throw new Error("fsAdapter not available for string path");
+      size = size ?? fs2.statSync(source).size;
+      const baseName = source.replace(/\\/g, "/").split("/").pop() || "file";
+      name = opts.name || baseName;
+      streamFactory = () => fs2.createReadStream(source);
+    } else if (source && typeof source === "object" && typeof source.pipe === "function") {
+      const fs2 = this.peer.core.opts.fsAdapter;
+      if (fs2 && fs2.fromNodeReadable) {
+        streamFactory = () => fs2.fromNodeReadable(source);
+      } else {
+        throw new Error("Node stream source requires fromNodeReadable in fsAdapter");
+      }
+    } else if (source && typeof source.getReader === "function") {
+      streamFactory = () => source;
+    } else if (source instanceof Uint8Array) {
+      const u8 = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+      size = size ?? u8.length;
+      streamFactory = () => new ReadableStream({
+        start(c) {
+          c.enqueue(u8);
+          c.close();
+        }
+      });
+    } else {
+      throw new Error("Unsupported file source");
+    }
+    const useHash = opts.hash ?? this.peer.core.opts.fileOptions.verifyHash;
+    const offerPayload = encodeMeta({
+      name: String(name),
+      size,
+      mime: String(opts.mime || "application/octet-stream"),
+      hash: !!useHash
+    });
+    const channelId = this.peer.nextChannelId();
+    const tx = new Emitter();
+    tx.onListenerError = this.peer.core.onListenerError;
+    tx.id = channelId;
+    let canceled = false;
+    let stopError = null;
+    let sending = false;
+    let settled = false;
+    let awaitingAck = false;
+    let ackTimer = null;
+    let currentReader = null;
+    let settle = null;
+    const stop = (err) => {
+      if (settled || canceled) return;
+      canceled = true;
+      stopError = err;
+      if (currentReader) {
+        try {
+          currentReader.cancel(err.message);
+        } catch (e) {
+        }
+      }
+      if (sending && !awaitingAck) this.peer.flow.release(channelId);
+      else settle(err);
+    };
+    tx.cancel = (reason = "canceled") => {
+      if (settled || canceled) return;
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason));
+      stop(new PeerlinkError("ABORTED", String(reason)));
+    };
+    tx.promise = new Promise((resolve, reject) => {
+      settle = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(ackTimer);
+        this.transfers.delete(channelId);
+        if (err) {
+          reject(err);
+          tx.emit("error", err);
+        } else {
+          resolve();
+          tx.emit("done");
+        }
+      };
+      this.transfers.set(channelId, {
+        accept: async () => {
+          if (settled || canceled || sending) return;
+          sending = true;
+          tx.emit("accepted");
+          const hashCtx = useHash ? this.peer.core.opts.cryptoAdapter.createHash("sha256") : null;
+          this.peer.flow.open(channelId);
+          try {
+            const readable = streamFactory();
+            const reader = readable.getReader();
+            currentReader = reader;
+            let seq = 0, sent = 0;
+            const cs = this.peer.core.opts.chunkSize;
+            const startTime = Date.now();
+            while (true) {
+              if (canceled) throw stopError;
+              if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+              const { done, value } = await reader.read();
+              if (canceled) throw stopError;
+              if (done) break;
+              let offset = 0;
+              while (offset < value.length) {
+                if (canceled) throw stopError;
+                if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+                const chunk = value.subarray(offset, offset + cs);
+                if (size !== null && sent + chunk.length > size) {
+                  throw new PeerlinkError("PROTOCOL", `Source is larger than the declared size (${size} bytes)`);
+                }
+                await this.peer.flow.acquire(channelId, chunk.length);
+                this.peer.sendRaw(TYPES.FILE_DATA, 0, channelId, seq++, chunk);
+                offset += chunk.length;
+                sent += chunk.length;
+                const elapsed = (Date.now() - startTime) / 1e3;
+                const speed = elapsed > 0 ? Math.round(sent / elapsed) : 0;
+                tx.emit("progress", { sent, total: size, speed });
+              }
+              if (hashCtx) hashCtx.update(value);
+            }
+            if (size !== null && sent !== size) {
+              throw new PeerlinkError("PROTOCOL", `Source ended at ${sent} bytes, declared size was ${size}`);
+            }
+            const computedHash = hashCtx ? hashCtx.digest("hex") : null;
+            if (canceled) throw stopError;
+            this.peer.sendRaw(TYPES.FILE_END, FLAGS.FIN, channelId, seq, encodeMeta({ sha256: computedHash }));
+            awaitingAck = true;
+            ackTimer = setTimeout(() => {
+              settle(new PeerlinkError("TIMEOUT", "File delivery not acknowledged"));
+            }, this.peer.core.opts.messageTimeout || 3e4);
+          } catch (e) {
+            if (canceled) {
+              settle(stopError);
+            } else {
+              this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(e.message, e.code));
+              settle(e);
+            }
+          } finally {
+            this.peer.flow.release(channelId);
+          }
+        },
+        reject: (reason) => {
+          if (settled || sending) return;
+          settled = true;
+          this.transfers.delete(channelId);
+          reject(new PeerlinkError("REJECTED", reason || "Transfer rejected by remote peer"));
+          tx.emit("rejected");
+        },
+        ack: () => {
+          if (awaitingAck) settle(null);
+        },
+        abort: (reason, code = "ABORTED") => {
+          stop(new PeerlinkError(code, reason || "Transfer aborted"));
+        }
+      });
+      this.peer.sendRaw(TYPES.FILE_OFFER, 0, channelId, 0, offerPayload);
+    });
+    tx.promise.catch(() => {
+    });
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        tx.cancel("AbortSignal triggered");
+      } else {
+        opts.signal.addEventListener("abort", () => tx.cancel("AbortSignal triggered"), { once: true });
+      }
+    }
+    return tx;
+  }
+  handleOffer(frame) {
+    const channelId = frame.channelId;
+    const fileOpts = this.peer.core.opts.fileOptions;
+    const offer = parseOffer(frame.payload);
+    if (!offer) {
+      this.peer.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid file offer"));
+      this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason("Invalid offer"));
+      return;
+    }
+    if (offer.size !== null && offer.size > fileOpts.maxFileSize) {
+      this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason("File too large"));
+      return;
+    }
+    const limit = offer.size ?? fileOpts.maxFileSize;
+    const recvTx = new Emitter();
+    recvTx.onListenerError = this.peer.core.onListenerError;
+    const env = this.peer.core.opts.env;
+    let received = 0;
+    let hashCtx = null;
+    let finished = false;
+    const sendAbort = (reason, code) => {
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || "canceled", code));
+    };
+    const fail = (err, { notifySender = true } = {}) => {
+      if (finished) return;
+      finished = true;
+      this.transfers.delete(channelId);
+      if (notifySender) sendAbort(err.message, err.code);
+      inbound.error(err);
+      recvTx.emit("error", err);
+    };
+    const inbound = createInboundStream(this.peer, channelId, {
+      onCancel: (reason) => {
+        finished = true;
+        this.transfers.delete(channelId);
+        sendAbort(reason);
+      },
+      onOverflow: (err) => {
+        this.peer.core.emit("error", err);
+        fail(err);
+      }
+    });
+    const incoming = {
+      stream: inbound.readable,
+      blob: async () => {
+        const chunks = [];
+        const reader = incoming.stream.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+        }
+        return new Blob(chunks, { type: offer.mime });
+      },
+      saveTo: async (destPath) => {
+        const fs2 = this.peer.core.opts.fsAdapter;
+        if (!fs2 || !fs2.createWriteStream) throw new Error("saveTo only supported in Node");
+        const writable = fs2.createWriteStream(destPath);
+        await incoming.stream.pipeTo(writable);
+      },
+      cancel: (reason = "canceled") => {
+        fail(new PeerlinkError("ABORTED", String(reason)));
+      },
+      on: recvTx.on.bind(recvTx)
+    };
+    let answered = false;
+    const offerObj = {
+      id: channelId,
+      name: sanitizeFileName(offer.name),
+      size: offer.size,
+      mime: offer.mime,
+      hash: offer.hash,
+      accept: async (dest) => {
+        if (answered) throw new Error("Offer already answered");
+        answered = true;
+        if (offer.hash && fileOpts.verifyHash) {
+          hashCtx = this.peer.core.opts.cryptoAdapter.createHash("sha256");
+        }
+        this.transfers.set(channelId, {
+          data: (payload) => {
+            if (received + payload.length > limit) {
+              const err = offer.size !== null ? new PeerlinkError("PROTOCOL", `Received more data than the declared size (${offer.size} bytes)`) : new PeerlinkError("TOO_LARGE", `File exceeds maxFileSize (${fileOpts.maxFileSize} bytes)`);
+              fail(err);
+              return;
+            }
+            inbound.push(payload);
+            received += payload.length;
+            recvTx.emit("progress", { received, total: offer.size });
+            if (hashCtx) hashCtx.update(payload);
+          },
+          end: (payload) => {
+            if (offer.size !== null && received !== offer.size) {
+              fail(new PeerlinkError("PROTOCOL", `File ended at ${received} bytes, declared size was ${offer.size}`));
+              return;
+            }
+            if (hashCtx) {
+              let expected = null;
+              try {
+                expected = decodeMeta(payload).sha256;
+              } catch (e) {
+              }
+              if (typeof expected !== "string") {
+                fail(new PeerlinkError("HASH_MISMATCH", "Sender announced a hash but did not send it"));
+                return;
+              }
+              const computed = hashCtx.digest("hex");
+              if (computed !== expected) {
+                fail(new PeerlinkError("HASH_MISMATCH", `Hash mismatch: expected ${expected}, got ${computed}`));
+                return;
+              }
+            }
+            finished = true;
+            this.transfers.delete(channelId);
+            this.peer.sendRaw(TYPES.ACK, 0, channelId, 0);
+            inbound.end();
+            recvTx.emit("done");
+          },
+          abort: (reason, code = "ABORTED") => {
+            fail(new PeerlinkError(code, reason || "Transfer aborted"), { notifySender: false });
+          }
+        });
+        this.peer.sendRaw(TYPES.FILE_ACCEPT, 0, channelId, 0);
+        if (dest && typeof dest === "string" && env === "node") {
+          await incoming.saveTo(dest);
+        }
+        return incoming;
+      },
+      reject: (reason = "REJECTED") => {
+        if (answered) return;
+        answered = true;
+        this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason(reason));
+      }
+    };
+    if (this.peer.core.listenerCount("file") > 0) {
+      this.peer.core.emit("file", this.peer, offerObj);
+    } else {
+      offerObj.reject("No handler registered for file offers");
+    }
+  }
+  handleControl(type, frame) {
+    const tx = this.transfers.get(frame.channelId);
+    if (!tx) return;
+    if (type === TYPES.FILE_ACCEPT && tx.accept) tx.accept();
+    else if (type === TYPES.FILE_REJECT && tx.reject) tx.reject(decodeReason(frame.payload, "REJECTED"));
+    else if (type === TYPES.FILE_DATA && tx.data) tx.data(frame.payload);
+    else if (type === TYPES.FILE_END && tx.end) tx.end(frame.payload);
+    else if (type === TYPES.ACK && tx.ack) tx.ack();
+    else if (type === TYPES.ABORT && tx.abort) {
+      const { reason, code } = decodeAbort(frame.payload, "ABORTED");
+      tx.abort(reason, code);
+    }
+  }
+  destroy() {
+    for (const [channelId, tx] of this.transfers.entries()) {
+      if (tx.abort) tx.abort("Peer closed", "PEER_CLOSED");
+    }
+    this.transfers.clear();
+  }
+}
+class StreamsHandler {
+  constructor(peer) {
+    this.peer = peer;
+    this.streams = /* @__PURE__ */ new Map();
+    this.writers = /* @__PURE__ */ new Map();
+    this.closing = /* @__PURE__ */ new Map();
+  }
+  async createStream(meta = {}) {
+    if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+    const metaPayload = encodeMeta(meta);
+    const channelId = this.peer.nextChannelId();
+    let seq = 0;
+    this.peer.flow.open(channelId);
+    this.peer.sendRaw(TYPES.STREAM_OPEN, 0, channelId, 0, metaPayload);
+    const writable = new WritableStream({
+      write: async (chunk) => {
+        if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+        let u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+        let offset = 0;
+        const cs = this.peer.core.opts.chunkSize;
+        while (offset < u8.length) {
+          if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+          const slice = u8.subarray(offset, offset + cs);
+          await this.peer.flow.acquire(channelId, slice.length);
+          this.peer.sendRaw(TYPES.STREAM_DATA, 0, channelId, seq++, slice);
+          offset += slice.length;
+        }
+      },
+      // close() resolve quando o receptor confirmar o END (ACK).
+      close: () => {
+        this.writers.delete(channelId);
+        this.peer.flow.release(channelId);
+        if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+        return new Promise((resolve, reject) => {
+          const to = setTimeout(() => {
+            this.closing.delete(channelId);
+            reject(new PeerlinkError("TIMEOUT", "Stream end not acknowledged"));
+          }, this.peer.core.opts.messageTimeout || 3e4);
+          this.closing.set(channelId, { resolve, reject, to });
+          this.peer.sendRaw(TYPES.STREAM_END, FLAGS.FIN, channelId, seq);
+        });
+      },
+      abort: (reason) => {
+        this.writers.delete(channelId);
+        this.peer.flow.release(channelId);
+        this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || "ABORTED"));
+      }
+    });
+    this.writers.set(channelId, writable);
+    return writable;
+  }
+  handleOpen(frame) {
+    const channelId = frame.channelId;
+    const sendAbort = (reason) => {
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || "ABORTED"));
+    };
+    let meta;
+    try {
+      meta = decodeMeta(frame.payload);
+    } catch (e) {
+      this.peer.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid stream metadata"));
+      sendAbort("Invalid stream metadata");
+      return;
+    }
+    if (this.peer.core.listenerCount("stream") === 0) {
+      sendAbort("No handler registered for streams");
+      return;
+    }
+    const inbound = createInboundStream(this.peer, channelId, {
+      onCancel: (reason) => {
+        this.streams.delete(channelId);
+        sendAbort(reason);
+      },
+      onOverflow: (err) => {
+        this.streams.delete(channelId);
+        this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(err.message, err.code));
+        this.peer.core.emit("error", err);
+      }
+    });
+    this.streams.set(channelId, inbound);
+    this.peer.core.emit("stream", this.peer, inbound.readable, meta);
+  }
+  handleData(frame) {
+    const s = this.streams.get(frame.channelId);
+    if (s) s.push(frame.payload);
+  }
+  handleEnd(frame) {
+    const s = this.streams.get(frame.channelId);
+    if (s) {
+      s.end();
+      this.streams.delete(frame.channelId);
+      this.peer.sendRaw(TYPES.ACK, 0, frame.channelId, 0);
+    }
+  }
+  handleAck(frame) {
+    const c = this.closing.get(frame.channelId);
+    if (!c) return;
+    clearTimeout(c.to);
+    this.closing.delete(frame.channelId);
+    c.resolve();
+  }
+  handleAbort(frame) {
+    const channelId = frame.channelId;
+    const { reason, code } = decodeAbort(frame.payload, "Stream aborted by remote peer");
+    const s = this.streams.get(channelId);
+    if (s) {
+      s.error(new PeerlinkError(code, reason));
+      this.streams.delete(channelId);
+    }
+    if (this.writers.delete(channelId)) this.peer.flow.release(channelId);
+    const c = this.closing.get(channelId);
+    if (c) {
+      clearTimeout(c.to);
+      this.closing.delete(channelId);
+      c.reject(new PeerlinkError(code, reason));
+    }
+  }
+  destroy() {
+    for (const s of this.streams.values()) {
+      s.error(new PeerlinkError("PEER_CLOSED", "Peer closed"));
+    }
+    for (const c of this.closing.values()) {
+      clearTimeout(c.to);
+      c.reject(new PeerlinkError("PEER_CLOSED", "Peer closed"));
+    }
+    this.streams.clear();
+    this.writers.clear();
+    this.closing.clear();
+  }
+}
+const MAX_PENDING_META = 32;
+const META_WAIT_MS = 2500;
+class MediaHandler {
+  constructor(peerHandle) {
+    this.peer = peerHandle;
+    this.pendingMeta = /* @__PURE__ */ new Map();
+    this.activeStreams = /* @__PURE__ */ new Set();
+    this.waitingStreams = /* @__PURE__ */ new Map();
+  }
+  sendMedia(stream, meta = {}) {
+    if (this.peer.core.opts.env === "node") {
+      throw new PeerlinkError("UNSUPPORTED", "sendMedia is only available in browsers");
+    }
+    if (!stream || typeof stream.getTracks !== "function" || typeof stream.id !== "string") {
+      throw new TypeError("sendMedia expects a MediaStream");
+    }
+    if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+    const streamId = stream.id;
+    this.peer.sendRaw(TYPES.MEDIA_INFO, 0, 0, 0, encodeMeta({
+      id: streamId,
+      meta
+    }));
+    this.peer.peer.addStream(stream);
+    return {
+      stream,
+      stop: () => {
+        stream.getTracks().forEach((track) => track.stop());
+        try {
+          this.peer.peer.removeStream(stream);
+        } catch (e) {
+        }
+      }
+    };
+  }
+  handleMediaInfo(frame) {
+    let data;
+    try {
+      data = decodeMeta(frame.payload);
+      if (!data || typeof data.id !== "string") throw new Error("invalid");
+    } catch (e) {
+      this.peer.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid MEDIA_INFO payload"));
+      return;
+    }
+    const waiting = this.waitingStreams.get(data.id);
+    if (waiting) {
+      this._emit(data.id, data.meta);
+      return;
+    }
+    if (this.pendingMeta.size >= MAX_PENDING_META) {
+      this.pendingMeta.delete(this.pendingMeta.keys().next().value);
+    }
+    this.pendingMeta.set(data.id, data.meta);
+  }
+  // MEDIA_INFO (DataChannel) e o stream (renegociação WebRTC) chegam por
+  // caminhos diferentes, em qualquer ordem. Quem chegar por último dispara o
+  // evento 'media'; sem metadados em META_WAIT_MS, emite com metadados genéricos.
+  handleStream(stream) {
+    if (this.peer.closed || this.activeStreams.has(stream.id)) return;
+    this.activeStreams.add(stream.id);
+    if (this.pendingMeta.has(stream.id)) {
+      const meta = this.pendingMeta.get(stream.id);
+      this.pendingMeta.delete(stream.id);
+      this.peer.core.emit("media", this.peer, stream, meta);
+      return;
+    }
+    const timer = setTimeout(() => this._emit(stream.id, { type: "unknown" }), META_WAIT_MS);
+    this.waitingStreams.set(stream.id, { stream, timer });
+  }
+  _emit(streamId, meta) {
+    const waiting = this.waitingStreams.get(streamId);
+    if (!waiting) return;
+    clearTimeout(waiting.timer);
+    this.waitingStreams.delete(streamId);
+    if (this.peer.closed) return;
+    this.peer.core.emit("media", this.peer, waiting.stream, meta);
+  }
+  destroy() {
+    for (const { timer } of this.waitingStreams.values()) clearTimeout(timer);
+    this.waitingStreams.clear();
+    this.pendingMeta.clear();
+    this.activeStreams.clear();
+  }
+}
+const readPattern = () => {
+  try {
+    const env = globalThis.process && globalThis.process.env;
+    if (env && env.DEBUG) return env.DEBUG;
+  } catch (e) {
+  }
+  try {
+    return globalThis.localStorage && globalThis.localStorage.getItem("debug") || "";
+  } catch (e) {
+    return "";
+  }
+};
+const toRegex = (p) => new RegExp("^" + p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+const matchesDebug = (pattern2, name) => {
+  let enabled = false;
+  for (const part of String(pattern2).split(/[\s,]+/).filter(Boolean)) {
+    if (part.startsWith("-")) {
+      if (toRegex(part.slice(1)).test(name)) return false;
+    } else if (toRegex(part).test(name)) {
+      enabled = true;
+    }
+  }
+  return enabled;
+};
+let pattern = null;
+const refreshDebug = () => {
+  pattern = readPattern();
+};
+const createDebug = (ns) => {
+  const name = "peerlink:" + ns;
+  return (...args) => {
+    if (pattern === null) refreshDebug();
+    if (!pattern || !matchesDebug(pattern, name)) return;
+    const [first, ...rest] = args;
+    try {
+      if (typeof first === "string") console.debug(`[${name}] ${first}`, ...rest);
+      else console.debug(`[${name}]`, ...args);
+    } catch (e) {
+    }
+  };
+};
+const shortId = (id) => typeof id === "string" ? id.slice(0, 8) : String(id);
+const debug$2 = createDebug("peer");
+const PING_PAYLOAD_SIZE = 8;
+const HANDSHAKE_TIMEOUT = 15e3;
+const MAX_HELD_FRAMES = 64;
+const NONCE_RE = /^[0-9a-f]{32}$/;
+const PROOF_RE = /^[0-9a-f]{64}$/;
+const FINGERPRINT_RE = /^a=fingerprint:[ \t]*(\S+)[ \t]+(\S+)/im;
+const fingerprintOf = (desc) => {
+  const m = desc && typeof desc.sdp === "string" ? desc.sdp.match(FINGERPRINT_RE) : null;
+  return m ? (m[1] + " " + m[2]).toLowerCase() : "";
+};
+const authMessage = (from, to) => [
+  "peerlink-auth-v" + PROTOCOL_VERSION,
+  from.id,
+  to.id,
+  from.nonce,
+  to.nonce,
+  from.fingerprint,
+  to.fingerprint
+].join("|");
+const REMOTE = "remote";
+const LOCAL = "local";
+const CHANNEL_OWNER = {
+  [TYPES.MSG]: REMOTE,
+  [TYPES.MSG_REPLY]: REMOTE,
+  [TYPES.FILE_OFFER]: REMOTE,
+  [TYPES.FILE_DATA]: REMOTE,
+  [TYPES.FILE_END]: REMOTE,
+  [TYPES.STREAM_OPEN]: REMOTE,
+  [TYPES.STREAM_DATA]: REMOTE,
+  [TYPES.STREAM_END]: REMOTE,
+  [TYPES.CREDIT]: LOCAL,
+  [TYPES.ACK]: LOCAL,
+  [TYPES.FILE_ACCEPT]: LOCAL,
+  [TYPES.FILE_REJECT]: LOCAL
+};
+const MAX_CHANNEL_ID = 4294967295;
+class PeerHandle extends Emitter {
+  constructor(core, simplePeer) {
+    super();
+    this.core = core;
+    this.peer = simplePeer;
+    this.onListenerError = core.onListenerError;
+    this.channel = simplePeer._channel || null;
+    this.closed = false;
+    this.id = simplePeer.id || null;
+    this.latency = 0;
+    this.lastSeen = now();
+    this._heartbeatTimer = null;
+    this.ready = false;
+    this._helloReceived = false;
+    this.isArbiter = false;
+    this._channelParity = null;
+    this._channelCounter = 0;
+    this.protocolVersion = null;
+    this.authenticated = false;
+    this._nonce = randomHex(16, core.opts.cryptoAdapter && core.opts.cryptoAdapter.randomBytes);
+    this._remoteNonce = null;
+    this._heldFrames = null;
+    this._handshakeTimer = unrefTimer(setTimeout(() => {
+      if (this.ready || this.closed) return;
+      debug$2("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
+      this.close();
+    }, HANDSHAKE_TIMEOUT));
+    this.flow = new FlowController(this);
+    this.msg = new MessagingHandler(this);
+    this.files = new FileHandler(this);
+    this.streams = new StreamsHandler(this);
+    this.media = new MediaHandler(this);
+    this.peer.on("data", (d) => this._onData(d));
+    this.peer.on("close", () => this.close());
+    this.peer.on("error", (err) => {
+      this.close();
+    });
+    this.peer.on("signal", (data) => {
+      if (this.peer.connected && !this.closed) {
+        this.sendRaw(TYPES.RENEGOTIATE, 0, 0, 0, encodeMeta(data));
+      }
+    });
+    this.peer.on("stream", (stream) => {
+      this.media.handleStream(stream);
+    });
+    if (this.peer.connected) {
+      this._onConnect();
+    } else {
+      this._heldFrames = [];
+      this.peer.once("connect", () => this._onConnect());
+    }
+  }
+  _onConnect() {
+    if (this.closed) return;
+    this.channel = this.peer._channel;
+    const hello = { v: PROTOCOL_VERSION, id: this.core.id, auth: !!this.core.opts.secret };
+    if (hello.auth) hello.nonce = this._nonce;
+    this.sendRaw(TYPES.HELLO, 0, 0, 0, encodeMeta(hello));
+    this._releaseFrames();
+  }
+  nextChannelId() {
+    if (this._channelParity === null) {
+      throw new PeerlinkError("PROTOCOL", "Peer handshake not complete");
+    }
+    const id = this._channelCounter;
+    this._channelCounter += 2;
+    if (this._channelCounter > MAX_CHANNEL_ID) this._channelCounter = this._firstChannelId();
+    return id;
+  }
+  _firstChannelId() {
+    return this._channelParity === 0 ? 2 : 1;
+  }
+  _isLocalChannel(channelId) {
+    return (channelId & 1) === this._channelParity;
+  }
+  // Responde à última mensagem recebida deste peer (semântica do P2PT).
+  respond(msg, opts = {}) {
+    return this.msg.respond(msg, opts);
+  }
+  sendRaw(type, flags, channelId, seq, payload = null) {
+    if (this.closed || !this.peer.connected) return;
+    try {
+      this.peer.send(encodeFrame(type, flags, channelId, seq, payload));
+    } catch (e) {
+      this.close();
+    }
+  }
+  _onData(data) {
+    if (this.closed) return;
+    this.lastSeen = now();
+    const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (u8.length > HEADER_SIZE + MAX_PAYLOAD) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", `Frame too large: ${u8.length} bytes`));
+      return;
+    }
+    const frame = decodeFrame(u8);
+    if (!frame) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", "Malformed binary frame received"));
+      return;
+    }
+    if (this._heldFrames) {
+      if (this._heldFrames.length >= MAX_HELD_FRAMES) {
+        this.core.emit("error", new PeerlinkError("PROTOCOL", "Too many frames during handshake"));
+        this.close();
+        return;
+      }
+      this._heldFrames.push(frame);
+      return;
+    }
+    this._handleFrame(frame);
+  }
+  // Segura os frames recebidos até `promise` terminar e então os processa em ordem.
+  _holdFrames(promise) {
+    this._heldFrames = [];
+    promise.then(() => this._releaseFrames(), (err) => {
+      this._heldFrames = null;
+      if (this.closed) return;
+      const e = new PeerlinkError("AUTH_FAILED", `Handshake failed: ${err && err.message ? err.message : err}`);
+      e.cause = err;
+      this.core.emit("error", e);
+      this.close();
+    });
+  }
+  // Processa, em ordem, os frames guardados por _holdFrames / antes do 'connect'.
+  _releaseFrames() {
+    const held = this._heldFrames;
+    if (!held) return;
+    this._heldFrames = null;
+    while (held.length && !this.closed) {
+      this._handleFrame(held.shift());
+      if (this._heldFrames) {
+        this._heldFrames.push(...held);
+        return;
+      }
+    }
+  }
+  _handleFrame(frame) {
+    if (this.closed) return;
+    if (frame.type === TYPES.HELLO) {
+      this._onHello(frame);
+      return;
+    }
+    if (frame.type === TYPES.AUTH) {
+      this._onAuth(frame);
+      return;
+    }
+    if (frame.type === TYPES.HELLO_ACK) {
+      this._onHelloAck();
+      return;
+    }
+    if (!this.ready) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", `Frame type ${frame.type} received before HELLO`));
+      return;
+    }
+    const owner = CHANNEL_OWNER[frame.type];
+    if (owner) {
+      const isLocal = frame.channelId !== 0 && this._isLocalChannel(frame.channelId);
+      const isRemote = frame.channelId !== 0 && !isLocal;
+      if (owner === LOCAL && !isLocal || owner === REMOTE && !isRemote) {
+        this.core.emit("error", new PeerlinkError("PROTOCOL", `Invalid channelId ${frame.channelId} for frame type ${frame.type}`));
+        return;
+      }
+    }
+    this._dispatch(frame);
+  }
+  // Deduplicação: o mesmo peer pode chegar por várias conexões (um tracker
+  // diferente cada). Para os dois lados manterem a MESMA conexão, só o peer de
+  // menor id decide (árbitro): aceita a primeira conexão viva e fecha as demais,
+  // confirmando a escolhida com HELLO_ACK. O outro lado só registra/anuncia a
+  // conexão ao receber o HELLO_ACK.
+  _onHello(frame) {
+    if (this._helloReceived) return;
+    let hello;
+    try {
+      hello = decodeMeta(frame.payload);
+      if (!hello || typeof hello !== "object") throw new Error("not an object");
+    } catch (e) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid HELLO payload"));
+      this.close();
+      return;
+    }
+    const v = hello.v === void 0 ? 1 : hello.v;
+    if (!Number.isSafeInteger(v) || v < MIN_PROTOCOL_VERSION) {
+      this.core.emit("error", new PeerlinkError(
+        "PROTOCOL",
+        `Incompatible peer protocol version ${v} (this peer speaks ${MIN_PROTOCOL_VERSION}..${PROTOCOL_VERSION})`
+      ));
+      this.close();
+      return;
+    }
+    const remoteId = hello.id;
+    if (typeof remoteId !== "string" || remoteId.length === 0 || remoteId.length > 128) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid HELLO peer id"));
+      this.close();
+      return;
+    }
+    if (remoteId === this.core.id) {
+      this.close();
+      return;
+    }
+    const useAuth = !!this.core.opts.secret;
+    if (hello.auth === true) {
+      if (!useAuth) {
+        this.core.emit("error", new PeerlinkError("AUTH_FAILED", "Peer requires a secret, but none is configured"));
+        this.close();
+        return;
+      }
+      if (typeof hello.nonce !== "string" || !NONCE_RE.test(hello.nonce)) {
+        this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid HELLO nonce"));
+        this.close();
+        return;
+      }
+    } else if (useAuth) {
+      this.core.emit("error", new PeerlinkError("AUTH_FAILED", "Peer did not authenticate with the secret"));
+      this.close();
+      return;
+    }
+    this._helloReceived = true;
+    this.id = remoteId;
+    this.protocolVersion = Math.min(v, PROTOCOL_VERSION);
+    this._channelParity = this.core.id < remoteId ? 0 : 1;
+    this._channelCounter = this._firstChannelId();
+    this.isArbiter = this.core.id < remoteId;
+    if (useAuth) {
+      this._remoteNonce = hello.nonce;
+      this._holdFrames(this._sendAuth());
+      return;
+    }
+    this._onAuthenticated();
+  }
+  _fingerprints() {
+    const pc = this.peer && this.peer._pc;
+    try {
+      return { local: fingerprintOf(pc && pc.localDescription), remote: fingerprintOf(pc && pc.remoteDescription) };
+    } catch (e) {
+      return { local: "", remote: "" };
+    }
+  }
+  _authParties() {
+    const fp = this._fingerprints();
+    return {
+      local: { id: this.core.id, nonce: this._nonce, fingerprint: fp.local },
+      remote: { id: this.id, nonce: this._remoteNonce, fingerprint: fp.remote }
+    };
+  }
+  async _sendAuth() {
+    const { local, remote } = this._authParties();
+    const proof = await this.core.opts.cryptoAdapter.hmacSha256(this.core.opts.secret, authMessage(local, remote));
+    this.sendRaw(TYPES.AUTH, 0, 0, 0, encodeMeta({ proof }));
+  }
+  _onAuth(frame) {
+    if (!this.core.opts.secret || !this._helloReceived || this.authenticated) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", "Unexpected AUTH"));
+      this.close();
+      return;
+    }
+    let proof;
+    try {
+      proof = decodeMeta(frame.payload).proof;
+    } catch (e) {
+    }
+    if (typeof proof !== "string" || !PROOF_RE.test(proof)) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid AUTH payload"));
+      this.close();
+      return;
+    }
+    this._holdFrames(this._verifyAuth(proof));
+  }
+  async _verifyAuth(proof) {
+    const { local, remote } = this._authParties();
+    const expected = await this.core.opts.cryptoAdapter.hmacSha256(this.core.opts.secret, authMessage(remote, local));
+    if (this.closed) return;
+    if (!safeEqual(proof, expected)) {
+      debug$2("peer %s falhou na autenticação", shortId(this.id));
+      const err = new PeerlinkError("AUTH_FAILED", "Peer failed to prove the shared secret");
+      err.peerId = this.id;
+      this.core.emit("error", err);
+      this.close();
+      return;
+    }
+    this._onAuthenticated();
+  }
+  // HELLO (e, com secret, AUTH) conferidos: o árbitro decide a deduplicação.
+  _onAuthenticated() {
+    this.authenticated = true;
+    if (!this.isArbiter) return;
+    const remoteId = this.id;
+    const existing = this.core.peers.get(remoteId);
+    if (existing && existing !== this) {
+      if (existing.isAlive()) {
+        this.close();
+        return;
+      }
+      existing.close();
+    }
+    this.sendRaw(TYPES.HELLO_ACK, 0, 0, 0);
+    this._announce();
+  }
+  _onHelloAck() {
+    if (!this._helloReceived || !this.authenticated || this.isArbiter || this.ready) {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", "Unexpected HELLO_ACK"));
+      return;
+    }
+    const existing = this.core.peers.get(this.id);
+    if (existing && existing !== this) existing.close();
+    this._announce();
+  }
+  _announce() {
+    clearTimeout(this._handshakeTimer);
+    this._handshakeTimer = null;
+    this.ready = true;
+    this.core.peers.set(this.id, this);
+    debug$2("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
+    this._startHeartbeat();
+    this.core.emit("peerconnect", this);
+  }
+  // Heartbeat: PING periódico no canal 0; o remoto devolve PONG com o mesmo
+  // timestamp, o que dá a latência (RTT). Qualquer frame recebido conta como
+  // sinal de vida; sem nenhum por heartbeatTimeout, a conexão é dada como
+  // morta e fechada (o ICE pode levar bem mais tempo para perceber).
+  _startHeartbeat() {
+    const { heartbeatInterval: interval, heartbeatTimeout: timeout } = this.core.opts;
+    if (!interval) return;
+    this.lastSeen = now();
+    this._heartbeatTimer = unrefTimer(setInterval(() => {
+      if (this.closed) return;
+      const silent = now() - this.lastSeen;
+      if (silent > timeout) {
+        debug$2("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
+        this.close();
+        return;
+      }
+      this._sendPing();
+    }, interval));
+  }
+  _sendPing() {
+    const payload = new Uint8Array(PING_PAYLOAD_SIZE);
+    new DataView(payload.buffer).setFloat64(0, now(), false);
+    this.sendRaw(TYPES.PING, 0, 0, 0, payload);
+  }
+  _onPong(payload) {
+    if (!payload || payload.byteLength !== PING_PAYLOAD_SIZE) return;
+    const sentAt = new DataView(payload.buffer, payload.byteOffset, PING_PAYLOAD_SIZE).getFloat64(0, false);
+    const rtt = now() - sentAt;
+    if (!Number.isFinite(rtt) || rtt < 0 || rtt > 10 * 60 * 1e3) return;
+    this.latency = Math.round(rtt);
+  }
+  isAlive() {
+    if (this.closed || !this.peer.connected) return false;
+    const { heartbeatInterval, heartbeatTimeout } = this.core.opts;
+    return !heartbeatInterval || now() - this.lastSeen <= heartbeatTimeout;
+  }
+  _dispatch(frame) {
+    if (frame.type === TYPES.CREDIT) {
+      if (frame.payload && frame.payload.byteLength >= 4) {
+        const amount = new DataView(frame.payload.buffer, frame.payload.byteOffset).getUint32(0, false);
+        this.flow.addCredits(frame.channelId, amount);
+      }
+      return;
+    }
+    if (frame.type === TYPES.MSG) {
+      this.msg.handleMsg(frame, false);
+    } else if (frame.type === TYPES.MSG_REPLY) {
+      this.msg.handleMsg(frame, true);
+    } else if (frame.type === TYPES.FILE_OFFER) {
+      this.files.handleOffer(frame);
+    } else if (frame.type >= 17 && frame.type <= 20) {
+      this.files.handleControl(frame.type, frame);
+    } else if (frame.type === TYPES.STREAM_OPEN) {
+      this.streams.handleOpen(frame);
+    } else if (frame.type === TYPES.STREAM_DATA) {
+      this.streams.handleData(frame);
+    } else if (frame.type === TYPES.STREAM_END) {
+      this.streams.handleEnd(frame);
+    } else if (frame.type === TYPES.ACK) {
+      this.msg.handleAck(frame);
+      this.files.handleControl(frame.type, frame);
+      this.streams.handleAck(frame);
+    } else if (frame.type === TYPES.ABORT) {
+      this.msg.handleAbort(frame);
+      this.files.handleControl(frame.type, frame);
+      this.streams.handleAbort(frame);
+    } else if (frame.type === TYPES.MEDIA_INFO) {
+      this.media.handleMediaInfo(frame);
+    } else if (frame.type === TYPES.PING) {
+      if (frame.payload && frame.payload.byteLength === PING_PAYLOAD_SIZE) {
+        this.sendRaw(TYPES.PONG, 0, 0, 0, frame.payload);
+      }
+    } else if (frame.type === TYPES.PONG) {
+      this._onPong(frame.payload);
+    } else if (frame.type === TYPES.RENEGOTIATE) {
+      let signalData;
+      try {
+        signalData = decodeMeta(frame.payload);
+      } catch (e) {
+        this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid RENEGOTIATE payload"));
+        return;
+      }
+      try {
+        this.peer.signal(signalData);
+      } catch (e) {
+        const err = new PeerlinkError("PROTOCOL", `Renegotiation failed: ${e && e.message ? e.message : e}`);
+        err.cause = e;
+        this.core.emit("error", err);
+      }
+    } else {
+      this.core.emit("error", new PeerlinkError("PROTOCOL", `Unknown frame type: ${frame.type}`));
+    }
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    clearInterval(this._heartbeatTimer);
+    this._heartbeatTimer = null;
+    clearTimeout(this._handshakeTimer);
+    this._handshakeTimer = null;
+    this._heldFrames = null;
+    let removed = false;
+    if (this.id && this.core.peers.get(this.id) === this) {
+      this.core.peers.delete(this.id);
+      removed = true;
+    }
+    if (this.ready) debug$2("peer %s fechado", shortId(this.id));
+    this.flow.destroy();
+    this.msg.destroy();
+    this.files.destroy();
+    this.streams.destroy();
+    this.media.destroy();
+    try {
+      this.peer.destroy();
+    } catch (e) {
+    }
+    this.emit("close");
+    if (this.ready) this.core.emit("peerclose", this);
+    if (removed && typeof this.core._onPeerRemoved === "function") this.core._onPeerRemoved();
+  }
+}
+const debug$1 = createDebug("tracker");
+const trackerError = (err) => {
+  if (err instanceof PeerlinkError) return err;
+  const e = new PeerlinkError("TRACKER_FAILED", err && err.message ? err.message : String(err));
+  e.cause = err;
+  return e;
+};
+function createTrackerClient(core, infoHashHex, peerIdHex) {
+  const client = new Client({
+    infoHash: infoHashHex,
+    peerId: peerIdHex,
+    announce: core.opts.trackers,
+    wrtc: core.opts.wrtc,
+    rtcConfig: core.opts.rtcConfig,
+    port: 6881
+  });
+  attachTrackerEvents(core, client);
+  client.start();
+  return client;
+}
+function attachTrackerEvents(core, client) {
+  client.on("error", (err) => {
+    debug$1("erro: %s", err && err.message);
+    core.emit("error", trackerError(err));
+  });
+  client.on("warning", (err) => {
+    debug$1("aviso: %s", err && err.message);
+    core.emit("trackerwarning", trackerError(err));
+  });
+  const connected = /* @__PURE__ */ new Set();
+  client.on("update", (data) => {
+    if (!data || !data.announce) return;
+    debug$1("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
+    if (connected.has(data.announce)) return;
+    connected.add(data.announce);
+    core.emit("trackerconnect", data.announce);
+  });
+  client.on("peer", (webrtcPeer) => {
+    const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
+    if (existing && existing.isAlive()) {
+      debug$1("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
+      webrtcPeer.destroy();
+      return;
+    }
+    debug$1("novo peer %s", shortId(webrtcPeer.id));
+    new core.PeerHandle(core, webrtcPeer);
+  });
+}
+const debug = createDebug("core");
+const MIN_CHUNK_SIZE = 1024;
+const ANNOUNCE_MIN_DELAY = 2e3;
+const ANNOUNCE_MAX_DELAY = 3e4;
+const REQUEST_PEERS_TIMEOUT = 2e3;
+function validateOptions(o) {
+  const posInt = (v) => Number.isSafeInteger(v) && v > 0;
+  if (!posInt(o.chunkSize) || o.chunkSize < MIN_CHUNK_SIZE || o.chunkSize > MAX_PAYLOAD) {
+    throw new RangeError(`chunkSize must be an integer between ${MIN_CHUNK_SIZE} and ${MAX_PAYLOAD}`);
+  }
+  if (!posInt(o.maxMessageSize)) {
+    throw new RangeError("maxMessageSize must be a positive integer");
+  }
+  const max = o.fileOptions.maxFileSize;
+  if (max !== Infinity && !posInt(max)) {
+    throw new RangeError("fileOptions.maxFileSize must be a positive integer or Infinity");
+  }
+  if (typeof o.fileOptions.verifyHash !== "boolean") {
+    throw new TypeError("fileOptions.verifyHash must be a boolean");
+  }
+  if (o.heartbeatInterval !== 0 && !posInt(o.heartbeatInterval)) {
+    throw new RangeError("heartbeatInterval must be a positive integer (ms) or 0 to disable");
+  }
+  if (o.heartbeatInterval !== 0 && (!posInt(o.heartbeatTimeout) || o.heartbeatTimeout <= o.heartbeatInterval)) {
+    throw new RangeError("heartbeatTimeout must be an integer (ms) greater than heartbeatInterval");
+  }
+  if (o.secret !== void 0 && o.secret !== null) {
+    if (typeof o.secret !== "string" || o.secret.length === 0) {
+      throw new TypeError("secret must be a non-empty string");
+    }
+    if (!o.cryptoAdapter || typeof o.cryptoAdapter.hmacSha256 !== "function") {
+      throw new TypeError("secret requires a cryptoAdapter with hmacSha256");
+    }
+  }
+}
+let Peerlink$1 = class Peerlink extends Emitter {
+  constructor(opts = {}) {
+    super();
+    this.opts = {
+      trackers: ["wss://tracker.openwebtorrent.com", "wss://tracker.webtorrent.dev"],
+      chunkSize: 16 * 1024,
+      maxMessageSize: 16 * 1024 * 1024,
+      heartbeatInterval: 5e3,
+      // PING a cada 5 s (0 desliga o heartbeat)
+      heartbeatTimeout: 15e3,
+      // sem nenhum frame do peer por 15 s: conexão morta
+      ...opts,
+      fileOptions: {
+        verifyHash: true,
+        // padrão de sendFile({ hash }) e verificação no receptor
+        maxFileSize: Infinity,
+        // ofertas maiores são rejeitadas automaticamente
+        ...opts.fileOptions
+      }
+    };
+    validateOptions(this.opts);
+    this.id = this.randomHex(20);
+    this.peers = /* @__PURE__ */ new Map();
+    this.client = null;
+    this.PeerHandle = PeerHandle;
+    this._announceTimer = null;
+    this._announceDelay = ANNOUNCE_MIN_DELAY;
+    this._startTimer = null;
+    this._startFinish = null;
+    this._infoHash = null;
+    this.destroyed = false;
+    this.onListenerError = (err, evt) => this._reportListenerError(err, evt);
+  }
+  // Hex aleatório criptográfico (peerId, nonces do handshake).
+  randomHex(bytes) {
+    const a = this.opts.cryptoAdapter;
+    return randomHex(bytes, a && a.randomBytes ? a.randomBytes : null);
+  }
+  _reportListenerError(err, evt) {
+    if (evt === "error" || this.listenerCount("error") === 0) {
+      reportAsync(err);
+      return;
+    }
+    const wrapped = new PeerlinkError("LISTENER", `Listener for "${evt}" threw: ${err && err.message ? err.message : err}`);
+    wrapped.cause = err;
+    wrapped.event = evt;
+    this.emit("error", wrapped);
+  }
+  // Troca a sala. Se a instância já foi iniciada, re-anuncia na nova sala
+  // (o mesmo que chamar start() de novo); as conexões existentes são mantidas.
+  setIdentifier(str) {
+    if (this.opts.identifier === str) return Promise.resolve();
+    this.opts.identifier = str;
+    if (this.client && !this.destroyed) return this.start();
+    return Promise.resolve();
+  }
+  async start() {
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+    if (!this.opts.identifier) throw new Error("Identifier required");
+    const cryptoAdp = this.opts.cryptoAdapter;
+    const infoHashHex = this.opts.secret ? (await cryptoAdp.hmacSha256(this.opts.secret, "peerlink-room|" + this.opts.identifier)).slice(0, 40) : await cryptoAdp.sha1(this.opts.identifier);
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+    this._finishStart();
+    if (this.client) {
+      try {
+        this.client.destroy();
+      } catch (e) {
+      }
+    }
+    this._infoHash = infoHashHex;
+    debug("start: infoHash %s, trackers %o", infoHashHex.slice(0, 8), this.opts.trackers);
+    return new Promise((resolve) => {
+      this.client = createTrackerClient(this, infoHashHex, this.id);
+      this._startFinish = resolve;
+      this.client.once("update", () => this._finishStart());
+      this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
+      this._kickAnnounce();
+    });
+  }
+  _finishStart() {
+    clearTimeout(this._startTimer);
+    this._startTimer = null;
+    const resolve = this._startFinish;
+    this._startFinish = null;
+    if (resolve) resolve();
+  }
+  // (Re)inicia o backoff de anúncios. Só agenda enquanto não houver peers.
+  _kickAnnounce() {
+    this._announceDelay = ANNOUNCE_MIN_DELAY;
+    clearTimeout(this._announceTimer);
+    this._announceTimer = null;
+    this._scheduleAnnounce();
+  }
+  _scheduleAnnounce() {
+    if (this.destroyed || !this.client || this.peers.size > 0) return;
+    const delay = this._announceDelay;
+    this._announceTimer = unrefTimer(setTimeout(() => {
+      this._announceTimer = null;
+      if (this.destroyed || !this.client || this.peers.size > 0) return;
+      debug("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
+      try {
+        this.client.update();
+      } catch (e) {
+      }
+      if (delay >= ANNOUNCE_MAX_DELAY) return;
+      this._announceDelay = Math.min(delay * 2, ANNOUNCE_MAX_DELAY);
+      this._scheduleAnnounce();
+    }, delay));
+  }
+  // Chamado pelo PeerHandle quando um peer anunciado é removido.
+  _onPeerRemoved() {
+    if (this.peers.size === 0 && !this.destroyed) this._kickAnnounce();
+  }
+  destroy() {
+    this.destroyed = true;
+    this._finishStart();
+    clearTimeout(this._announceTimer);
+    this._announceTimer = null;
+    const activePeers = Array.from(this.peers.values());
+    for (const peer of activePeers) {
+      try {
+        peer.close();
+      } catch (e) {
+      }
+    }
+    this.peers.clear();
+    if (this.client) {
+      try {
+        this.client.destroy();
+      } catch (e) {
+      }
+      this.client = null;
+    }
+    this.removeAllListeners();
+  }
+  // Pede mais peers ao tracker agora. Resolve com o mapa de peers quando o
+  // tracker responder (ou após REQUEST_PEERS_TIMEOUT). As conexões novas
+  // continuam chegando depois, via 'peerconnect'.
+  requestMorePeers() {
+    return new Promise((resolve) => {
+      const client = this.client;
+      if (!client || this.destroyed) return resolve(this.peers);
+      let timer = null;
+      const done = () => {
+        clearTimeout(timer);
+        if (client.removeListener) client.removeListener("update", done);
+        else client.off("update", done);
+        resolve(this.peers);
+      };
+      client.on("update", done);
+      timer = unrefTimer(setTimeout(done, REQUEST_PEERS_TIMEOUT));
+      try {
+        client.update();
+      } catch (e) {
+        done();
+      }
+      this._kickAnnounce();
+    });
+  }
+  send(peer, msg, opts) {
+    return peer.msg.send(msg, opts);
+  }
+  sendFile(peer, source, opts) {
+    return peer.files.sendFile(source, opts);
+  }
+  createStream(peer, meta) {
+    return peer.streams.createStream(meta);
+  }
+  // Áudio/vídeo via renegociação WebRTC (apenas browser).
+  sendMedia(peer, stream, meta) {
+    return peer.media.sendMedia(stream, meta);
+  }
+};
+const toNodeReadable = (webStream) => node_stream.Readable.fromWeb(webStream);
+const fromNodeReadable = (nodeStream) => node_stream.Readable.toWeb(nodeStream);
+class Peerlink2 extends Peerlink$1 {
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      env: "node",
+      fsAdapter: {
+        createReadStream: (p) => node_stream.Readable.toWeb(fs.createReadStream(p)),
+        createWriteStream: (p) => node_stream.Writable.toWeb(fs.createWriteStream(p)),
+        fromNodeReadable: (s) => node_stream.Readable.toWeb(s),
+        statSync: fs.statSync
+      },
+      cryptoAdapter: {
+        sha1: async (str) => crypto.createHash("sha1").update(str).digest("hex"),
+        sha256: async (u8) => crypto.createHash("sha256").update(u8).digest("hex"),
+        randomBytes: (n) => new Uint8Array(crypto.randomBytes(n)),
+        hmacSha256: async (key, message) => crypto.createHmac("sha256", key).update(message).digest("hex"),
+        createHash: (algo) => crypto.createHash(algo)
+      }
+    });
+  }
+  async start() {
+    if (!this.opts.wrtc) {
+      try {
+        const wrtcModule = await import("@roamhq/wrtc");
+        this.opts.wrtc = wrtcModule.default || wrtcModule;
+      } catch (e) {
+        throw new PeerlinkError("WRTC_MISSING", "PeerlinkError: WRTC_MISSING - Please npm install @roamhq/wrtc");
+      }
+    }
+    await super.start();
+  }
+}
+exports.PeerlinkError = PeerlinkError;
+exports.default = Peerlink2;
+exports.fromNodeReadable = fromNodeReadable;
+exports.toNodeReadable = toNodeReadable;

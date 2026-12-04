@@ -34,4 +34,3 @@ p.on('peerconnect', peer => {
     process.exit(1);
   });
 });
-});

@@ -1,7 +1,25 @@
 import { TYPES, FLAGS } from './protocol.js';
-import { encodeJSON, decodeJSON, concatUint8 } from './utils.js';
+import { encodeMeta, decodeMeta, encodeReason, decodeReason, decodeAbort, isSize, sanitizeFileName } from './utils.js';
 import { PeerlinkError } from './errors.js';
 import Emitter from './emitter.js';
+import { createInboundStream } from './inbound.js';
+
+// Valida a oferta recebida. Retorna só os campos conhecidos, normalizados,
+// ou null se a oferta for inválida.
+function parseOffer(payload) {
+  let o;
+  try { o = decodeMeta(payload); } catch (e) { return null; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  if (o.size !== null && !isSize(o.size)) return null;
+  if (o.name != null && typeof o.name !== 'string') return null;
+  if (o.mime != null && (typeof o.mime !== 'string' || o.mime.length > 255)) return null;
+  return {
+    name: o.name || 'file',
+    size: o.size,
+    mime: o.mime || 'application/octet-stream',
+    hash: o.hash === true
+  };
+}
 
 export class FileHandler {
   constructor(peer) {
@@ -11,20 +29,22 @@ export class FileHandler {
 
   sendFile(source, opts = {}) {
     if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
-    const channelId = this.peer.nextChannelId();
-    const env = this.peer.core.opts.env;
+    if (opts.size != null && !isSize(opts.size)) {
+      throw new RangeError('opts.size must be a non-negative integer');
+    }
     let name = opts.name || 'file';
-    let size = opts.size || 0;
+    // null = tamanho desconhecido (ex.: stream sem opts.size)
+    let size = opts.size ?? null;
     let streamFactory = null;
 
     if (typeof Blob !== 'undefined' && source instanceof Blob) {
-      size = size || source.size;
+      size = size ?? source.size;
       name = opts.name || source.name || 'file';
       streamFactory = () => source.stream();
     } else if (typeof source === 'string') {
       const fs = this.peer.core.opts.fsAdapter;
       if (!fs) throw new Error('fsAdapter not available for string path');
-      size = size || fs.statSync(source).size;
+      size = size ?? fs.statSync(source).size;
       const baseName = source.replace(/\\/g, '/').split('/').pop() || 'file';
       name = opts.name || baseName;
       streamFactory = () => fs.createReadStream(source);
@@ -39,9 +59,9 @@ export class FileHandler {
     } else if (source && typeof source.getReader === 'function') {
       // ReadableStream
       streamFactory = () => source;
-    } else if (source instanceof Uint8Array || (typeof Buffer !== 'undefined' && Buffer.isBuffer(source))) {
+    } else if (source instanceof Uint8Array) {
       const u8 = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
-      size = size || u8.length;
+      size = size ?? u8.length;
       streamFactory = () => new ReadableStream({
         start(c) { c.enqueue(u8); c.close(); }
       });
@@ -49,43 +69,71 @@ export class FileHandler {
       throw new Error('Unsupported file source');
     }
 
+    const useHash = opts.hash ?? this.peer.core.opts.fileOptions.verifyHash;
+    // Codifica antes de qualquer efeito: metadados grandes demais falham aqui (TOO_LARGE).
+    const offerPayload = encodeMeta({
+      name: String(name),
+      size,
+      mime: String(opts.mime || 'application/octet-stream'),
+      hash: !!useHash
+    });
+    const channelId = this.peer.nextChannelId();
+
     const tx = new Emitter();
+    tx.onListenerError = this.peer.core.onListenerError;
     tx.id = channelId;
     let canceled = false;
-    let cancelReason = 'canceled';
+    let stopError = null;   // motivo do término antecipado (cancel, ABORT remoto, peer fechado)
+    let sending = false;    // loop de envio em andamento (após FILE_ACCEPT)
+    let settled = false;
+    let awaitingAck = false; // FILE_END enviado; aguardando o veredito do receptor
+    let ackTimer = null;
     let currentReader = null;
+    let settle = null;      // definido dentro da Promise
 
-    tx.cancel = (reason = 'canceled') => {
-      if (canceled) return;
+    // Interrompe a transferência. Se o loop de envio está rodando, ele é acordado
+    // (release da janela) e encerra sozinho; senão a Promise é rejeitada aqui.
+    const stop = (err) => {
+      if (settled || canceled) return;
       canceled = true;
-      cancelReason = reason;
-      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeJSON({ reason }));
+      stopError = err;
       if (currentReader) {
-        try { currentReader.cancel(reason); } catch (e) {}
+        try { currentReader.cancel(err.message); } catch (e) {}
       }
+      if (sending && !awaitingAck) this.peer.flow.release(channelId);
+      else settle(err);
     };
 
-    if (opts.signal) {
-      if (opts.signal.aborted) {
-        tx.cancel('AbortSignal triggered');
-      } else {
-        opts.signal.addEventListener('abort', () => tx.cancel('AbortSignal triggered'), { once: true });
-      }
-    }
+    tx.cancel = (reason = 'canceled') => {
+      if (settled || canceled) return;
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason));
+      stop(new PeerlinkError('ABORTED', String(reason)));
+    };
 
     tx.promise = new Promise((resolve, reject) => {
+      settle = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(ackTimer);
+        this.transfers.delete(channelId);
+        if (err) {
+          reject(err);
+          tx.emit('error', err);
+        } else {
+          resolve();
+          tx.emit('done');
+        }
+      };
+
       this.transfers.set(channelId, {
         accept: async () => {
+          if (settled || canceled || sending) return;
+          sending = true;
           tx.emit('accepted');
-          let hashCtx = null;
-          let fullChunks = [];
+          // SHA-256 incremental: memória constante, qualquer tamanho de arquivo.
+          const hashCtx = useHash ? this.peer.core.opts.cryptoAdapter.createHash('sha256') : null;
 
-          if (opts.hash) {
-            if (this.peer.core.opts.cryptoAdapter?.createHash) {
-              hashCtx = this.peer.core.opts.cryptoAdapter.createHash('sha256');
-            }
-          }
-
+          this.peer.flow.open(channelId);
           try {
             const readable = streamFactory();
             const reader = readable.getReader();
@@ -95,18 +143,22 @@ export class FileHandler {
             const startTime = Date.now();
 
             while (true) {
-              if (canceled) throw new PeerlinkError('ABORTED', cancelReason);
+              if (canceled) throw stopError;
               if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
 
               const { done, value } = await reader.read();
+              if (canceled) throw stopError;
               if (done) break;
 
               let offset = 0;
               while (offset < value.length) {
-                if (canceled) throw new PeerlinkError('ABORTED', cancelReason);
+                if (canceled) throw stopError;
                 if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
 
                 const chunk = value.subarray(offset, offset + cs);
+                if (size !== null && sent + chunk.length > size) {
+                  throw new PeerlinkError('PROTOCOL', `Source is larger than the declared size (${size} bytes)`);
+                }
                 await this.peer.flow.acquire(channelId, chunk.length);
                 this.peer.sendRaw(TYPES.FILE_DATA, 0, channelId, seq++, chunk);
                 offset += chunk.length;
@@ -118,79 +170,123 @@ export class FileHandler {
               }
 
               if (hashCtx) hashCtx.update(value);
-              else if (opts.hash && env === 'browser') fullChunks.push(value);
             }
 
-            let computedHash = null;
-            if (hashCtx) {
-              computedHash = hashCtx.digest('hex');
-            } else if (opts.hash && env === 'browser' && fullChunks.length > 0) {
-              computedHash = await this.peer.core.opts.cryptoAdapter.sha256(concatUint8(fullChunks));
+            if (size !== null && sent !== size) {
+              throw new PeerlinkError('PROTOCOL', `Source ended at ${sent} bytes, declared size was ${size}`);
             }
+            const computedHash = hashCtx ? hashCtx.digest('hex') : null;
 
-            this.peer.sendRaw(TYPES.FILE_END, FLAGS.FIN, channelId, seq, encodeJSON({ sha256: computedHash }));
-            resolve();
-            tx.emit('done');
+            if (canceled) throw stopError;
+            this.peer.sendRaw(TYPES.FILE_END, FLAGS.FIN, channelId, seq, encodeMeta({ sha256: computedHash }));
+            // 'done' só quando o receptor confirmar (tamanho e hash conferidos):
+            // ACK resolve, ABORT rejeita com o código dele (ex.: HASH_MISMATCH).
+            awaitingAck = true;
+            ackTimer = setTimeout(() => {
+              settle(new PeerlinkError('TIMEOUT', 'File delivery not acknowledged'));
+            }, this.peer.core.opts.messageTimeout || 30000);
           } catch (e) {
-            reject(e);
-            tx.emit('error', e);
+            if (canceled) {
+              // Interrompido (cancel, ABORT remoto, peer fechado): o erro do
+              // acquire()/read() é consequência; usa o motivo real.
+              settle(stopError);
+            } else {
+              // Falha local (leitura da origem, tamanho divergente...): avisa o receptor.
+              this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(e.message, e.code));
+              settle(e);
+            }
           } finally {
-            this.transfers.delete(channelId);
+            this.peer.flow.release(channelId);
           }
         },
         reject: (reason) => {
-          const err = new PeerlinkError('REJECTED', reason || 'Transfer rejected by remote peer');
-          reject(err);
+          if (settled || sending) return;
+          settled = true;
+          this.transfers.delete(channelId);
+          reject(new PeerlinkError('REJECTED', reason || 'Transfer rejected by remote peer'));
           tx.emit('rejected');
-          this.transfers.delete(channelId);
         },
-        abort: (reason) => {
-          const err = new PeerlinkError('ABORTED', reason || 'Transfer aborted');
-          reject(err);
-          tx.emit('error', err);
-          this.transfers.delete(channelId);
+        ack: () => {
+          if (awaitingAck) settle(null);
+        },
+        abort: (reason, code = 'ABORTED') => {
+          stop(new PeerlinkError(code, reason || 'Transfer aborted'));
         }
       });
 
-      this.peer.sendRaw(TYPES.FILE_OFFER, 0, channelId, 0, encodeJSON({
-        name,
-        size,
-        mime: opts.mime || 'application/octet-stream',
-        hash: !!opts.hash
-      }));
+      this.peer.sendRaw(TYPES.FILE_OFFER, 0, channelId, 0, offerPayload);
     });
+
+    // Quem usa só os eventos (tx.on('error')) não deve receber unhandledRejection;
+    // quem usa tx.promise continua recebendo a rejeição normalmente.
+    tx.promise.catch(() => {});
+
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        tx.cancel('AbortSignal triggered');
+      } else {
+        opts.signal.addEventListener('abort', () => tx.cancel('AbortSignal triggered'), { once: true });
+      }
+    }
 
     return tx;
   }
 
   handleOffer(frame) {
-    let offer;
-    try {
-      offer = decodeJSON(frame.payload);
-    } catch (e) {
-      this.peer.core.emit('error', new PeerlinkError('PROTOCOL', 'Invalid file offer payload'));
+    const channelId = frame.channelId;
+    const fileOpts = this.peer.core.opts.fileOptions;
+
+    const offer = parseOffer(frame.payload);
+    if (!offer) {
+      this.peer.core.emit('error', new PeerlinkError('PROTOCOL', 'Invalid file offer'));
+      this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason('Invalid offer'));
       return;
     }
+    if (offer.size !== null && offer.size > fileOpts.maxFileSize) {
+      this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason('File too large'));
+      return;
+    }
+    // Sem tamanho declarado, o limite é o maxFileSize (verificado durante a recepção).
+    const limit = offer.size ?? fileOpts.maxFileSize;
 
-    const channelId = frame.channelId;
     const recvTx = new Emitter();
-    let fileController = null;
-    let received = 0;
-    const safeName = (offer.name || 'file').replace(/^.*[\\\/]/, '').replace(/\.\./g, '');
+    recvTx.onListenerError = this.peer.core.onListenerError;
     const env = this.peer.core.opts.env;
+    let received = 0;
     let hashCtx = null;
-    let fullChunks = [];
+    let finished = false;
+
+    const sendAbort = (reason, code) => {
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || 'canceled', code));
+    };
+
+    // Encerra a recepção com erro: avisa o remetente (se preciso), falha o
+    // stream e emite 'error' uma única vez.
+    const fail = (err, { notifySender = true } = {}) => {
+      if (finished) return;
+      finished = true;
+      this.transfers.delete(channelId);
+      if (notifySender) sendAbort(err.message, err.code);
+      inbound.error(err);
+      recvTx.emit('error', err);
+    };
+
+    // Os dados só fluem enquanto alguém consome `incoming.stream`
+    // (direto, via blob() ou via saveTo()).
+    const inbound = createInboundStream(this.peer, channelId, {
+      onCancel: (reason) => {
+        finished = true;
+        this.transfers.delete(channelId);
+        sendAbort(reason);
+      },
+      onOverflow: (err) => {
+        this.peer.core.emit('error', err);
+        fail(err);
+      }
+    });
 
     const incoming = {
-      stream: new ReadableStream({
-        start(c) { fileController = c; },
-        pull: () => {
-          this.peer.flow.sendCredits(channelId, this.peer.core.opts.chunkSize * 4);
-        },
-        cancel: (reason) => {
-          this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeJSON({ reason: String(reason || 'canceled') }));
-        }
-      }),
+      stream: inbound.readable,
       blob: async () => {
         const chunks = [];
         const reader = incoming.stream.getReader();
@@ -208,69 +304,71 @@ export class FileHandler {
         await incoming.stream.pipeTo(writable);
       },
       cancel: (reason = 'canceled') => {
-        this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeJSON({ reason }));
-        if (fileController) {
-          try { fileController.error(new PeerlinkError('ABORTED', reason)); } catch (e) {}
-        }
+        fail(new PeerlinkError('ABORTED', String(reason)));
       },
       on: recvTx.on.bind(recvTx)
     };
 
+    let answered = false;
     const offerObj = {
-      ...offer,
-      name: safeName,
       id: channelId,
+      name: sanitizeFileName(offer.name),
+      size: offer.size,
+      mime: offer.mime,
+      hash: offer.hash,
       accept: async (dest) => {
-        if (offer.hash) {
-          if (this.peer.core.opts.cryptoAdapter?.createHash) {
-            hashCtx = this.peer.core.opts.cryptoAdapter.createHash('sha256');
-          }
+        if (answered) throw new Error('Offer already answered');
+        answered = true;
+        // verifyHash: false no receptor dispensa a verificação (economiza CPU).
+        if (offer.hash && fileOpts.verifyHash) {
+          hashCtx = this.peer.core.opts.cryptoAdapter.createHash('sha256');
         }
 
         this.transfers.set(channelId, {
           data: (payload) => {
-            if (fileController) {
-              fileController.enqueue(payload);
+            if (received + payload.length > limit) {
+              const err = offer.size !== null
+                ? new PeerlinkError('PROTOCOL', `Received more data than the declared size (${offer.size} bytes)`)
+                : new PeerlinkError('TOO_LARGE', `File exceeds maxFileSize (${fileOpts.maxFileSize} bytes)`);
+              fail(err);
+              return;
             }
+            // O crédito volta ao remetente quando o consumidor ler (ver inbound.js).
+            inbound.push(payload);
             received += payload.length;
             recvTx.emit('progress', { received, total: offer.size });
-            
-            // CORREÇÃO: Devolve os créditos de fluxo imediatamente após receber os dados.
-            // Isso garante que o remetente nunca trave esperando a fila do stream esvaziar.
-            this.peer.flow.sendCredits(channelId, payload.length);
 
             if (hashCtx) hashCtx.update(payload);
-            else if (offer.hash && env === 'browser') fullChunks.push(payload);
           },
-          end: async (payload) => {
-            let meta = {};
-            try { meta = decodeJSON(payload); } catch (e) {}
+          end: (payload) => {
+            if (offer.size !== null && received !== offer.size) {
+              fail(new PeerlinkError('PROTOCOL', `File ended at ${received} bytes, declared size was ${offer.size}`));
+              return;
+            }
 
-            if (offer.hash && meta.sha256) {
-              let computed = hashCtx ? hashCtx.digest('hex') : null;
-              if (!computed && env === 'browser' && fullChunks.length > 0) {
-                computed = await this.peer.core.opts.cryptoAdapter.sha256(concatUint8(fullChunks));
+            if (hashCtx) {
+              let expected = null;
+              try { expected = decodeMeta(payload).sha256; } catch (e) {}
+              if (typeof expected !== 'string') {
+                fail(new PeerlinkError('HASH_MISMATCH', 'Sender announced a hash but did not send it'));
+                return;
               }
-              if (computed && computed !== meta.sha256) {
-                const err = new PeerlinkError('HASH_MISMATCH', `Hash mismatch: expected ${meta.sha256}, got ${computed}`);
-                if (fileController) fileController.error(err);
-                recvTx.emit('error', err);
-                this.transfers.delete(channelId);
+              const computed = hashCtx.digest('hex');
+              if (computed !== expected) {
+                fail(new PeerlinkError('HASH_MISMATCH', `Hash mismatch: expected ${expected}, got ${computed}`));
                 return;
               }
             }
 
-            if (fileController) fileController.close();
+            finished = true;
+            this.transfers.delete(channelId);
+            this.peer.sendRaw(TYPES.ACK, 0, channelId, 0); // confirma ao remetente
+            // Fecha o stream assim que o consumidor terminar de ler a fila.
+            inbound.end();
             recvTx.emit('done');
-            this.transfers.delete(channelId);
           },
-          abort: (reason) => {
-            const err = new PeerlinkError('ABORTED', reason || 'Transfer aborted');
-            if (fileController) {
-              try { fileController.error(err); } catch (e) {}
-            }
-            recvTx.emit('error', err);
-            this.transfers.delete(channelId);
+          abort: (reason, code = 'ABORTED') => {
+            fail(new PeerlinkError(code, reason || 'Transfer aborted'), { notifySender: false });
           }
         });
 
@@ -283,12 +381,13 @@ export class FileHandler {
         return incoming;
       },
       reject: (reason = 'REJECTED') => {
-        this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeJSON({ reason }));
+        if (answered) return;
+        answered = true;
+        this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason(reason));
       }
     };
 
-    const listeners = this.peer.core.events.get('file');
-    if (listeners && listeners.length > 0) {
+    if (this.peer.core.listenerCount('file') > 0) {
       this.peer.core.emit('file', this.peer, offerObj);
     } else {
       offerObj.reject('No handler registered for file offers');
@@ -299,22 +398,19 @@ export class FileHandler {
     const tx = this.transfers.get(frame.channelId);
     if (!tx) return;
     if (type === TYPES.FILE_ACCEPT && tx.accept) tx.accept();
-    else if (type === TYPES.FILE_REJECT && tx.reject) {
-      let reason = 'REJECTED';
-      try { reason = decodeJSON(frame.payload).reason || 'REJECTED'; } catch (e) {}
-      tx.reject(reason);
-    } else if (type === TYPES.FILE_DATA && tx.data) tx.data(frame.payload);
+    else if (type === TYPES.FILE_REJECT && tx.reject) tx.reject(decodeReason(frame.payload, 'REJECTED'));
+    else if (type === TYPES.FILE_DATA && tx.data) tx.data(frame.payload);
     else if (type === TYPES.FILE_END && tx.end) tx.end(frame.payload);
+    else if (type === TYPES.ACK && tx.ack) tx.ack();
     else if (type === TYPES.ABORT && tx.abort) {
-      let reason = 'ABORTED';
-      try { reason = decodeJSON(frame.payload).reason || 'ABORTED'; } catch (e) {}
-      tx.abort(reason);
+      const { reason, code } = decodeAbort(frame.payload, 'ABORTED');
+      tx.abort(reason, code);
     }
   }
 
   destroy() {
     for (const [channelId, tx] of this.transfers.entries()) {
-      if (tx.abort) tx.abort('Peer closed');
+      if (tx.abort) tx.abort('Peer closed', 'PEER_CLOSED');
     }
     this.transfers.clear();
   }

@@ -1,15 +1,40 @@
 # Peerlink 🌐
 
-Peerlink é uma biblioteca P2P (Peer-to-Peer) moderna e leve para Node.js e Browsers, construída sobre WebTorrent/WebRTC e canais de dados binários customizados. Ela permite comunicação em tempo real descentralizada, transferência de arquivos, streams de dados contínuos e transmissão de mídia de vídeo/áudio utilizando identificadores de sala baseados em WebTorrent trackers.
+🇧🇷 Português · [🇺🇸 English](README.en.md)
+
+Biblioteca P2P para **browser e Node.js**: peers que usam o mesmo identificador de sala se encontram por trackers WebTorrent e conversam direto por **WebRTC**. Ela cuida de:
+
+- mensagens com confirmação de entrega e respostas encadeadas;
+- arquivos de qualquer tamanho, com verificação SHA-256;
+- streams de dados com backpressure;
+- áudio e vídeo (no browser).
+
+Não há servidor próprio: o tracker só apresenta os peers, e os dados vão de um peer ao outro, cifrados (DTLS).
 
 ---
 
-## 📋 Tabela de Conteúdos
+## 📋 Conteúdo
+
+- [Como funciona](#-como-funciona)
 - [Instalação](#-instalação)
-- [Compatibilidade: Node.js vs Browser](#-compatibilidade-nodejs-vs-browser)
-- [Guia de Início Rápido](#-guia-de-início-rápido)
-- [Referência de Métodos e API](#-referência-de-métodos-e-api)
-- [Exemplos de Uso](#-exemplos-de-uso)
+- [Início rápido](#-início-rápido)
+- [Referência da API](#-referência-da-api)
+- [STUN e TURN](#-stun-e-turn)
+- [Limitações](#-limitações)
+- [Segurança](#-segurança)
+- [Testes e depuração](#-testes-e-depuração)
+
+---
+
+## ⚙️ Como funciona
+
+1. **Descoberta:** o `identifier` vira um *info hash* (SHA-1, ou HMAC com `secret`), anunciado a trackers WebTorrent por WebSocket. O tracker repassa as ofertas WebRTC (SDP) entre os peers da mesma sala.
+2. **Conexão:** cada par de peers abre um DataChannel WebRTC. Um handshake (HELLO) troca ids e a versão do protocolo e, com `secret`, a prova do segredo. Conexões duplicadas com o mesmo peer são descartadas de forma determinística.
+3. **Protocolo:** sobre o DataChannel trafegam frames binários com cabeçalho de 9 bytes (tipo, flags, canal, sequência). Cada mensagem, arquivo ou stream usa seu próprio canal, então vários correm ao mesmo tempo sem se misturar.
+4. **Controle de fluxo:** cada canal tem uma janela de créditos de 512 KiB. O receptor só devolve crédito quando o consumidor lê os dados, então um consumidor lento freia o remetente em vez de estourar a memória.
+5. **Confiabilidade:**
+   - O receptor confirma (ACK) mensagens, arquivos (depois de conferir tamanho e hash) e o fim de streams.
+   - Um heartbeat mede a latência e detecta peers mortos.
 
 ---
 
@@ -17,141 +42,328 @@ Peerlink é uma biblioteca P2P (Peer-to-Peer) moderna e leve para Node.js e Brow
 
 ```bash
 npm install peerlink
-
 ```
 
----
+**Browser:** use com qualquer bundler (Vite, webpack...), que escolhe `dist/browser.js` automaticamente. Sem bundler:
 
-## 🛠️ Compatibilidade: Node.js vs Browser
+```html
+<!-- ESM -->
+<script type="module">
+  import Peerlink from 'https://esm.sh/gh/kalmonv/peerlink/dist/browser.js';
+</script>
 
-Nem todas as funcionalidades nativas do WebRTC ou do ambiente estão disponíveis em ambos os ambientes. O quadro abaixo detalha o suporte:
-
-| Funcionalidade / Método | Node.js | Browser | Notas / Restrições |
-| --- | --- | --- | --- |
-| **Descoberta via Tracker (P2P)** | ✅ Sim | ✅ Sim | Conexão via WebSockets (`wss://`) ou UDP (dependendo do tracker). |
-| **Chat / Mensagens binárias (`p.send`)** | ✅ Sim | ✅ Sim | Totalmente compatível via DataChannels. |
-| **Transferência de Arquivos (`p.sendFile`)** | ✅ Sim | ✅ Sim | No Node.js usa caminhos de arquivos / streams; no Browser usa File/Blob. |
-| **Streams de Texto/Dados (`p.createStream`)** | ✅ Sim | ✅ Sim | Streams legíveis/graváveis baseados em Streams API (Web Streams). |
-| **Transmissão de Mídia (`p.sendMedia`)** | ❌ Não | ✅ Sim | Exige APIs de hardware do navegador (`getUserMedia` / `getDisplayMedia`). |
-
----
-
-## 🚀 Guia de Início Rápido
-
-### No Browser:
-
-```javascript
-import Peerlink from 'peerlink'; // ou caminho relativo para /src/browser.js
-// import Peerlink from 'https://esm.sh/gh/kalmonv/peerlink/dist/browser.js';
-
-const p = new Peerlink({
-  identifier: 'minha-sala-secreta',
-  trackers: ['wss://tracker.openwebtorrent.com']
-});
-
-p.on('peerconnect', peer => {
-  console.log('Conectado ao peer:', peer.id);
-  p.send(peer, 'Olá via P2P!');
-});
-
-p.start();
-
+<!-- ou script clássico: window.Peerlink -->
+<script src="https://unpkg.com/peerlink/dist/peerlink.iife.js"></script>
 ```
 
----
+**Node.js (18+):** o Node não tem WebRTC nativo. Instale também o [`@roamhq/wrtc`](https://www.npmjs.com/package/@roamhq/wrtc):
 
-## 📖 Referência de Métodos e API
+```bash
+npm install peerlink @roamhq/wrtc
+```
 
-### `new Peerlink(options)`
+O `@roamhq/wrtc` tem binários para Linux, macOS e Windows x64, mas não para Windows ARM64. Sem ele, `start()` falha com `WRTC_MISSING`. Outra implementação pode ser passada em `options.wrtc`.
 
-Cria uma nova instância principal da rede P2P.
-
-* **`options.identifier`** *(String)*: Identificador único da sala/swarm (funciona como o hash do torrent).
-* **`options.trackers`** *(Array)*: Lista de URLs de WebSockets de trackers P2P.
-
-### Métodos da Instância (`Peerlink`)
-
-* **`p.start()`**: Inicia a conexão com os trackers e a escuta por peers.
-* **`p.send(peer, message)`** *(Universal)*: Envia uma mensagem de texto ou payload rápido para um peer conectado.
-* **`p.sendFile(peer, file, options)`** *(Universal)*: Inicia o envio de um arquivo (`File`, `Blob` ou Stream do Node.js). Retorna um objeto de transação com eventos (`progress`, `done`, `rejected`, `error`).
-* **`p.createStream(peer, meta)`** *(Universal)*: Cria um canal de stream bidirecional em tempo real. Retorna um `WritableStream`.
-* **`p.sendMedia(peer, mediaStream, meta)`** *(Apenas Browser)*: Transmite uma stream de mídia nativa (câmera ou tela) para o peer remoto via renegociação WebRTC. Retorna um objeto de controle com a função `.stop()`.
-
-### Eventos Principais do `Peerlink`
-
-* **`p.on('trackerconnect', (url) => {})`**: Disparado ao conectar a um tracker.
-* **`p.on('peerconnect', (peer) => {})`**: Disparado quando um novo peer se conecta com sucesso.
-* **`p.on('peerclose', (peer) => {})`**: Disparado quando um peer se desconecta.
-* **`p.on('msg', (peer, msg) => {})`**: Recebimento de mensagens de chat.
-* **`p.on('file', (peer, offer) => {})`**: Recebimento de oferta de arquivo (`offer.accept()` / `offer.reject()`).
-* **`p.on('stream', (peer, readable, meta) => {})`**: Recebimento de um stream contínuo de dados.
-* **`p.on('media', (peer, stream, meta) => {})`** *(Apenas Browser)*: Recebimento de stream de áudio/vídeo de outro peer.
+| Recurso | Browser | Node.js | Observações |
+| --- | :---: | :---: | --- |
+| Descoberta por tracker | ✅ | ✅ | Trackers WebTorrent via WebSocket (`wss://`). |
+| Mensagens (`send`) | ✅ | ✅ | Texto, JSON ou bytes. |
+| Arquivos (`sendFile`) | ✅ | ✅ | Browser: `File`/`Blob`. Node: caminho, `Readable` ou bytes. |
+| Streams (`createStream`) | ✅ | ✅ | Web Streams; `toNodeReadable`/`fromNodeReadable` no Node. |
+| Mídia (`sendMedia`) | ✅ | ❌ | Exige `getUserMedia`/`getDisplayMedia` (lança `UNSUPPORTED` no Node). |
 
 ---
 
-## 💡 Exemplos de Métodos em Ação
+## 🚀 Início rápido
 
-### 1. Envio de Chat
+### Conectar e trocar mensagens
 
 ```javascript
-// Enviar
-await p.send(peer, 'Tudo bem?');
+import Peerlink from 'peerlink';
 
-// Receber
+const p = new Peerlink({ identifier: 'minha-sala' });
+
+p.on('peerconnect', async (peer) => {
+  console.log('Conectado a', peer.id);
+  await p.send(peer, 'Olá!');                  // resolve quando o peer confirma o recebimento
+  const [, resposta] = await p.send(peer, { pergunta: 'tudo bem?' }, { awaitReply: true });
+  console.log('Resposta:', resposta);
+});
+
 p.on('msg', (peer, msg) => {
-  console.log(`Mensagem de ${peer.id}: ${msg.data}`);
+  console.log(`${peer.id}:`, msg.data);        // string, objeto JSON ou Uint8Array
+  if (msg.data?.pergunta) msg.reply('tudo ótimo');
 });
 
+await p.start();
 ```
 
-### 2. Envio e Recebimento de Arquivos
+Conversa encadeada: a resposta também pode ser respondida.
 
 ```javascript
-// Enviar arquivo (Browser)
-const fileInput = document.getElementById('filePicker').files[0];
-const tx = p.sendFile(peer, fileInput, { hash: true });
+const [, nome, m1] = await p.send(peer, 'Qual seu nome?', { awaitReply: true });
+const [, idade] = await m1.reply('E sua idade?', { awaitReply: true });
 
-tx.on('progress', ({ sent, total, speed }) => {
-  console.log(`Progresso: ${Math.round((sent/total)*100)}% (${speed} B/s)`);
-});
-
-// Receber arquivo
-p.on('file', async (peer, offer) => {
-  if (confirm(`Aceitar arquivo ${offer.name}?`)) {
-    const incoming = await offer.accept();
-    incoming.on('done', async () => {
-      const blob = await incoming.blob();
-      // Fazer o download do blob no browser
-    });
-  } else {
-    offer.reject();
+// do outro lado
+p.on('msg', async (peer, msg) => {
+  if (msg.data === 'Qual seu nome?') {
+    const [, , m2] = await msg.reply('Ana', { awaitReply: true });
+    await m2.reply(30);
   }
 });
 
+// Atalho no estilo P2PT: responde à última mensagem recebida daquele peer.
+await peer.respond('Obrigado!');
 ```
 
-### 3. Transmissão de Mídia (Câmera ou Tela - Apenas Browser)
+### Arquivos
 
 ```javascript
-// Compartilhar a própria webcam com o peer
-const mediaStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-const mediaSession = p.sendMedia(peer, mediaStream, { type: 'Câmera' });
+// Enviar (browser: File/Blob; Node: caminho, Readable ou Uint8Array)
+const tx = p.sendFile(peer, input.files[0]);
+tx.on('progress', ({ sent, total, speed }) => console.log(`${Math.round(sent / total * 100)}%`));
+await tx.promise;   // resolve depois que o receptor conferiu tamanho e SHA-256
 
-// Para interromper a transmissão a qualquer momento:
-// mediaSession.stop();
-
-// Receber mídia de outro peer
-p.on('media', (peer, stream, meta) => {
-  const videoElement = document.createElement('video');
-  videoElement.srcObject = stream;
-  videoElement.autoplay = true;
-  document.body.appendChild(videoElement);
+// Receber
+p.on('file', async (peer, offer) => {
+  if (offer.size > 100e6) return offer.reject('grande demais');
+  const incoming = await offer.accept();
+  // Consuma logo após aceitar: os dados só fluem enquanto são lidos.
+  const blob = await incoming.blob();          // browser
+  // await incoming.saveTo('./recebido.bin');  // Node
+  // await offer.accept('./recebido.bin');     // Node: aceita e grava direto
 });
-
 ```
+
+### Streams
+
+```javascript
+// Quem envia: um WritableStream unidirecional (nós → peer)
+const writable = await p.createStream(peer, { nome: 'log' });
+const writer = writable.getWriter();
+await writer.write(new TextEncoder().encode('linha 1\n'));
+await writer.close();   // resolve quando o receptor confirma o fim
+
+// Quem recebe
+p.on('stream', async (peer, readable, meta) => {
+  const reader = readable.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    console.log(meta.nome, new TextDecoder().decode(value));
+  }
+});
+```
+
+### Áudio e vídeo (browser)
+
+```javascript
+const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+const session = p.sendMedia(peer, media, { tipo: 'câmera' });
+// session.stop() encerra
+
+p.on('media', (peer, stream, meta) => {
+  const video = Object.assign(document.createElement('video'), { srcObject: stream, autoplay: true });
+  document.body.append(video);
+});
+```
+
+### Node.js
+
+```javascript
+import Peerlink, { toNodeReadable } from 'peerlink';   // CommonJS: require('peerlink').default
+
+const p = new Peerlink({ identifier: 'minha-sala' });
+p.on('peerconnect', (peer) => p.sendFile(peer, './relatorio.pdf'));
+p.on('file', (peer, offer) => offer.accept(`./recebidos/${offer.name}`));
+await p.start();
+```
+
+Veja também [`examples/`](examples): envio e recebimento de arquivo entre dois processos Node, e um chat no browser.
+
+---
+
+## 📖 Referência da API
+
+Os tipos completos estão em [`types/index.d.ts`](types/index.d.ts). Os eventos são tipados em `on`/`once`/`off`.
+
+### `new Peerlink(options)`
+
+| Opção | Padrão | Descrição |
+| --- | --- | --- |
+| `identifier` | — (obrigatório) | Sala: peers com o mesmo identificador se encontram. |
+| `trackers` | `openwebtorrent`, `webtorrent.dev` | URLs WebSocket de trackers WebTorrent. |
+| `secret` | — | Segredo compartilhado: sala derivada do segredo e autenticação dos peers ([Segurança](#-segurança)). |
+| `rtcConfig` | STUN públicos | Configuração do `RTCPeerConnection` ([STUN e TURN](#-stun-e-turn)). |
+| `wrtc` | `@roamhq/wrtc` | Só no Node: implementação WebRTC. |
+| `chunkSize` | `16384` | Bytes por frame, de 1024 a 65536. |
+| `messageTimeout` | `30000` | Tempo máximo (ms) esperando confirmação ou resposta. |
+| `maxMessageSize` | 16 MiB | Maior mensagem em `send`/`reply` (acima: `TOO_LARGE`). Para mais, use arquivos ou streams. |
+| `heartbeatInterval` | `5000` | Intervalo (ms) do PING; `0` desliga o heartbeat. |
+| `heartbeatTimeout` | `15000` | Sem nenhum frame do peer por esse tempo, a conexão é fechada. |
+| `fileOptions.verifyHash` | `true` | Envia e confere SHA-256 dos arquivos. |
+| `fileOptions.maxFileSize` | `Infinity` | Ofertas maiores são recusadas automaticamente. |
+
+Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
+
+### Métodos
+
+| Método | Retorno | Descrição |
+| --- | --- | --- |
+| `start()` | `Promise<void>` | Conecta aos trackers. Sem peers, re-anuncia com backoff (2 a 30 s). |
+| `destroy()` | `void` | Fecha peers e tracker; a instância não pode ser reiniciada. |
+| `setIdentifier(id)` | `Promise<void>` | Troca de sala; se iniciado, re-anuncia na nova. As conexões existentes são mantidas. |
+| `requestMorePeers()` | `Promise<Map>` | Anuncia agora; resolve na resposta do tracker (ou ~2 s). |
+| `send(peer, data, { awaitReply })` | `Promise<[peer, resposta, msg]>` | Mensagem (string, JSON ou `Uint8Array`). |
+| `sendFile(peer, origem, opts)` | `FileTransfer` | Opções `name`, `mime`, `size`, `hash` e `signal` (`AbortSignal`). |
+| `createStream(peer, meta)` | `Promise<WritableStream>` | Stream unidirecional para o peer. |
+| `sendMedia(peer, mediaStream, meta)` | `{ stream, stop() }` | Só no browser. |
+| `peers` | `Map<id, PeerHandle>` | Peers conectados. |
+| `id` | `string` | Nosso peerId (aleatório a cada instância). |
+
+**PeerHandle:**
+- Propriedades: `id`, `latency` (RTT em ms), `lastSeen`, `protocolVersion`, `authenticated`.
+- Métodos: `isAlive()`, `close()`, `respond(data, opts)`.
+- Evento: `close`.
+
+**FileTransfer:**
+- Propriedades e métodos: `promise`, `cancel(motivo)`.
+- Eventos: `progress {sent, total, speed}`, `accepted`, `rejected`, `done`, `error`.
+
+**FileOffer:**
+- Propriedades: `name` (sanitizado), `size` (ou `null`), `mime`, `hash`.
+- Métodos: `accept(destino?)` e `reject(motivo)`.
+
+**IncomingFile:**
+- Propriedades e métodos: `stream`, `blob()`, `saveTo(caminho)` (Node), `cancel()`.
+- Eventos: `progress {received, total}`, `done`, `error`.
+
+### Eventos
+
+| Evento | Argumentos | Quando |
+| --- | --- | --- |
+| `peerconnect` | `peer` | Handshake concluído com um peer. |
+| `peerclose` | `peer` | Peer desconectado, sem resposta no heartbeat ou fechado. |
+| `msg` | `peer, msg` | Mensagem recebida: `msg.data`, `msg.reply()`, `msg.replyTo`. |
+| `file` | `peer, offer` | Oferta de arquivo (sem listener, é recusada automaticamente). |
+| `stream` | `peer, readable, meta` | Stream aberto pelo peer (sem listener, é recusado). |
+| `media` | `peer, mediaStream, meta` | Áudio/vídeo recebido (browser). |
+| `trackerconnect` | `url` | Primeira resposta de cada tracker após `start()`. |
+| `trackerwarning` | `err` | Falha recuperável de tracker (`TRACKER_FAILED`); o cliente tenta de novo. |
+| `error` | `err` | `PeerlinkError` com `err.code` (veja abaixo). |
+
+### Erros (`PeerlinkError.code`)
+
+| Código | Significado |
+| --- | --- |
+| `PEER_CLOSED` | O peer fechou durante a operação. |
+| `TIMEOUT` | Sem confirmação ou resposta em `messageTimeout`. |
+| `REJECTED` | O receptor recusou o arquivo. |
+| `ABORTED` | Transferência ou stream cancelado. |
+| `HASH_MISMATCH` | O arquivo chegou com hash diferente. |
+| `TOO_LARGE` | Mensagem, arquivo ou metadados acima do limite. |
+| `PROTOCOL` | Frame inválido ou versão incompatível do peer. |
+| `AUTH_FAILED` | O peer não provou o `secret`. |
+| `TRACKER_FAILED` | Falha de tracker (erro original em `err.cause`). |
+| `LISTENER` | Um listener seu lançou exceção (original em `err.cause`, evento em `err.event`). |
+| `WRTC_MISSING` | Node sem `@roamhq/wrtc`. |
+| `UNSUPPORTED` | Recurso indisponível no ambiente (ex.: `sendMedia` no Node). |
+
+---
+
+## 🧭 STUN e TURN
+
+Sem `rtcConfig`, são usados servidores STUN públicos (Google e Twilio), o que basta na maioria das redes domésticas. Quando os dois peers estão atrás de NATs restritivos (NAT simétrico, redes corporativas, 4G/5G), a conexão direta falha e é preciso um servidor **TURN**, que repassa o tráfego (ainda cifrado de ponta a ponta pelo DTLS):
+
+```javascript
+const p = new Peerlink({
+  identifier: 'minha-sala',
+  rtcConfig: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: ['turn:turn.exemplo.com:3478', 'turns:turn.exemplo.com:5349'], username: 'usuario', credential: 'senha' }
+    ],
+    // iceTransportPolicy: 'relay'   // força o uso do TURN (útil para testar)
+  }
+});
+```
+
+Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn/coturn) ou usar um serviço gerenciado. Passar `iceServers` substitui a lista padrão, então inclua também um STUN.
+
+---
+
+## ⚠️ Limitações
+
+- **NAT simétrico exige TURN.** Sem ele, alguns pares de peers simplesmente não conectam.
+- **Trackers públicos podem cair ou limitar anúncios.** Para produção, configure mais de um ou rode o seu (`npm run tracker` sobe um local com o `bittorrent-tracker`).
+- **Sem autenticação de peers por padrão.** Quem conhece o `identifier` entra na sala, e o `peer.id` é declarado pelo próprio peer. Use `secret` para restringir a sala ([Segurança](#-segurança)).
+- **Malha completa:**
+  - Cada peer conecta a todos os outros da sala, então salas muito grandes consomem muitas conexões.
+  - Não há transferência "estilo torrent" entre vários peers.
+- **Transferências não são retomáveis:** se a conexão cair, o arquivo recomeça do zero.
+- **Mídia só no browser.**
+- **Incompatível com a versão 1 do protocolo:** peers da 1.x são recusados com `PROTOCOL`.
+
+---
+
+## 🔒 Segurança
+
+- **O canal é cifrado.** O WebRTC usa DTLS, então ninguém no caminho lê os dados.
+- **Sem `secret`, a identidade do peer não é autenticada.**
+  - Quem conhece o `identifier` pode entrar na sala.
+  - O `peer.id` é declarado pelo próprio peer.
+  - Um tracker malicioso pode tentar um MITM na sinalização (trocar as ofertas SDP).
+- **Com `secret`:**
+  - A sala no tracker passa a ser `HMAC-SHA256(secret, identifier)`. Quem só conhece o `identifier` não encontra os peers, e o tracker não vê o `identifier`.
+  - No handshake, cada lado prova que conhece o segredo com um HMAC sobre os dois peerIds, nonces aleatórios dos dois lados (impede replay) e as fingerprints DTLS das duas pontas.
+  - Um intermediário que termine DTLS separadamente com cada lado vê fingerprints diferentes, e a prova falha.
+  - Peers que falham emitem `error` com `AUTH_FAILED` e nunca chegam a `peerconnect`.
+
+  ```javascript
+  const p = new Peerlink({ identifier: 'minha-sala', secret: 'um segredo longo e aleatório' });
+  ```
+
+- **Limites do `secret`:**
+  - Todos que conhecem o segredo são igualmente confiáveis: um deles pode declarar qualquer `peer.id`. Não há identidade individual por peer.
+  - A proteção é tão forte quanto o segredo: use um valor longo e aleatório, não uma senha curta.
+- **Dados recebidos:**
+  - O tamanho declarado dos arquivos e o `maxFileSize` são validados, e `offer.name` chega sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows).
+  - Mensagens e metadados têm limite de tamanho.
+
+---
+
+## 🧪 Testes e depuração
+
+```bash
+npm test         # vitest + verificação dos tipos (tsc), sem rede externa
+npm run testweb  # Vite + tracker local (ws://localhost:8000) e abre test/browser.html
+```
+
+- **E2E no Node:** os testes com WebRTC real no Node rodam quando o `@roamhq/wrtc` funciona na plataforma. Sem ele, são pulados com o motivo; `PEERLINK_REQUIRE_WRTC=1` faz falhar em vez de pular (útil no CI).
+- **Browser:**
+  - O `test/browser.html` conecta duas instâncias na mesma página por WebRTC nativo e roda os cenários principais, inclusive sala com `secret`.
+  - O resultado aparece como PASS/FAIL e em `window.__PEERLINK_RESULTS__`.
+  - Outro tracker: `?tracker=wss://...`. Outra porta para o tracker local: `PEERLINK_TRACKER_PORT`.
+
+**Logs de depuração** (desligados por padrão; nunca registram o conteúdo de mensagens ou arquivos):
+
+```bash
+DEBUG=peerlink:* node app.js                 # Node
+```
+
+```javascript
+localStorage.debug = 'peerlink:*';           // Browser (recarregue a página)
+```
+
+Namespaces:
+- `peerlink:core`: anúncios;
+- `peerlink:tracker`;
+- `peerlink:peer`: conexões, handshake e heartbeat.
+
+Separe por vírgula e use `-` para excluir, ex.: `peerlink:*,-peerlink:tracker`.
 
 ---
 
 ## 📄 Licença
 
-MIT
+[MIT](LICENSE)

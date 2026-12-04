@@ -2,30 +2,73 @@
   "name": "peerlink",
   "version": "1.0.0",
   "description": "P2P WebRTC signaling over WebTorrent trackers with E2E streaming and files",
+  "keywords": [
+    "p2p",
+    "webrtc",
+    "webtorrent",
+    "tracker",
+    "datachannel",
+    "file-transfer",
+    "streams"
+  ],
+  "license": "MIT",
+  "author": "Kalmon V.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kalmonv/peerlink.git"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "type": "module",
-  "main": "./dist/node.js",
+  "main": "./dist/node.cjs",
   "module": "./dist/browser.js",
-  "types": "./src/index.d.ts",
+  "types": "./types/index.d.ts",
+  "unpkg": "./dist/peerlink.iife.js",
+  "jsdelivr": "./dist/peerlink.iife.js",
   "exports": {
     ".": {
-      "types": "./src/index.d.ts",
-      "browser": "./dist/browser.js",
-      "node": "./dist/node.js",
-      "default": "./dist/node.js"
-    }
+      "browser": {
+        "types": "./types/index.d.ts",
+        "default": "./dist/browser.js"
+      },
+      "node": {
+        "import": {
+          "types": "./types/node.d.ts",
+          "default": "./dist/node.js"
+        },
+        "require": {
+          "types": "./types/node.d.cts",
+          "default": "./dist/node.cjs"
+        }
+      },
+      "types": "./types/index.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./package.json": "./package.json"
   },
+  "files": [
+    "dist",
+    "types",
+    "README.en.md"
+  ],
   "scripts": {
-    "dev": "vite build --watch",
-    "build": "vite build",
-    "test": "vitest run",
+    "dev": "vite build --watch --mode browser",
+    "build": "node scripts/build-types.js && vite build --mode browser && vite build --mode iife && vite build --mode node",
+    "test": "vitest run && npm run test:types",
     "tracker": "node scripts/start-tracker.js",
-    "testweb": "vite"
+    "testweb": "vite",
+    "test:types": "node scripts/build-types.js && tsc -p test/types/tsconfig.browser.json && tsc -p test/types/tsconfig.node.json",
+    "prepublishOnly": "npm test && npm run build"
   },
   "dependencies": {
-    "bittorrent-tracker": "^9.17.3",
-    "uint8-util": "^2.2.4"
+    "@noble/hashes": "^2.4.0",
+    "bittorrent-tracker": "^9.17.3"
   },
   "devDependencies": {
+    "@roamhq/wrtc": "^0.10.0",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
     "vite": "^5.0.0",
     "vite-plugin-node-polyfills": "^0.28.0",
     "vitest": "^1.0.0"

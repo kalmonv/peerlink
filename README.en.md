@@ -1,0 +1,369 @@
+# Peerlink 🌐
+
+[🇧🇷 Português](README.md) · 🇺🇸 English
+
+Peerlink is a P2P library for **browsers and Node.js**. Peers using the same room identifier find each other through WebTorrent trackers and then talk directly over **WebRTC**. It handles:
+
+- messages with delivery confirmation and chained replies;
+- files of any size, with SHA-256 verification;
+- data streams with backpressure;
+- audio and video (in the browser).
+
+You run no server of your own: the tracker only introduces peers, and data goes straight from peer to peer, encrypted with DTLS.
+
+---
+
+## 📋 Contents
+
+- [How it works](#-how-it-works)
+- [Installation](#-installation)
+- [Quick start](#-quick-start)
+- [API reference](#-api-reference)
+- [STUN and TURN](#-stun-and-turn)
+- [Limitations](#-limitations)
+- [Security](#-security)
+- [Tests and debugging](#-tests-and-debugging)
+
+---
+
+## ⚙️ How it works
+
+1. **Discovery:** the `identifier` becomes an *info hash* (SHA-1, or an HMAC with `secret`), which is announced to WebTorrent trackers over WebSocket. The tracker relays WebRTC offers (SDP) between peers in the same room.
+2. **Connection:** each pair of peers opens a WebRTC DataChannel. A handshake (HELLO) exchanges ids and the protocol version, plus the secret proof when `secret` is set. Duplicate connections to the same peer are dropped deterministically.
+3. **Protocol:** binary frames with a 9-byte header (type, flags, channel, sequence) run over the DataChannel. Every message, file and stream gets its own channel, so many can run at once without mixing.
+4. **Flow control:** each channel has a 512 KiB credit window. The receiver only returns credit when its consumer reads the data, so a slow consumer slows the sender down instead of exhausting memory.
+5. **Reliability:**
+   - The receiver acknowledges (ACK) messages, files (after checking size and hash) and the end of streams.
+   - A heartbeat measures latency and detects dead peers.
+
+---
+
+## 📦 Installation
+
+```bash
+npm install peerlink
+```
+
+**Browser:** works with any bundler (Vite, webpack, …), which picks `dist/browser.js` automatically. Without a bundler:
+
+```html
+<!-- ESM -->
+<script type="module">
+  import Peerlink from 'https://esm.sh/gh/kalmonv/peerlink/dist/browser.js';
+</script>
+
+<!-- or a classic script: window.Peerlink -->
+<script src="https://unpkg.com/peerlink/dist/peerlink.iife.js"></script>
+```
+
+**Node.js (18+):** Node has no built-in WebRTC, so also install [`@roamhq/wrtc`](https://www.npmjs.com/package/@roamhq/wrtc):
+
+```bash
+npm install peerlink @roamhq/wrtc
+```
+
+`@roamhq/wrtc` ships binaries for Linux, macOS and Windows x64, but not for Windows ARM64. Without it, `start()` fails with `WRTC_MISSING`. You can pass another implementation in `options.wrtc`.
+
+| Feature | Browser | Node.js | Notes |
+| --- | :---: | :---: | --- |
+| Tracker discovery | ✅ | ✅ | WebTorrent trackers over WebSocket (`wss://`). |
+| Messages (`send`) | ✅ | ✅ | Text, JSON or bytes. |
+| Files (`sendFile`) | ✅ | ✅ | Browser: `File`/`Blob`. Node: path, `Readable` or bytes. |
+| Streams (`createStream`) | ✅ | ✅ | Web Streams; `toNodeReadable`/`fromNodeReadable` in Node. |
+| Media (`sendMedia`) | ✅ | ❌ | Requires `getUserMedia`/`getDisplayMedia` (throws `UNSUPPORTED` in Node). |
+
+---
+
+## 🚀 Quick start
+
+### Connect and exchange messages
+
+```javascript
+import Peerlink from 'peerlink';
+
+const p = new Peerlink({ identifier: 'my-room' });
+
+p.on('peerconnect', async (peer) => {
+  console.log('Connected to', peer.id);
+  await p.send(peer, 'Hello!');                // resolves once the peer acknowledges it
+  const [, answer] = await p.send(peer, { question: 'how are you?' }, { awaitReply: true });
+  console.log('Answer:', answer);
+});
+
+p.on('msg', (peer, msg) => {
+  console.log(`${peer.id}:`, msg.data);        // string, JSON value or Uint8Array
+  if (msg.data?.question) msg.reply('great');
+});
+
+await p.start();
+```
+
+Replies can be answered too, so a conversation can go back and forth:
+
+```javascript
+const [, name, m1] = await p.send(peer, 'What is your name?', { awaitReply: true });
+const [, age] = await m1.reply('And your age?', { awaitReply: true });
+
+// on the other side
+p.on('msg', async (peer, msg) => {
+  if (msg.data === 'What is your name?') {
+    const [, , m2] = await msg.reply('Ana', { awaitReply: true });
+    await m2.reply(30);
+  }
+});
+
+// P2PT-style shortcut: replies to the last message received from that peer.
+await peer.respond('Thanks!');
+```
+
+### Files
+
+```javascript
+// Send (browser: File/Blob; Node: path, Readable or Uint8Array)
+const tx = p.sendFile(peer, input.files[0]);
+tx.on('progress', ({ sent, total, speed }) => console.log(`${Math.round(sent / total * 100)}%`));
+await tx.promise;   // resolves after the receiver has checked size and SHA-256
+
+// Receive
+p.on('file', async (peer, offer) => {
+  if (offer.size > 100e6) return offer.reject('too big');
+  const incoming = await offer.accept();
+  // Read right after accepting: data only flows while it is being read.
+  const blob = await incoming.blob();          // browser
+  // await incoming.saveTo('./received.bin');  // Node
+  // await offer.accept('./received.bin');     // Node: accept and write straight to disk
+});
+```
+
+### Streams
+
+```javascript
+// Sender: a one-way WritableStream (us → peer)
+const writable = await p.createStream(peer, { name: 'log' });
+const writer = writable.getWriter();
+await writer.write(new TextEncoder().encode('line 1\n'));
+await writer.close();   // resolves when the receiver acknowledges the end
+
+// Receiver
+p.on('stream', async (peer, readable, meta) => {
+  const reader = readable.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    console.log(meta.name, new TextDecoder().decode(value));
+  }
+});
+```
+
+### Audio and video (browser)
+
+```javascript
+const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+const session = p.sendMedia(peer, media, { kind: 'camera' });
+// session.stop() ends it
+
+p.on('media', (peer, stream, meta) => {
+  const video = Object.assign(document.createElement('video'), { srcObject: stream, autoplay: true });
+  document.body.append(video);
+});
+```
+
+### Node.js
+
+```javascript
+import Peerlink, { toNodeReadable } from 'peerlink';   // CommonJS: require('peerlink').default
+
+const p = new Peerlink({ identifier: 'my-room' });
+p.on('peerconnect', (peer) => p.sendFile(peer, './report.pdf'));
+p.on('file', (peer, offer) => offer.accept(`./received/${offer.name}`));
+await p.start();
+```
+
+See also [`examples/`](examples): sending a file between two Node processes, and a browser chat.
+
+---
+
+## 📖 API reference
+
+Full typings are in [`types/index.d.ts`](types/index.d.ts). Events are typed in `on`/`once`/`off`.
+
+### `new Peerlink(options)`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `identifier` | — (required) | Room: peers with the same identifier find each other. |
+| `trackers` | `openwebtorrent`, `webtorrent.dev` | WebSocket URLs of WebTorrent trackers. |
+| `secret` | — | Shared secret: the room is derived from it and peers must prove it ([Security](#-security)). |
+| `rtcConfig` | public STUN | `RTCPeerConnection` configuration ([STUN and TURN](#-stun-and-turn)). |
+| `wrtc` | `@roamhq/wrtc` | Node only: WebRTC implementation. |
+| `chunkSize` | `16384` | Bytes per frame, 1024 to 65536. |
+| `messageTimeout` | `30000` | How long (ms) to wait for an acknowledgement or reply. |
+| `maxMessageSize` | 16 MiB | Largest `send`/`reply` message (above it: `TOO_LARGE`). Use files or streams for more. |
+| `heartbeatInterval` | `5000` | PING interval (ms); `0` turns the heartbeat off. |
+| `heartbeatTimeout` | `15000` | If no frame arrives from the peer in this time, the connection is closed. |
+| `fileOptions.verifyHash` | `true` | Send and verify SHA-256 for files. |
+| `fileOptions.maxFileSize` | `Infinity` | Larger offers are rejected automatically. |
+
+Metadata (for streams, offers and media) is limited to 64 KiB.
+
+### Methods
+
+| Method | Returns | Description |
+| --- | --- | --- |
+| `start()` | `Promise<void>` | Connects to the trackers. While there are no peers, re-announces with backoff (2 to 30 s). |
+| `destroy()` | `void` | Closes peers and the tracker client; the instance cannot be restarted. |
+| `setIdentifier(id)` | `Promise<void>` | Switches rooms; if started, re-announces in the new one. Existing connections are kept. |
+| `requestMorePeers()` | `Promise<Map>` | Announces now; resolves on the tracker's answer (or after ~2 s). |
+| `send(peer, data, { awaitReply })` | `Promise<[peer, reply, msg]>` | Message (string, JSON or `Uint8Array`). |
+| `sendFile(peer, source, opts)` | `FileTransfer` | Options: `name`, `mime`, `size`, `hash`, `signal` (`AbortSignal`). |
+| `createStream(peer, meta)` | `Promise<WritableStream>` | One-way stream to the peer. |
+| `sendMedia(peer, mediaStream, meta)` | `{ stream, stop() }` | Browser only. |
+| `peers` | `Map<id, PeerHandle>` | Connected peers. |
+| `id` | `string` | Our peerId (random per instance). |
+
+**PeerHandle:**
+- Properties: `id`, `latency` (RTT in ms), `lastSeen`, `protocolVersion`, `authenticated`.
+- Methods: `isAlive()`, `close()`, `respond(data, opts)`.
+- Event: `close`.
+
+**FileTransfer:**
+- Members: `promise`, `cancel(reason)`.
+- Events: `progress {sent, total, speed}`, `accepted`, `rejected`, `done`, `error`.
+
+**FileOffer:**
+- Properties: `name` (sanitized), `size` (or `null`), `mime`, `hash`.
+- Methods: `accept(dest?)`, `reject(reason)`.
+
+**IncomingFile:**
+- Members: `stream`, `blob()`, `saveTo(path)` (Node), `cancel()`.
+- Events: `progress {received, total}`, `done`, `error`.
+
+### Events
+
+| Event | Arguments | When |
+| --- | --- | --- |
+| `peerconnect` | `peer` | Handshake with a peer completed. |
+| `peerclose` | `peer` | Peer disconnected, stopped answering the heartbeat, or was closed. |
+| `msg` | `peer, msg` | Message received: `msg.data`, `msg.reply()`, `msg.replyTo`. |
+| `file` | `peer, offer` | File offer (rejected automatically when there is no listener). |
+| `stream` | `peer, readable, meta` | Stream opened by the peer (rejected when there is no listener). |
+| `media` | `peer, mediaStream, meta` | Audio/video received (browser). |
+| `trackerconnect` | `url` | First answer from each tracker after `start()`. |
+| `trackerwarning` | `err` | Recoverable tracker failure (`TRACKER_FAILED`); the client retries. |
+| `error` | `err` | `PeerlinkError` with an `err.code` (see below). |
+
+### Errors (`PeerlinkError.code`)
+
+| Code | Meaning |
+| --- | --- |
+| `PEER_CLOSED` | The peer closed during the operation. |
+| `TIMEOUT` | No acknowledgement or reply within `messageTimeout`. |
+| `REJECTED` | The receiver rejected the file. |
+| `ABORTED` | Transfer or stream canceled. |
+| `HASH_MISMATCH` | The file arrived with a different hash. |
+| `TOO_LARGE` | Message, file or metadata over the limit. |
+| `PROTOCOL` | Invalid frame or incompatible peer version. |
+| `AUTH_FAILED` | The peer did not prove the `secret`. |
+| `TRACKER_FAILED` | Tracker failure (original error in `err.cause`). |
+| `LISTENER` | One of your listeners threw (original in `err.cause`, event in `err.event`). |
+| `WRTC_MISSING` | Node without `@roamhq/wrtc`. |
+| `UNSUPPORTED` | Not available in this environment (e.g. `sendMedia` in Node). |
+
+---
+
+## 🧭 STUN and TURN
+
+Without `rtcConfig`, public STUN servers (Google and Twilio) are used. That is enough on most home networks. When both peers sit behind restrictive NATs (symmetric NAT, corporate networks, mobile carriers), a direct connection fails and you need a **TURN** server. TURN relays the traffic, which stays end-to-end encrypted by DTLS:
+
+```javascript
+const p = new Peerlink({
+  identifier: 'my-room',
+  rtcConfig: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: ['turn:turn.example.com:3478', 'turns:turn.example.com:5349'], username: 'user', credential: 'pass' }
+    ],
+    // iceTransportPolicy: 'relay'   // force TURN (handy for testing)
+  }
+});
+```
+
+You can host your own TURN server with [coturn](https://github.com/coturn/coturn) or use a managed service. Passing `iceServers` replaces the default list, so include a STUN server too.
+
+---
+
+## ⚠️ Limitations
+
+- **Symmetric NAT requires TURN.** Without it, some pairs of peers simply cannot connect.
+- **Public trackers can go down or rate-limit announces.** In production, configure more than one or run your own (`npm run tracker` starts a local one using `bittorrent-tracker`).
+- **No peer authentication by default.** Anyone who knows the `identifier` can join, and `peer.id` is self-declared. Use `secret` to restrict the room ([Security](#-security)).
+- **Full mesh:**
+  - Every peer connects to every other peer in the room, so very large rooms use many connections.
+  - There is no torrent-style multi-peer transfer.
+- **Transfers cannot be resumed:** if the connection drops, the file starts over.
+- **Media works only in the browser.**
+- **Not compatible with protocol version 1:** 1.x peers are rejected with `PROTOCOL`.
+
+---
+
+## 🔒 Security
+
+- **The channel is encrypted.** WebRTC uses DTLS, so nobody on the path can read the data.
+- **Without `secret`, peer identity is not authenticated.**
+  - Anyone who knows the `identifier` can join the room.
+  - `peer.id` is declared by the peer itself.
+  - A malicious tracker could attempt a man-in-the-middle attack on signaling by swapping SDP offers.
+- **With `secret`:**
+  - The tracker room becomes `HMAC-SHA256(secret, identifier)`. Whoever only knows the `identifier` cannot find the peers, and the tracker never sees the `identifier`.
+  - During the handshake, each side proves it knows the secret with an HMAC over both peerIds, random nonces from both sides (preventing replay) and both DTLS fingerprints.
+  - A middleman terminating DTLS separately with each side sees different fingerprints, so the proof fails.
+  - Peers that fail emit `error` with `AUTH_FAILED` and never reach `peerconnect`.
+
+  ```javascript
+  const p = new Peerlink({ identifier: 'my-room', secret: 'a long random secret' });
+  ```
+
+- **Limits of `secret`:**
+  - Everyone who knows the secret is equally trusted, so any of them can claim any `peer.id`. There is no per-peer identity.
+  - Protection is only as strong as the secret: use a long random value, not a short password.
+- **Incoming data:**
+  - Declared file sizes and `maxFileSize` are validated, and `offer.name` arrives sanitized (no path, no forbidden characters, no reserved Windows names).
+  - Messages and metadata have size limits.
+
+---
+
+## 🧪 Tests and debugging
+
+```bash
+npm test         # vitest + type checks (tsc), no external network
+npm run testweb  # Vite + local tracker (ws://localhost:8000), opens test/browser.html
+```
+
+- **Node e2e:** the tests that use real WebRTC in Node run when `@roamhq/wrtc` works on the platform. Otherwise they are skipped with the reason; set `PEERLINK_REQUIRE_WRTC=1` to fail instead of skipping, which is useful in CI.
+- **Browser:**
+  - `test/browser.html` connects two instances on the same page over native WebRTC and runs the main scenarios, including a room with `secret`.
+  - Results show as PASS/FAIL on the page and in `window.__PEERLINK_RESULTS__`.
+  - To use another tracker, add `?tracker=wss://...`. To change the local tracker port, set `PEERLINK_TRACKER_PORT`.
+
+**Debug logs** are off by default and never log message or file contents:
+
+```bash
+DEBUG=peerlink:* node app.js                 # Node
+```
+
+```javascript
+localStorage.debug = 'peerlink:*';           // Browser (then reload)
+```
+
+Namespaces:
+- `peerlink:core`: announces;
+- `peerlink:tracker`;
+- `peerlink:peer`: connections, handshake and heartbeat.
+
+Separate them with commas and prefix with `-` to exclude, e.g. `peerlink:*,-peerlink:tracker`.
+
+---
+
+## 📄 License
+
+[MIT](LICENSE)

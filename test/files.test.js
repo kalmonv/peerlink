@@ -1,4 +1,5 @@
-import { test, expect, beforeAll, afterAll } from 'vitest';
+import { expect, beforeAll, afterAll } from 'vitest';
+import { e2eTest as test } from './helpers/wrtc.js';
 import { startLocalTracker } from './helpers/local-tracker.js';
 import Peerlink from '../src/node.js';
 import crypto from 'node:crypto';
@@ -26,7 +27,9 @@ test('Send, receive and verify file hash', async () => {
     p2.on('file', async (peer, offer) => {
       expect(offer.size).toBe(testData.length);
       const incoming = await offer.accept();
-      
+      // Registra antes de ler: 'done' é emitido de forma síncrona antes da leitura terminar.
+      const done = new Promise(r => incoming.on('done', r));
+
       const chunks = [];
       const reader = incoming.stream.getReader();
       while (true) {
@@ -35,7 +38,8 @@ test('Send, receive and verify file hash', async () => {
         chunks.push(value);
       }
       expect(Buffer.concat(chunks)).toEqual(testData);
-      incoming.on('done', resolve);
+      await done;
+      resolve();
     });
 
     p1.on('peerconnect', peer => {
@@ -76,4 +80,3 @@ test('File offer rejection by receiver', async () => {
   p1.destroy();
   p2.destroy();
 }, 25000);
-});

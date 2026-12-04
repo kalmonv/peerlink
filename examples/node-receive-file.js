@@ -15,19 +15,16 @@ p.on('file', async (peer, offer) => {
   incoming.on('progress', ({ received, total }) => {
     process.stdout.write(`\rProgresso: ${Math.round((received / total) * 100)}%`);
   });
-  incoming.on('done', () => {
-    console.log('\nFinalizado com Hash Válido!');
-    setTimeout(() => {
-      p.destroy();
-      process.exit(0);
-    }, 500);
-  });
   incoming.on('error', (err) => {
     console.error('\nErro na recepção do arquivo:', err);
     p.destroy();
     process.exit(1);
   });
-  
+
+  // Só encerra depois que o saveTo terminar de gravar tudo no disco
+  // ('done' dispara antes da escrita acabar).
   await incoming.saveTo('./received.bin');
-});
+  console.log('\nFinalizado com Hash Válido!');
+  p.destroy();
+  process.exit(0);
 });

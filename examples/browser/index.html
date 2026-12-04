@@ -162,16 +162,20 @@
           progressText.innerText = `${pct}%`;
         });
 
-        incoming.on('done', async () => {
-          log(`Download completo de: ${offer.name}`);
+        incoming.on('error', err => log(`Erro no download: ${err.message}`));
+
+        // Lê o arquivo logo após aceitar: com backpressure, os dados só
+        // fluem enquanto alguém consome o stream.
+        try {
           const blob = await incoming.blob();
+          log(`Download completo de: ${offer.name}`);
           const a = document.createElement('a');
           a.href = URL.createObjectURL(blob);
           a.download = offer.name;
           a.click();
-        });
-
-        incoming.on('error', err => log(`Erro no download: ${err.message}`));
+        } catch (err) {
+          // já reportado pelo evento 'error'
+        }
       } else {
         offer.reject('Rejeitado pelo usuário');
       }

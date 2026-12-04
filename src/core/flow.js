@@ -11,19 +11,34 @@ export default class FlowController extends Emitter {
     this.localHighWatermark = 256 * 1024;
   }
 
-  getCredits(channelId) {
+  // Abre a janela de um canal de envio. Deve ser chamado antes do primeiro acquire().
+  open(channelId) {
     if (!this.credits.has(channelId)) this.credits.set(channelId, this.initialWindow);
-    return this.credits.get(channelId);
+  }
+
+  getCredits(channelId) {
+    return this.credits.get(channelId) ?? 0;
   }
 
   addCredits(channelId, amount) {
-    this.credits.set(channelId, this.getCredits(channelId) + amount);
+    // Só canais de envio ativos têm janela; CREDIT atrasado (canal já
+    // encerrado) ou para canal desconhecido é ignorado, sem recriar a entrada.
+    if (!this.credits.has(channelId)) return;
+    this.credits.set(channelId, this.credits.get(channelId) + amount);
     this.emit(`credit:${channelId}`);
   }
 
+  // Libera a janela de um canal de envio que terminou (fim, erro ou abort).
+  release(channelId) {
+    this.credits.delete(channelId);
+    this.emit(`credit:${channelId}`); // acorda um acquire() pendente para ele falhar
+  }
+
   async acquire(channelId, size) {
-    while (this.getCredits(channelId) < size) {
+    for (;;) {
       if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
+      if (!this.credits.has(channelId)) throw new PeerlinkError('ABORTED', `Channel ${channelId} is closed`);
+      if (this.credits.get(channelId) >= size) break;
       await new Promise((resolve, reject) => {
         const onCredit = () => {
           cleanup();
@@ -37,11 +52,13 @@ export default class FlowController extends Emitter {
           this.off(`credit:${channelId}`, onCredit);
           this.peer.off('close', onClose);
         };
-        this.once(`credit:${channelId}`, onCredit);
-        this.peer.once('close', onClose);
+        // on() e não once(): o once() do Emitter embrulha o callback e o off()
+        // do cleanup não o removeria, vazando um listener por espera.
+        this.on(`credit:${channelId}`, onCredit);
+        this.peer.on('close', onClose);
       });
     }
-    this.credits.set(channelId, this.getCredits(channelId) - size);
+    this.credits.set(channelId, this.credits.get(channelId) - size);
     await this.waitLocalBuffer();
   }
 
@@ -74,7 +91,7 @@ async waitLocalBuffer() {
         };
         
         channel.addEventListener('bufferedamountlow', onLow);
-        this.peer.once('close', onClose);
+        this.peer.on('close', onClose); // on(), não once(): ver acquire()
 
         // Fallback: se o evento nativo falhar, verifica manualmente a cada 50ms
         fallbackCheck = setInterval(() => {

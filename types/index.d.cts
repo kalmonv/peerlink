@@ -1,0 +1,258 @@
+// Gerado por scripts/build-types.js a partir de index.d.ts — não edite.
+// Tipos do Peerlink (browser e Node). Este arquivo não depende de @types/node;
+// o que é exclusivo do Node fica em node.d.ts.
+
+/** MediaStream quando a lib "dom" está disponível; senão, unknown. */
+type MediaStreamType = typeof globalThis extends { MediaStream: { prototype: infer T } } ? T : unknown;
+
+export type PeerlinkErrorCode =
+  | 'TRACKER_FAILED'
+  | 'PEER_CLOSED'
+  | 'TIMEOUT'
+  | 'REJECTED'
+  | 'HASH_MISMATCH'
+  | 'ABORTED'
+  | 'PROTOCOL'
+  | 'WRTC_MISSING'
+  | 'TOO_LARGE'
+  | 'LISTENER'
+  | 'UNSUPPORTED'
+  | 'AUTH_FAILED';
+
+/** Servidor STUN/TURN (mesmo formato do RTCIceServer do browser). */
+export interface IceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+/** Repassado ao RTCPeerConnection (mesmo formato do RTCConfiguration). */
+export interface RtcConfig {
+  iceServers?: IceServer[];
+  iceTransportPolicy?: 'all' | 'relay';
+  [key: string]: unknown;
+}
+
+export interface PeerlinkOptions {
+  /** Identificador da sala: peers com o mesmo identifier (e secret) se encontram. */
+  identifier: string;
+  /** URLs WebSocket de trackers WebTorrent. */
+  trackers?: string[];
+  /**
+   * Segredo compartilhado opcional. Deriva a sala no tracker (infoHash) do segredo e exige
+   * que cada peer prove conhecê-lo (HMAC-SHA256 amarrado às fingerprints DTLS) antes de
+   * 'peerconnect'. Peers sem o segredo são recusados com erro AUTH_FAILED.
+   */
+  secret?: string;
+  /** Configuração do RTCPeerConnection, ex.: servidores STUN/TURN. */
+  rtcConfig?: RtcConfig;
+  /** Apenas Node: implementação WebRTC. Padrão: @roamhq/wrtc (carregado no start()). */
+  wrtc?: unknown;
+  /** Bytes por frame de dados: inteiro entre 1024 e 65536. Padrão 16384. */
+  chunkSize?: number;
+  /** Tempo máximo (ms) esperando confirmação de entrega ou resposta. Padrão 30000. */
+  messageTimeout?: number;
+  /** Intervalo (ms) entre PINGs de heartbeat. Padrão 5000; 0 desliga o heartbeat. */
+  heartbeatInterval?: number;
+  /** Sem nenhum frame do peer por este tempo (ms), a conexão é fechada. Padrão 15000; deve ser maior que heartbeatInterval. */
+  heartbeatTimeout?: number;
+  /** Maior mensagem aceita/enviada por send/reply (bytes). Padrão 16 MiB. */
+  maxMessageSize?: number;
+  fileOptions?: {
+    /** Padrão de sendFile({ hash }) e verificação SHA-256 no receptor. Padrão true. */
+    verifyHash?: boolean;
+    /** Ofertas maiores são rejeitadas automaticamente. Padrão Infinity. */
+    maxFileSize?: number;
+  };
+}
+
+export declare class PeerlinkError extends Error {
+  name: 'PeerlinkError';
+  code: PeerlinkErrorCode;
+  /** Com code 'LISTENER', 'TRACKER_FAILED' ou 'PROTOCOL' (renegociação): o erro original. */
+  cause?: unknown;
+  /** Com code 'AUTH_FAILED': id declarado pelo peer recusado. */
+  peerId?: string;
+  /** Com code 'LISTENER': o evento cujo listener falhou. */
+  event?: string;
+  constructor(code: PeerlinkErrorCode, message?: string);
+}
+
+/** Emissor de eventos tipado (on/once/off), usado pelo Peerlink, peers e transferências. */
+export interface TypedEmitter<Events extends { [K in keyof Events]: unknown[] }> {
+  on<E extends keyof Events>(event: E, listener: (...args: Events[E]) => unknown): this;
+  once<E extends keyof Events>(event: E, listener: (...args: Events[E]) => unknown): this;
+  /** Aceita o mesmo listener passado a on() ou once(). */
+  off<E extends keyof Events>(event: E, listener: (...args: Events[E]) => unknown): this;
+}
+
+/** Dados aceitos por send/reply: string, bytes ou qualquer valor serializável em JSON. */
+export type MessagePayload = string | Uint8Array | number | boolean | null | object;
+
+export interface SendOptions {
+  /** Espera a resposta do peer (msg.reply) em vez de só a confirmação de entrega. */
+  awaitReply?: boolean;
+}
+
+/**
+ * Resultado de send/reply/respond.
+ * Com `awaitReply: true`: `[peer, dadosDaResposta, msgDaResposta]` — use `msgDaResposta.reply()`
+ * para continuar a conversa. Sem `awaitReply`: `[peer, null]` quando o receptor confirma
+ * a entrega (ACK). Rejeita com o código do receptor se ele recusar (ex.: `TOO_LARGE`),
+ * `TIMEOUT` sem confirmação em `messageTimeout`, ou `PEER_CLOSED`.
+ */
+export type ReplyResult<R = any> = [peer: PeerHandle, data: R | null, msg?: MessageData<R>];
+
+export interface MessageData<T = any> {
+  /** channelId desta mensagem. */
+  id: number;
+  /** string, Uint8Array ou o valor JSON enviado. */
+  data: T;
+  /** channelId da mensagem que esta responde, ou null se não é uma resposta. */
+  replyTo: number | null;
+  reply<R = any>(payload: MessagePayload, opts?: SendOptions): Promise<ReplyResult<R>>;
+}
+
+export interface PeerHandleEvents {
+  close: [];
+}
+
+export interface PeerHandle extends TypedEmitter<PeerHandleEvents> {
+  /** peerId declarado pelo peer (autenticado só com `secret`). */
+  readonly id: string;
+  readonly closed: boolean;
+  /** Versão do protocolo negociada no HELLO. */
+  readonly protocolVersion: number;
+  /** true quando o handshake terminou (com secret: o peer provou o segredo). */
+  readonly authenticated: boolean;
+  /** RTT (ms) medido pelo heartbeat; 0 até o primeiro PONG. */
+  readonly latency: number;
+  /** performance.now() do último frame recebido deste peer. */
+  readonly lastSeen: number;
+  /** Conexão aberta e com sinal de vida recente (heartbeat). */
+  isAlive(): boolean;
+  close(): void;
+  /** Responde à última mensagem recebida deste peer (semântica do P2PT). Aguarda a resposta por padrão. */
+  respond<R = any>(msg: MessagePayload, opts?: SendOptions): Promise<ReplyResult<R>>;
+}
+
+export interface IncomingFileEvents {
+  progress: [p: { received: number; total: number | null }];
+  done: [];
+  error: [err: PeerlinkError];
+}
+
+export interface IncomingFile extends TypedEmitter<IncomingFileEvents> {
+  /** Os dados só fluem enquanto este stream é lido (backpressure): consuma logo após aceitar. */
+  stream: ReadableStream<Uint8Array>;
+  blob(): Promise<Blob>;
+  /** Apenas Node: grava no caminho indicado. */
+  saveTo(path: string): Promise<void>;
+  cancel(reason?: string): void;
+}
+
+export interface FileOffer {
+  id: number;
+  /** Nome sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows). */
+  name: string;
+  /** Tamanho declarado, ou null se o remetente não o conhece (stream). */
+  size: number | null;
+  mime: string;
+  /** O remetente enviou SHA-256 (verificado no fim, se fileOptions.verifyHash). */
+  hash: boolean;
+  /** Aceita. No Node, `dest` (caminho) grava direto e resolve depois de salvo. */
+  accept(dest?: string): Promise<IncomingFile>;
+  reject(reason?: string): void;
+}
+
+export interface FileTransferEvents {
+  progress: [p: { sent: number; total: number | null; speed: number }];
+  accepted: [];
+  rejected: [];
+  done: [];
+  error: [err: PeerlinkError];
+}
+
+export interface FileTransfer extends TypedEmitter<FileTransferEvents> {
+  id: number;
+  /**
+   * Resolve (e emite 'done') quando o receptor confirma o arquivo, com tamanho e hash
+   * conferidos. Rejeita com o código do receptor (ex.: `HASH_MISMATCH`), `REJECTED`,
+   * `ABORTED`, `TIMEOUT` ou `PEER_CLOSED`.
+   */
+  promise: Promise<void>;
+  cancel(reason?: string): void;
+}
+
+/** Stream legível do Node (fs.createReadStream etc.), sem depender de @types/node. */
+export interface NodeReadableLike {
+  pipe(...args: any[]): unknown;
+}
+
+/** Blob/File, bytes, Web ReadableStream ou, no Node, caminho de arquivo / Readable. */
+export type FileSource = Blob | Uint8Array | ReadableStream<Uint8Array> | string | NodeReadableLike;
+
+export interface SendFileOptions {
+  name?: string;
+  mime?: string;
+  /** Obrigatório para conferir o tamanho quando a origem é um stream; senão, enviado como desconhecido (null). */
+  size?: number;
+  /** Calcula e envia SHA-256. Padrão: fileOptions.verifyHash (true). */
+  hash?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface MediaSession {
+  stream: MediaStreamType;
+  /** Para as tracks e remove o stream da conexão. */
+  stop(): void;
+}
+
+export interface PeerlinkEvents {
+  /** Primeira resposta de cada tracker após start(). */
+  trackerconnect: [trackerUrl: string];
+  /** Falha recuperável de tracker (o cliente tenta de novo sozinho). code 'TRACKER_FAILED', erro original em cause. */
+  trackerwarning: [err: PeerlinkError];
+  peerconnect: [peer: PeerHandle];
+  peerclose: [peer: PeerHandle];
+  msg: [peer: PeerHandle, msg: MessageData];
+  file: [peer: PeerHandle, offer: FileOffer];
+  /** Stream unidirecional aberto pelo peer com createStream(). */
+  stream: [peer: PeerHandle, stream: ReadableStream<Uint8Array>, meta: any];
+  /** Apenas browser. */
+  media: [peer: PeerHandle, stream: MediaStreamType, meta: any];
+  error: [err: PeerlinkError];
+}
+
+declare class Peerlink {
+  constructor(options: PeerlinkOptions);
+  /** Nosso peerId (40 caracteres hex, aleatório a cada instância). */
+  readonly id: string;
+  /** Peers conectados, por id. */
+  readonly peers: Map<string, PeerHandle>;
+  /** Conecta aos trackers. Resolve na primeira resposta de um tracker (ou após ~1,5 s). */
+  start(): Promise<void>;
+  /** Fecha todos os peers e o cliente do tracker; a instância não pode ser reiniciada. */
+  destroy(): void;
+  /** Troca a sala; se já iniciado, re-anuncia na nova (conexões existentes são mantidas). */
+  setIdentifier(id: string): Promise<void>;
+  /** Re-anuncia agora; resolve quando o tracker responde (ou após ~2 s). Novos peers chegam via 'peerconnect'. */
+  requestMorePeers(): Promise<Map<string, PeerHandle>>;
+
+  send<R = any>(peer: PeerHandle, msg: MessagePayload, opts?: SendOptions): Promise<ReplyResult<R>>;
+  sendFile(peer: PeerHandle, source: FileSource, opts?: SendFileOptions): FileTransfer;
+  /**
+   * Abre um stream unidirecional (nós → peer); o peer o recebe no evento 'stream'.
+   * O `close()` do writer resolve quando o receptor confirma o fim do stream.
+   */
+  createStream(peer: PeerHandle, meta?: any): Promise<WritableStream<Uint8Array>>;
+  /** Apenas browser (no Node lança PeerlinkError 'UNSUPPORTED'). */
+  sendMedia(peer: PeerHandle, stream: MediaStreamType, meta?: any): MediaSession;
+
+  on<E extends keyof PeerlinkEvents>(event: E, listener: (...args: PeerlinkEvents[E]) => unknown): this;
+  once<E extends keyof PeerlinkEvents>(event: E, listener: (...args: PeerlinkEvents[E]) => unknown): this;
+  /** Aceita o mesmo listener passado a on() ou once(). */
+  off<E extends keyof PeerlinkEvents>(event: E, listener: (...args: PeerlinkEvents[E]) => unknown): this;
+}
+
+export default Peerlink;
