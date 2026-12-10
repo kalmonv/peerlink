@@ -129,9 +129,10 @@ p.on('file', async (peer, offer) => {
   if (offer.size > 100e6) return offer.reject('too big');
   const incoming = await offer.accept();
   // Read right after accepting: data only flows while it is being read.
-  const blob = await incoming.blob();          // browser
-  // await incoming.saveTo('./received.bin');  // Node
+  const blob = await incoming.blob();          // loads the whole file into memory
+  // await incoming.saveTo('./received.bin');  // Node: write to disk in chunks
   // await offer.accept('./received.bin');     // Node: accept and write straight to disk
+  // await incoming.saveTo(fileHandle);        // browser: OPFS (see below)
 });
 ```
 
@@ -156,6 +157,50 @@ p.sendFile(peer, blob, { sha256: fileHash });
 - If the offer carries an `offer.sha256` that differs from `expectedHash`, `accept()` rejects with `HASH_MISMATCH` and refuses the offer (the sender gets `REJECTED`).
 - `incoming.hash` is set before the `stream` ends and before `done`. Without `expectedHash` it is set when the sender's hash is verified (`verifyHash`), and stays `null` when nothing is computed.
 - The `stream` delivers data as it arrives, before the final check: a consumer that writes to disk must handle the error at the end and discard what it wrote.
+
+#### Writing straight to a destination (large files)
+
+`blob()` gathers the whole file in memory. For large files use `saveTo(dest)` (or `accept(dest, options)`), which writes in chunks with backpressure: the sender only sends what the destination has already taken, so memory is bounded by the flow-control window (512 KiB) plus the destination's own buffers. In a test writing 200 MB to disk in Node, retained memory stayed between 5 and 25 MiB.
+
+| Destination | Where | On failure |
+| --- | --- | --- |
+| path (`string`) | Node | The file stream is destroyed; **the partial file stays on disk** (an exact prefix of the data). |
+| Node `Writable` | Node | The `Writable` is destroyed with the error. |
+| `WritableStream` | Node and browser | `abort(error)` is called; `close()` never is. |
+| `FileSystemFileHandle` (OPFS) | browser | Written through `createWritable()`; on failure, `abort()` discards everything written and the file stays as it was. |
+
+```javascript
+// Browser: OPFS
+const root = await navigator.storage.getDirectory();
+p.on('file', async (peer, offer) => {
+  const handle = await root.getFileHandle(`${expectedHash}.bin`, { create: true });
+  try {
+    await offer.accept(handle, { expectedHash }); // resolves once written
+  } catch (err) {
+    // drop, cancel or HASH_MISMATCH: nothing was committed to the file
+  }
+});
+```
+
+- The destination is only closed (`close()`, which is the commit for a `FileSystemWritableFileStream`) after size and hash have been checked. On any failure (drop, cancel, `HASH_MISMATCH`, write error) it gets `abort()` and `saveTo()` rejects.
+- If the destination fails to write (disk full, permission), the transfer is canceled and the sender gets `ABORTED`.
+- In Node, the partial file of a path stays on disk under the final name. To avoid mistaking a partial for a valid file, write to `name.part` and rename it once `saveTo()` resolves.
+- In the browser, a path (`string`) passed to `accept()` is ignored, as before; `saveTo(path)` throws `UNSUPPORTED`.
+
+**`createWritable()` support:** Chrome/Edge 86+, Firefox 111+ and Safari 26+ (macOS and iOS). On Safari/iOS before 26, OPFS can only be written with `createSyncAccessHandle()`, which exists only inside a Worker. The alternative is to build your own `WritableStream` in the Worker that writes through the sync handle, and pass it to `saveTo()` (a `WritableStream` can be transferred to the page with `postMessage`, or the whole receive can run in the Worker):
+
+```javascript
+// worker.js
+const root = await navigator.storage.getDirectory();
+const handle = await root.getFileHandle('file.part', { create: true });
+const access = await handle.createSyncAccessHandle();
+let pos = 0;
+const dest = new WritableStream({
+  write(chunk) { pos += access.write(chunk, { at: pos }); },
+  close() { access.flush(); access.close(); },
+  abort() { access.close(); }   // bytes already written stay in the file
+});
+```
 
 ### Streams
 
@@ -257,7 +302,7 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 - Methods: `accept(dest?, { expectedHash })` (or `accept({ expectedHash })`), `reject(reason)`.
 
 **IncomingFile:**
-- Members: `stream`, `hash` (computed SHA-256, set at the end), `blob()`, `saveTo(path)` (Node), `cancel()`.
+- Members: `stream`, `hash` (computed SHA-256, set at the end), `blob()` (loads everything into memory), `saveTo(dest)` (path in Node, `WritableStream`, `FileSystemFileHandle` or Node `Writable`), `cancel()`.
 - Events: `progress {received, total}`, `done`, `error`.
 
 ### Events

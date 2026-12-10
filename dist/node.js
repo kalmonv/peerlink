@@ -642,8 +642,16 @@ const parseSha256 = (h, what) => {
   }
   return h.toLowerCase();
 };
-const isPlainObject = (v) => {
-  if (!v || typeof v !== "object") return false;
+const destinationKind = (d) => {
+  if (typeof d === "string") return "path";
+  if (!d || typeof d !== "object" && typeof d !== "function") return null;
+  if (typeof d.getWriter === "function") return "web";
+  if (typeof d.createWritable === "function") return "handle";
+  if (typeof d.write === "function" && typeof d.on === "function") return "node";
+  return null;
+};
+const isOptionsObject = (v) => {
+  if (!v || typeof v !== "object" || destinationKind(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
 };
@@ -912,10 +920,33 @@ class FileHandler {
         }
         return new Blob(chunks, { type: offer.mime });
       },
-      saveTo: async (destPath) => {
+      // Grava em partes, com backpressure (pipeTo só lê quando o destino aceita
+      // mais dados; o remetente só envia o que foi lido). O destino só é
+      // fechado (close: commit, no caso do FileSystemWritableFileStream) depois
+      // de tamanho e hash conferidos; em qualquer falha recebe abort().
+      saveTo: async (dest) => {
         const fs2 = this.peer.core.opts.fsAdapter;
-        if (!fs2 || !fs2.createWriteStream) throw new Error("saveTo only supported in Node");
-        const writable = fs2.createWriteStream(destPath);
+        const kind = destinationKind(dest);
+        if (!kind) {
+          throw new TypeError("saveTo destination must be a path (Node), a WritableStream, a FileSystemFileHandle or a Node Writable");
+        }
+        if (kind === "path" && !(fs2 && fs2.createWriteStream)) {
+          throw new PeerlinkError("UNSUPPORTED", "saveTo(path) is only supported in Node");
+        }
+        if (kind === "node" && !(fs2 && fs2.fromNodeWritable)) {
+          throw new PeerlinkError("UNSUPPORTED", "Node Writable destinations require the Node entry");
+        }
+        if (incoming.stream.locked) throw new TypeError("incoming.stream is already being read");
+        let writable;
+        try {
+          if (kind === "path") writable = fs2.createWriteStream(dest);
+          else if (kind === "node") writable = fs2.fromNodeWritable(dest);
+          else if (kind === "handle") writable = await dest.createWritable();
+          else writable = dest;
+        } catch (e) {
+          incoming.cancel("Could not open the destination");
+          throw e;
+        }
         await incoming.stream.pipeTo(writable);
       },
       cancel: (reason = "canceled") => {
@@ -936,11 +967,14 @@ class FileHandler {
         if (answered) throw new Error("Offer already answered");
         let dest = destOrOpts;
         let acceptOpts = maybeOpts || {};
-        if (isPlainObject(destOrOpts)) {
+        if (isOptionsObject(destOrOpts)) {
           dest = void 0;
           acceptOpts = destOrOpts;
         }
         const expectedHash = acceptOpts.expectedHash != null ? parseSha256(acceptOpts.expectedHash, "expectedHash") : null;
+        if (destinationKind(dest) === "node" && !this.peer.core.opts.fsAdapter?.fromNodeWritable) {
+          throw new PeerlinkError("UNSUPPORTED", "Node Writable destinations require the Node entry");
+        }
         answered = true;
         if (expectedHash !== null && offer.sha256 !== null && offer.sha256 !== expectedHash) {
           this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason("Hash mismatch"));
@@ -996,7 +1030,8 @@ class FileHandler {
           }
         });
         this.peer.sendRaw(TYPES.FILE_ACCEPT, 0, channelId, 0);
-        if (dest && typeof dest === "string" && env === "node") {
+        const kind = destinationKind(dest);
+        if (kind === "path" && env === "node" || kind && kind !== "path") {
           await incoming.saveTo(dest);
         }
         return incoming;
@@ -2028,6 +2063,8 @@ class Peerlink2 extends Peerlink$1 {
       fsAdapter: {
         createReadStream: (p) => Readable.toWeb(fs.createReadStream(p)),
         createWriteStream: (p) => Writable.toWeb(fs.createWriteStream(p)),
+        // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
+        fromNodeWritable: (w) => Writable.toWeb(w),
         fromNodeReadable: (s) => Readable.toWeb(s),
         statSync: fs.statSync
       },

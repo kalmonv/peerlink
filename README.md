@@ -129,9 +129,10 @@ p.on('file', async (peer, offer) => {
   if (offer.size > 100e6) return offer.reject('grande demais');
   const incoming = await offer.accept();
   // Consuma logo após aceitar: os dados só fluem enquanto são lidos.
-  const blob = await incoming.blob();          // browser
-  // await incoming.saveTo('./recebido.bin');  // Node
+  const blob = await incoming.blob();          // carrega o arquivo inteiro na memória
+  // await incoming.saveTo('./recebido.bin');  // Node: grava em disco, em partes
   // await offer.accept('./recebido.bin');     // Node: aceita e grava direto
+  // await incoming.saveTo(fileHandle);        // browser: OPFS (veja abaixo)
 });
 ```
 
@@ -156,6 +157,50 @@ p.sendFile(peer, blob, { sha256: hashDoArquivo });
 - Se a oferta trouxer `offer.sha256` diferente de `expectedHash`, `accept()` rejeita com `HASH_MISMATCH` e recusa a oferta (o remetente recebe `REJECTED`).
 - `incoming.hash` fica disponível antes do fim do `stream` e do evento `done`. Sem `expectedHash`, ele é preenchido quando o hash do remetente é verificado (`verifyHash`), e fica `null` quando nada é calculado.
 - O `stream` entrega os dados conforme chegam, antes da verificação final: um consumidor que grava em disco precisa tratar o erro no fim e descartar o que gravou.
+
+#### Gravar direto no destino (arquivos grandes)
+
+`blob()` junta o arquivo inteiro na memória. Para arquivos grandes, use `saveTo(destino)` (ou `accept(destino, opções)`), que grava em partes, respeitando backpressure: o remetente só envia o que o destino já aceitou, então a memória fica limitada à janela de controle de fluxo (512 KiB) mais os buffers do destino. Num teste com 200 MB gravados em disco no Node, a memória retida ficou entre 5 e 25 MiB.
+
+| Destino | Onde | Em caso de falha |
+| --- | --- | --- |
+| caminho (`string`) | Node | O stream de arquivo é destruído; **o arquivo parcial fica no disco** (um prefixo exato dos dados). |
+| `Writable` do Node | Node | O `Writable` é destruído com o erro. |
+| `WritableStream` | Node e browser | `abort(erro)` é chamado; `close()` nunca. |
+| `FileSystemFileHandle` (OPFS) | browser | Gravado via `createWritable()`; em falha, `abort()` descarta tudo o que foi escrito e o arquivo fica como estava antes. |
+
+```javascript
+// Browser: OPFS
+const root = await navigator.storage.getDirectory();
+p.on('file', async (peer, offer) => {
+  const handle = await root.getFileHandle(`${hashEsperado}.bin`, { create: true });
+  try {
+    await offer.accept(handle, { expectedHash: hashEsperado }); // resolve depois de gravado
+  } catch (err) {
+    // queda, cancelamento ou HASH_MISMATCH: nada foi confirmado no arquivo
+  }
+});
+```
+
+- O destino só é fechado (`close()`, que é o commit no `FileSystemWritableFileStream`) depois de tamanho e hash conferidos. Em qualquer falha (queda, cancelamento, `HASH_MISMATCH`, erro de escrita) ele recebe `abort()` e `saveTo()` rejeita.
+- Se o destino falhar ao gravar (disco cheio, permissão), a transferência é cancelada e o remetente recebe `ABORTED`.
+- No Node, o arquivo parcial de um caminho continua no disco com o nome final. Para não confundir um parcial com um arquivo válido, grave em `nome.part` e renomeie depois que `saveTo()` resolver.
+- No browser, um caminho (`string`) passado a `accept()` é ignorado, como antes; `saveTo(caminho)` lança `UNSUPPORTED`.
+
+**Suporte a `createWritable()`:** Chrome/Edge 86+, Firefox 111+ e Safari 26+ (macOS e iOS). No Safari/iOS anterior ao 26, o OPFS só grava com `createSyncAccessHandle()`, que existe apenas dentro de um Worker. A alternativa é criar no Worker um `WritableStream` próprio que grava com o handle síncrono e passá-lo a `saveTo()` (um `WritableStream` pode ser transferido para a página com `postMessage`, ou a recepção inteira pode rodar no Worker):
+
+```javascript
+// worker.js
+const root = await navigator.storage.getDirectory();
+const handle = await root.getFileHandle('arquivo.part', { create: true });
+const access = await handle.createSyncAccessHandle();
+let pos = 0;
+const destino = new WritableStream({
+  write(chunk) { pos += access.write(chunk, { at: pos }); },
+  close() { access.flush(); access.close(); },
+  abort() { access.close(); }   // os bytes já gravados ficam no arquivo
+});
+```
 
 ### Streams
 
@@ -257,7 +302,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 - Métodos: `accept(destino?, { expectedHash })` (ou `accept({ expectedHash })`) e `reject(motivo)`.
 
 **IncomingFile:**
-- Propriedades e métodos: `stream`, `hash` (SHA-256 calculado, preenchido no fim), `blob()`, `saveTo(caminho)` (Node), `cancel()`.
+- Propriedades e métodos: `stream`, `hash` (SHA-256 calculado, preenchido no fim), `blob()` (carrega tudo na memória), `saveTo(destino)` (caminho no Node, `WritableStream`, `FileSystemFileHandle` ou `Writable` do Node), `cancel()`.
 - Eventos: `progress {received, total}`, `done`, `error`.
 
 ### Eventos

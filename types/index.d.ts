@@ -150,11 +150,38 @@ export interface IncomingFile extends TypedEmitter<IncomingFileEvents> {
    * calculado (sem `expectedHash` e sem verificação do hash do remetente).
    */
   hash: string | null;
+  /**
+   * Junta o arquivo inteiro num Blob: **carrega tudo na memória**. Para arquivos grandes,
+   * use `saveTo()` ou leia o `stream` em partes.
+   */
   blob(): Promise<Blob>;
-  /** Apenas Node: grava no caminho indicado. */
-  saveTo(path: string): Promise<void>;
+  /**
+   * Grava em partes, com backpressure, sem juntar o arquivo na memória. Resolve depois de
+   * gravado e fechado. O destino só é fechado (`close()`, o commit no
+   * `FileSystemWritableFileStream`) com tamanho e hash conferidos; em qualquer falha
+   * (queda, cancelamento, `HASH_MISMATCH`) recebe `abort()` e a Promise rejeita.
+   * - caminho (só Node): o arquivo parcial fica no disco em caso de falha;
+   * - `WritableStream`: qualquer um;
+   * - `FileSystemFileHandle` (OPFS): via `createWritable()`; em falha, nada é gravado;
+   * - `Writable` do Node: destruído em caso de falha.
+   */
+  saveTo(dest: SaveDestination): Promise<void>;
   cancel(reason?: string): void;
 }
+
+/** FileSystemFileHandle (OPFS / File System Access API), sem depender da lib "dom". */
+export interface FileHandleLike {
+  createWritable(options?: { keepExistingData?: boolean }): Promise<WritableStream<any>>;
+}
+
+/** Stream gravável do Node (fs.createWriteStream etc.), sem depender de @types/node. */
+export interface NodeWritableLike {
+  write(...args: any[]): unknown;
+  on(...args: any[]): unknown;
+}
+
+/** Destino de saveTo()/accept(): caminho (Node), WritableStream, FileSystemFileHandle ou Writable do Node. */
+export type SaveDestination = string | WritableStream<Uint8Array> | FileHandleLike | NodeWritableLike;
 
 export interface AcceptOptions {
   /**
@@ -181,9 +208,12 @@ export interface FileOffer {
    * declaração do remetente: para confiar no conteúdo, use `accept({ expectedHash })`.
    */
   sha256: string | null;
-  /** Aceita. No Node, `dest` (caminho) grava direto e resolve depois de salvo. */
+  /**
+   * Aceita. Com `dest`, grava direto (como `saveTo(dest)`) e resolve depois de salvo.
+   * Um caminho só é usado no Node (no browser é ignorado).
+   */
   accept(options?: AcceptOptions): Promise<IncomingFile>;
-  accept(dest: string, options?: AcceptOptions): Promise<IncomingFile>;
+  accept(dest: SaveDestination, options?: AcceptOptions): Promise<IncomingFile>;
   reject(reason?: string): void;
 }
 

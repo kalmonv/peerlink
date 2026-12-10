@@ -16,6 +16,8 @@ export default class Peerlink extends PeerlinkCore {
       fsAdapter: {
         createReadStream: (p) => Readable.toWeb(fs.createReadStream(p)),
         createWriteStream: (p) => Writable.toWeb(fs.createWriteStream(p)),
+        // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
+        fromNodeWritable: (w) => Writable.toWeb(w),
         fromNodeReadable: (s) => Readable.toWeb(s),
         statSync: fs.statSync
       },

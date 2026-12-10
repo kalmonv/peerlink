@@ -34,6 +34,13 @@ p.on('file', async (_peer, offer) => {
 p.on('file', async (_peer, offer) => {
   const incoming = await offer.accept({ expectedHash: 'ab'.repeat(32) });
   await incoming.stream.getReader().read();
+  const root = await navigator.storage.getDirectory();
+  const handle = await root.getFileHandle(offer.name + '.part', { create: true });
+  await offer.accept(handle, { expectedHash: 'ab'.repeat(32) });
+  await incoming.saveTo(handle);
+  await incoming.saveTo(new WritableStream<Uint8Array>());
+  // @ts-expect-error destino inválido
+  void incoming.saveTo(42);
   // @ts-expect-error expectedHash é string
   void offer.accept({ expectedHash: 1 });
 });
