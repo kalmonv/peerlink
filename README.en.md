@@ -135,6 +135,28 @@ p.on('file', async (peer, offer) => {
 });
 ```
 
+#### Checking the content against a known hash
+
+`fileOptions.verifyHash` compares the computed SHA-256 with the hash sent by the **sender itself** at the end. That catches corruption, but not a malicious sender: it can send different content together with that content's hash. When the receiver already knows which hash the file must have (for example, because it came in a signed message), pass it as `expectedHash`:
+
+```javascript
+p.on('file', async (peer, offer) => {
+  const incoming = await offer.accept({ expectedHash }); // hex, 64 characters
+  const blob = await incoming.blob();  // rejects with HASH_MISMATCH if the content differs
+  console.log(incoming.hash);          // computed SHA-256 (hex), set at the end
+});
+
+// The sender may declare the hash in the offer; the receiver then refuses before any
+// byte is sent if it differs from the expected one (offer.sha256).
+p.sendFile(peer, blob, { sha256: fileHash });
+```
+
+- The hash is computed in chunks (constant memory), even with `verifyHash: false`, and compared with `expectedHash`, never with the sender's hash.
+- On a mismatch the transfer fails with `HASH_MISMATCH`: the sender gets no ACK (its `tx.promise` rejects with `HASH_MISMATCH`), `done` is not emitted, and `stream`/`blob()`/`saveTo()` end with an error, never with a normal end.
+- If the offer carries an `offer.sha256` that differs from `expectedHash`, `accept()` rejects with `HASH_MISMATCH` and refuses the offer (the sender gets `REJECTED`).
+- `incoming.hash` is set before the `stream` ends and before `done`. Without `expectedHash` it is set when the sender's hash is verified (`verifyHash`), and stays `null` when nothing is computed.
+- The `stream` delivers data as it arrives, before the final check: a consumer that writes to disk must handle the error at the end and discard what it wrote.
+
 ### Streams
 
 ```javascript
@@ -215,7 +237,7 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `setIdentifier(id)` | `Promise<void>` | Switches rooms; if started, re-announces in the new one. Existing connections are kept. |
 | `requestMorePeers()` | `Promise<Map>` | Announces now; resolves on the tracker's answer (or after ~2 s). |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, reply, msg]>` | Message (string, JSON or `Uint8Array`). |
-| `sendFile(peer, source, opts)` | `FileTransfer` | Options: `name`, `mime`, `size`, `hash`, `signal` (`AbortSignal`). |
+| `sendFile(peer, source, opts)` | `FileTransfer` | Options: `name`, `mime`, `size`, `hash`, `sha256` (hash declared in the offer), `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | One-way stream to the peer. |
 | `sendMedia(peer, mediaStream, meta)` | `{ stream, stop() }` | Browser only. |
 | `peers` | `Map<id, PeerHandle>` | Connected peers. |
@@ -231,11 +253,11 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 - Events: `progress {sent, total, speed}`, `accepted`, `rejected`, `done`, `error`.
 
 **FileOffer:**
-- Properties: `name` (sanitized), `size` (or `null`), `mime`, `hash`.
-- Methods: `accept(dest?)`, `reject(reason)`.
+- Properties: `name` (sanitized), `size` (or `null`), `mime`, `hash` (the sender sends SHA-256 at the end), `sha256` (hash declared in the offer, or `null`).
+- Methods: `accept(dest?, { expectedHash })` (or `accept({ expectedHash })`), `reject(reason)`.
 
 **IncomingFile:**
-- Members: `stream`, `blob()`, `saveTo(path)` (Node), `cancel()`.
+- Members: `stream`, `hash` (computed SHA-256, set at the end), `blob()`, `saveTo(path)` (Node), `cancel()`.
 - Events: `progress {received, total}`, `done`, `error`.
 
 ### Events
@@ -260,7 +282,7 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `TIMEOUT` | No acknowledgement or reply within `messageTimeout`. |
 | `REJECTED` | The receiver rejected the file. |
 | `ABORTED` | Transfer or stream canceled. |
-| `HASH_MISMATCH` | The file arrived with a different hash. |
+| `HASH_MISMATCH` | The file arrived with a different hash (from `expectedHash` or the one the sender declared). |
 | `TOO_LARGE` | Message, file or metadata over the limit. |
 | `PROTOCOL` | Invalid frame or incompatible peer version. |
 | `AUTH_FAILED` | The peer did not prove the `secret`. |

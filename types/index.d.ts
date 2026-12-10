@@ -144,10 +144,27 @@ export interface IncomingFileEvents {
 export interface IncomingFile extends TypedEmitter<IncomingFileEvents> {
   /** Os dados só fluem enquanto este stream é lido (backpressure): consuma logo após aceitar. */
   stream: ReadableStream<Uint8Array>;
+  /**
+   * SHA-256 (hex, minúsculas) calculado na recepção. Preenchido no fim, antes de 'done' e
+   * do fim do `stream`; `null` antes disso, em caso de erro, ou se nenhum hash foi
+   * calculado (sem `expectedHash` e sem verificação do hash do remetente).
+   */
+  hash: string | null;
   blob(): Promise<Blob>;
   /** Apenas Node: grava no caminho indicado. */
   saveTo(path: string): Promise<void>;
   cancel(reason?: string): void;
+}
+
+export interface AcceptOptions {
+  /**
+   * SHA-256 (hex, 64 caracteres) que o arquivo deve ter, conhecido por quem recebe.
+   * O hash é calculado em partes (mesmo com `verifyHash: false`) e comparado com este
+   * valor, nunca com o hash do remetente. Se não bater: `HASH_MISMATCH`, sem ACK, sem
+   * 'done', e o `stream` termina com erro. Se `offer.sha256` for diferente, `accept()`
+   * rejeita com `HASH_MISMATCH` e recusa a oferta antes de receber qualquer byte.
+   */
+  expectedHash?: string;
 }
 
 export interface FileOffer {
@@ -157,10 +174,16 @@ export interface FileOffer {
   /** Tamanho declarado, ou null se o remetente não o conhece (stream). */
   size: number | null;
   mime: string;
-  /** O remetente enviou SHA-256 (verificado no fim, se fileOptions.verifyHash). */
+  /** O remetente vai enviar SHA-256 no fim (verificado se fileOptions.verifyHash). */
   hash: boolean;
+  /**
+   * SHA-256 declarado pelo remetente na oferta (`sendFile({ sha256 })`), ou null. É uma
+   * declaração do remetente: para confiar no conteúdo, use `accept({ expectedHash })`.
+   */
+  sha256: string | null;
   /** Aceita. No Node, `dest` (caminho) grava direto e resolve depois de salvo. */
-  accept(dest?: string): Promise<IncomingFile>;
+  accept(options?: AcceptOptions): Promise<IncomingFile>;
+  accept(dest: string, options?: AcceptOptions): Promise<IncomingFile>;
   reject(reason?: string): void;
 }
 
@@ -198,6 +221,12 @@ export interface SendFileOptions {
   size?: number;
   /** Calcula e envia SHA-256. Padrão: fileOptions.verifyHash (true). */
   hash?: boolean;
+  /**
+   * SHA-256 (hex) da origem, se já conhecido. Vai na oferta (`offer.sha256`), para o
+   * receptor recusar antes dos dados se esperar outro arquivo; implica `hash: true`. A
+   * origem é conferida durante o envio: se não bater, `HASH_MISMATCH`.
+   */
+  sha256?: string;
   signal?: AbortSignal;
 }
 

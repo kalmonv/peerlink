@@ -242,6 +242,8 @@ describe('files', () => {
     ['missing size', { name: 'x' }],
     ['non-string name', { name: { evil: 1 }, size: 1 }],
     ['array', [1, 2]],
+    ['malformed sha256', { name: 'x', size: 1, sha256: 'abc' }],
+    ['non-string sha256', { name: 'x', size: 1, sha256: 42 }],
   ])('invalid offer (%s) is rejected with PROTOCOL', async (_, offer) => {
     const { a, b, errB, rawA } = await setup();
     const rejects = spyFrames(a.peers.get(b.id), TYPES.FILE_REJECT);
@@ -262,7 +264,8 @@ describe('files', () => {
     const offer = await offerP;
     expect(offer.name).toBe('_CON');
     expect(offer.extra).toBeUndefined();
-    expect(Object.keys(offer).sort()).toEqual(['accept', 'hash', 'id', 'mime', 'name', 'reject', 'size']);
+    expect(Object.keys(offer).sort()).toEqual(['accept', 'hash', 'id', 'mime', 'name', 'reject', 'sha256', 'size']);
+    expect(offer.sha256).toBe(null);
     a.destroy(); b.destroy();
   });
 });

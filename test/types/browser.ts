@@ -27,7 +27,15 @@ p.on('file', async (_peer, offer) => {
   const incoming = await offer.accept();
   incoming.on('progress', ({ received, total }) => console.log(received, total, size));
   const blob: Blob = await incoming.blob();
-  void blob;
+  const hash: string | null = incoming.hash;
+  const declared: string | null = offer.sha256;
+  void blob; void hash; void declared;
+});
+p.on('file', async (_peer, offer) => {
+  const incoming = await offer.accept({ expectedHash: 'ab'.repeat(32) });
+  await incoming.stream.getReader().read();
+  // @ts-expect-error expectedHash é string
+  void offer.accept({ expectedHash: 1 });
 });
 p.on('stream', async (_peer, readable, meta) => { await readable.getReader().read(); void meta; });
 p.on('media', (_peer, stream) => { const s: MediaStream = stream; void s; });
@@ -37,7 +45,7 @@ p.once('peerclose', handler);
 p.off('peerclose', handler);
 
 async function sendAll(peer: PeerHandle) {
-  const tx = p.sendFile(peer, new File(['x'], 'a.txt'), { hash: true, signal: AbortSignal.timeout(1000) });
+  const tx = p.sendFile(peer, new File(['x'], 'a.txt'), { hash: true, sha256: 'ab'.repeat(32), signal: AbortSignal.timeout(1000) });
   tx.on('progress', ({ sent, speed }) => console.log(sent, speed)).on('done', () => {});
   await tx.promise;
   const ws = await p.createStream(peer, { label: 'log' });

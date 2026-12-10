@@ -659,6 +659,18 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
     }
   };
 }
+const SHA256_RE = /^[0-9a-f]{64}$/i;
+const parseSha256 = (h, what) => {
+  if (typeof h !== "string" || !SHA256_RE.test(h)) {
+    throw new TypeError(`${what} must be a SHA-256 hex string (64 characters)`);
+  }
+  return h.toLowerCase();
+};
+const isPlainObject = (v) => {
+  if (!v || typeof v !== "object") return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
 function parseOffer(payload) {
   let o;
   try {
@@ -670,11 +682,13 @@ function parseOffer(payload) {
   if (o.size !== null && !isSize(o.size)) return null;
   if (o.name != null && typeof o.name !== "string") return null;
   if (o.mime != null && (typeof o.mime !== "string" || o.mime.length > 255)) return null;
+  if (o.sha256 != null && (typeof o.sha256 !== "string" || !SHA256_RE.test(o.sha256))) return null;
   return {
     name: o.name || "file",
     size: o.size,
     mime: o.mime || "application/octet-stream",
-    hash: o.hash === true
+    hash: o.hash === true || o.sha256 != null,
+    sha256: o.sha256 != null ? o.sha256.toLowerCase() : null
   };
 }
 class FileHandler {
@@ -722,13 +736,16 @@ class FileHandler {
     } else {
       throw new Error("Unsupported file source");
     }
-    const useHash = opts.hash ?? this.peer.core.opts.fileOptions.verifyHash;
-    const offerPayload = encodeMeta({
+    const declaredHash = opts.sha256 != null ? parseSha256(opts.sha256, "opts.sha256") : null;
+    const useHash = declaredHash !== null || (opts.hash ?? this.peer.core.opts.fileOptions.verifyHash);
+    const offerMeta = {
       name: String(name),
       size,
       mime: String(opts.mime || "application/octet-stream"),
       hash: !!useHash
-    });
+    };
+    if (declaredHash !== null) offerMeta.sha256 = declaredHash;
+    const offerPayload = encodeMeta(offerMeta);
     const channelId = this.peer.nextChannelId();
     const tx = new Emitter();
     tx.onListenerError = this.peer.core.onListenerError;
@@ -815,6 +832,9 @@ class FileHandler {
               throw new PeerlinkError("PROTOCOL", `Source ended at ${sent} bytes, declared size was ${size}`);
             }
             const computedHash = hashCtx ? hashCtx.digest("hex") : null;
+            if (declaredHash !== null && computedHash !== declaredHash) {
+              throw new PeerlinkError("HASH_MISMATCH", `Source hash ${computedHash} does not match opts.sha256 ${declaredHash}`);
+            }
             if (canceled) throw stopError;
             this.peer.sendRaw(TYPES.FILE_END, FLAGS.FIN, channelId, seq, encodeMeta({ sha256: computedHash }));
             awaitingAck = true;
@@ -903,6 +923,9 @@ class FileHandler {
     });
     const incoming = {
       stream: inbound.readable,
+      // SHA-256 calculado na recepção (hex). Preenchido no fim, antes de 'done';
+      // null se nada foi calculado (sem expectedHash e sem verificação de hash).
+      hash: null,
       blob: async () => {
         const chunks = [];
         const reader = incoming.stream.getReader();
@@ -931,10 +954,23 @@ class FileHandler {
       size: offer.size,
       mime: offer.mime,
       hash: offer.hash,
-      accept: async (dest) => {
+      sha256: offer.sha256,
+      // accept(), accept(opções), accept(destino) ou accept(destino, opções).
+      accept: async (destOrOpts, maybeOpts) => {
         if (answered) throw new Error("Offer already answered");
+        let dest = destOrOpts;
+        let acceptOpts = maybeOpts || {};
+        if (isPlainObject(destOrOpts)) {
+          dest = void 0;
+          acceptOpts = destOrOpts;
+        }
+        const expectedHash = acceptOpts.expectedHash != null ? parseSha256(acceptOpts.expectedHash, "expectedHash") : null;
         answered = true;
-        if (offer.hash && fileOpts.verifyHash) {
+        if (expectedHash !== null && offer.sha256 !== null && offer.sha256 !== expectedHash) {
+          this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason("Hash mismatch"));
+          throw new PeerlinkError("HASH_MISMATCH", `Offered hash ${offer.sha256} does not match expected ${expectedHash}`);
+        }
+        if (expectedHash !== null || offer.hash && fileOpts.verifyHash) {
           hashCtx = this.peer.core.opts.cryptoAdapter.createHash("sha256");
         }
         this.transfers.set(channelId, {
@@ -955,20 +991,23 @@ class FileHandler {
               return;
             }
             if (hashCtx) {
-              let expected = null;
-              try {
-                expected = decodeMeta(payload).sha256;
-              } catch (e) {
-              }
-              if (typeof expected !== "string") {
-                fail(new PeerlinkError("HASH_MISMATCH", "Sender announced a hash but did not send it"));
-                return;
+              let expected = expectedHash ?? offer.sha256;
+              if (expected === null) {
+                try {
+                  expected = decodeMeta(payload).sha256;
+                } catch (e) {
+                }
+                if (typeof expected !== "string") {
+                  fail(new PeerlinkError("HASH_MISMATCH", "Sender announced a hash but did not send it"));
+                  return;
+                }
               }
               const computed = hashCtx.digest("hex");
               if (computed !== expected) {
                 fail(new PeerlinkError("HASH_MISMATCH", `Hash mismatch: expected ${expected}, got ${computed}`));
                 return;
               }
+              incoming.hash = computed;
             }
             finished = true;
             this.transfers.delete(channelId);

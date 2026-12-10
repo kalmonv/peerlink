@@ -4,6 +4,23 @@ import { PeerlinkError } from './errors.js';
 import Emitter from './emitter.js';
 import { createInboundStream } from './inbound.js';
 
+// SHA-256 em hex (64 caracteres). Aceita maiúsculas; normaliza para minúsculas.
+const SHA256_RE = /^[0-9a-f]{64}$/i;
+const parseSha256 = (h, what) => {
+  if (typeof h !== 'string' || !SHA256_RE.test(h)) {
+    throw new TypeError(`${what} must be a SHA-256 hex string (64 characters)`);
+  }
+  return h.toLowerCase();
+};
+
+// accept() recebe opções puras ({ expectedHash }) ou um destino (caminho,
+// WritableStream, FileSystemFileHandle...) seguido das opções.
+const isPlainObject = (v) => {
+  if (!v || typeof v !== 'object') return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
 // Valida a oferta recebida. Retorna só os campos conhecidos, normalizados,
 // ou null se a oferta for inválida.
 function parseOffer(payload) {
@@ -13,11 +30,14 @@ function parseOffer(payload) {
   if (o.size !== null && !isSize(o.size)) return null;
   if (o.name != null && typeof o.name !== 'string') return null;
   if (o.mime != null && (typeof o.mime !== 'string' || o.mime.length > 255)) return null;
+  // sha256 (opcional, 1.1+): hash do arquivo inteiro declarado pelo remetente.
+  if (o.sha256 != null && (typeof o.sha256 !== 'string' || !SHA256_RE.test(o.sha256))) return null;
   return {
     name: o.name || 'file',
     size: o.size,
     mime: o.mime || 'application/octet-stream',
-    hash: o.hash === true
+    hash: o.hash === true || o.sha256 != null,
+    sha256: o.sha256 != null ? o.sha256.toLowerCase() : null
   };
 }
 
@@ -69,14 +89,20 @@ export class FileHandler {
       throw new Error('Unsupported file source');
     }
 
-    const useHash = opts.hash ?? this.peer.core.opts.fileOptions.verifyHash;
-    // Codifica antes de qualquer efeito: metadados grandes demais falham aqui (TOO_LARGE).
-    const offerPayload = encodeMeta({
+    // Hash declarado na oferta: o receptor pode recusar antes de receber qualquer
+    // byte, e o próprio envio confere a origem contra ele.
+    const declaredHash = opts.sha256 != null ? parseSha256(opts.sha256, 'opts.sha256') : null;
+    const useHash = declaredHash !== null || (opts.hash ?? this.peer.core.opts.fileOptions.verifyHash);
+    const offerMeta = {
       name: String(name),
       size,
       mime: String(opts.mime || 'application/octet-stream'),
       hash: !!useHash
-    });
+    };
+    // Só incluído quando usado: sem a opção, a oferta é idêntica à da 1.0.
+    if (declaredHash !== null) offerMeta.sha256 = declaredHash;
+    // Codifica antes de qualquer efeito: metadados grandes demais falham aqui (TOO_LARGE).
+    const offerPayload = encodeMeta(offerMeta);
     const channelId = this.peer.nextChannelId();
 
     const tx = new Emitter();
@@ -176,6 +202,9 @@ export class FileHandler {
               throw new PeerlinkError('PROTOCOL', `Source ended at ${sent} bytes, declared size was ${size}`);
             }
             const computedHash = hashCtx ? hashCtx.digest('hex') : null;
+            if (declaredHash !== null && computedHash !== declaredHash) {
+              throw new PeerlinkError('HASH_MISMATCH', `Source hash ${computedHash} does not match opts.sha256 ${declaredHash}`);
+            }
 
             if (canceled) throw stopError;
             this.peer.sendRaw(TYPES.FILE_END, FLAGS.FIN, channelId, seq, encodeMeta({ sha256: computedHash }));
@@ -287,6 +316,9 @@ export class FileHandler {
 
     const incoming = {
       stream: inbound.readable,
+      // SHA-256 calculado na recepção (hex). Preenchido no fim, antes de 'done';
+      // null se nada foi calculado (sem expectedHash e sem verificação de hash).
+      hash: null,
       blob: async () => {
         const chunks = [];
         const reader = incoming.stream.getReader();
@@ -316,11 +348,32 @@ export class FileHandler {
       size: offer.size,
       mime: offer.mime,
       hash: offer.hash,
-      accept: async (dest) => {
+      sha256: offer.sha256,
+      // accept(), accept(opções), accept(destino) ou accept(destino, opções).
+      accept: async (destOrOpts, maybeOpts) => {
         if (answered) throw new Error('Offer already answered');
+        let dest = destOrOpts;
+        let acceptOpts = maybeOpts || {};
+        if (isPlainObject(destOrOpts)) {
+          dest = undefined;
+          acceptOpts = destOrOpts;
+        }
+        // Valida antes de responder: opção inválida não consome a oferta.
+        const expectedHash = acceptOpts.expectedHash != null
+          ? parseSha256(acceptOpts.expectedHash, 'expectedHash')
+          : null;
         answered = true;
-        // verifyHash: false no receptor dispensa a verificação (economiza CPU).
-        if (offer.hash && fileOpts.verifyHash) {
+
+        if (expectedHash !== null && offer.sha256 !== null && offer.sha256 !== expectedHash) {
+          // O remetente declarou outro conteúdo: recusa antes de qualquer byte.
+          this.peer.sendRaw(TYPES.FILE_REJECT, 0, channelId, 0, encodeReason('Hash mismatch'));
+          throw new PeerlinkError('HASH_MISMATCH', `Offered hash ${offer.sha256} does not match expected ${expectedHash}`);
+        }
+
+        // Com expectedHash, o hash é sempre calculado e comparado com ele (o hash
+        // do remetente é ignorado). Sem ele, verifyHash: false no receptor
+        // dispensa a verificação (economiza CPU).
+        if (expectedHash !== null || (offer.hash && fileOpts.verifyHash)) {
           hashCtx = this.peer.core.opts.cryptoAdapter.createHash('sha256');
         }
 
@@ -347,19 +400,25 @@ export class FileHandler {
             }
 
             if (hashCtx) {
-              let expected = null;
-              try { expected = decodeMeta(payload).sha256; } catch (e) {}
-              if (typeof expected !== 'string') {
-                fail(new PeerlinkError('HASH_MISMATCH', 'Sender announced a hash but did not send it'));
-                return;
+              // Referência: o hash de quem recebe (expectedHash) ou, sem ele, o
+              // declarado pelo remetente (na oferta ou no FILE_END).
+              let expected = expectedHash ?? offer.sha256;
+              if (expected === null) {
+                try { expected = decodeMeta(payload).sha256; } catch (e) {}
+                if (typeof expected !== 'string') {
+                  fail(new PeerlinkError('HASH_MISMATCH', 'Sender announced a hash but did not send it'));
+                  return;
+                }
               }
               const computed = hashCtx.digest('hex');
               if (computed !== expected) {
                 fail(new PeerlinkError('HASH_MISMATCH', `Hash mismatch: expected ${expected}, got ${computed}`));
                 return;
               }
+              incoming.hash = computed;
             }
 
+            // Só chega aqui com tamanho e hash conferidos: ACK, fim do stream e 'done'.
             finished = true;
             this.transfers.delete(channelId);
             this.peer.sendRaw(TYPES.ACK, 0, channelId, 0); // confirma ao remetente
