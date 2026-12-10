@@ -4,7 +4,7 @@ import { MessagingHandler } from './messaging.js';
 import { FileHandler } from './files.js';
 import { StreamsHandler } from './streams.js';
 import { MediaHandler } from './media.js';
-import { TYPES, decodeFrame, encodeFrame, HEADER_SIZE, MAX_PAYLOAD, PROTOCOL_VERSION, MIN_PROTOCOL_VERSION } from './protocol.js';
+import { TYPES, decodeFrame, encodeFrame, HEADER_SIZE, MAX_PAYLOAD, PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, AUTH_CONTEXT } from './protocol.js';
 import { encodeMeta, decodeMeta, unrefTimer, now, randomHex, safeEqual } from './utils.js';
 import { PeerlinkError } from './errors.js';
 import { createDebug, shortId } from './debug.js';
@@ -31,7 +31,7 @@ const fingerprintOf = (desc) => {
 // malicioso fazendo MITM na sinalização) termina DTLS separadamente com cada
 // lado, então as fingerprints que cada um vê não batem e a prova falha.
 const authMessage = (from, to) => [
-  'peerlink-auth-v' + PROTOCOL_VERSION,
+  AUTH_CONTEXT, // fixo em v2 (ver protocol.js): igual entre v2 e v3
   from.id, to.id, from.nonce, to.nonce, from.fingerprint, to.fingerprint
 ].join('|');
 

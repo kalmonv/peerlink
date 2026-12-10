@@ -151,6 +151,11 @@ export interface IncomingFile extends TypedEmitter<IncomingFileEvents> {
    */
   hash: string | null;
   /**
+   * Byte inicial desta recepção: 0, ou o `offset` de uma retomada. Numa retomada, o
+   * `stream` (e `blob()`) entrega só os bytes a partir daqui.
+   */
+  offset: number;
+  /**
    * Junta o arquivo inteiro num Blob: **carrega tudo na memória**. Para arquivos grandes,
    * use `saveTo()` ou leia o `stream` em partes.
    */
@@ -164,10 +169,28 @@ export interface IncomingFile extends TypedEmitter<IncomingFileEvents> {
    * - `WritableStream`: qualquer um;
    * - `FileSystemFileHandle` (OPFS): via `createWritable()`; em falha, nada é gravado;
    * - `Writable` do Node: destruído em caso de falha.
+   *
+   * Numa retomada, caminho e `FileSystemFileHandle` continuam a partir de `offset` (o
+   * arquivo é cortado em `offset` e o início é mantido); num `WritableStream` ou
+   * `Writable`, posicionar o destino é responsabilidade da aplicação.
    */
-  saveTo(dest: SaveDestination): Promise<void>;
+  saveTo(dest: SaveDestination, options?: SaveOptions): Promise<void>;
   cancel(reason?: string): void;
 }
+
+export interface SaveOptions {
+  /**
+   * Em interrupções (`PEER_CLOSED`, `ABORTED`, `TIMEOUT`), fecha o destino em vez de
+   * abortá-lo, guardando o que foi gravado para uma retomada. No OPFS isso é necessário,
+   * porque `abort()` descarta tudo o que foi gravado na sessão. Conteúdo inválido
+   * (`HASH_MISMATCH`, `PROTOCOL`) continua resultando em `abort()`. Grave num nome
+   * temporário (ex.: `.part`): o parcial guardado não foi verificado.
+   */
+  keepPartial?: boolean;
+}
+
+/** Trecho inicial já recebido, usado para recalcular o hash numa retomada. */
+export type ResumePrefix = Blob | Uint8Array | ReadableStream<Uint8Array> | string | NodeReadableLike;
 
 /** FileSystemFileHandle (OPFS / File System Access API), sem depender da lib "dom". */
 export interface FileHandleLike {
@@ -192,6 +215,21 @@ export interface AcceptOptions {
    * rejeita com `HASH_MISMATCH` e recusa a oferta antes de receber qualquer byte.
    */
   expectedHash?: string;
+  /**
+   * Retomada: quem recebe já tem os bytes `[0, offset)`. Exige `offer.resumable`
+   * (senão `UNSUPPORTED`), `0 < offset < size` (senão `RangeError`), `expectedHash`
+   * e `prefix`. O remetente envia só o restante.
+   */
+  offset?: number;
+  /**
+   * Os primeiros `offset` bytes (exatamente), lidos em partes para recalcular o hash do
+   * arquivo inteiro antes de pedir o restante: Blob/File (ex.: `await handle.getFile()`
+   * cortado em `offset`), Uint8Array, ReadableStream ou, no Node, caminho ou Readable.
+   * Tamanho errado: `RangeError`, e a oferta continua sem resposta.
+   */
+  prefix?: ResumePrefix;
+  /** Repassado a `saveTo()` quando `accept()` recebe um destino. */
+  keepPartial?: boolean;
 }
 
 export interface FileOffer {
@@ -208,6 +246,11 @@ export interface FileOffer {
    * declaração do remetente: para confiar no conteúdo, use `accept({ expectedHash })`.
    */
   sha256: string | null;
+  /**
+   * O remetente aceita retomar a partir de um offset (`accept({ offset, prefix })`):
+   * peer 1.2+ (protocolo v3), tamanho conhecido e origem Blob/File, bytes ou caminho.
+   */
+  resumable: boolean;
   /**
    * Aceita. Com `dest`, grava direto (como `saveTo(dest)`) e resolve depois de salvo.
    * Um caminho só é usado no Node (no browser é ignorado).
@@ -227,10 +270,13 @@ export interface FileTransferEvents {
 
 export interface FileTransfer extends TypedEmitter<FileTransferEvents> {
   id: number;
+  /** Byte a partir do qual o arquivo foi enviado: 0, ou o offset pedido numa retomada. */
+  offset: number;
   /**
-   * Resolve (e emite 'done') quando o receptor confirma o arquivo, com tamanho e hash
-   * conferidos. Rejeita com o código do receptor (ex.: `HASH_MISMATCH`), `REJECTED`,
-   * `ABORTED`, `TIMEOUT` ou `PEER_CLOSED`.
+   * Resolve (e emite 'done') no ACK do receptor, que confirma tamanho e hash conferidos.
+   * Não garante que o arquivo já foi gravado em disco do outro lado: quem precisa saber
+   * isso deve esperar o `saveTo()` de quem recebe. Rejeita com o código do receptor
+   * (ex.: `HASH_MISMATCH`), `REJECTED`, `ABORTED`, `TIMEOUT` ou `PEER_CLOSED`.
    */
   promise: Promise<void>;
   cancel(reason?: string): void;

@@ -1,4 +1,4 @@
-import { TYPES, FLAGS } from './protocol.js';
+import { TYPES, FLAGS, RESUME_MIN_VERSION } from './protocol.js';
 import { encodeMeta, decodeMeta, encodeReason, decodeReason, decodeAbort, isSize, sanitizeFileName } from './utils.js';
 import { PeerlinkError } from './errors.js';
 import Emitter from './emitter.js';
@@ -27,6 +27,11 @@ const destinationKind = (d) => {
   return null;
 };
 
+// Erros que interrompem a transferência sem invalidar o que já foi gravado:
+// com saveTo(destino, { keepPartial: true }), o destino é fechado (commit) em
+// vez de abortado, para uma retomada posterior.
+const INTERRUPTED = new Set(['PEER_CLOSED', 'ABORTED', 'TIMEOUT']);
+
 // accept() recebe opções puras ({ expectedHash }) ou um destino seguido das opções.
 const isOptionsObject = (v) => {
   if (!v || typeof v !== 'object' || destinationKind(v)) return false;
@@ -50,7 +55,9 @@ function parseOffer(payload) {
     size: o.size,
     mime: o.mime || 'application/octet-stream',
     hash: o.hash === true || o.sha256 != null,
-    sha256: o.sha256 != null ? o.sha256.toLowerCase() : null
+    sha256: o.sha256 != null ? o.sha256.toLowerCase() : null,
+    // resumable (v3): o remetente aceita começar de um offset. Só vale com tamanho conhecido.
+    resumable: o.resumable === true && o.size !== null && o.size > 0
   };
 }
 
@@ -68,19 +75,24 @@ export class FileHandler {
     let name = opts.name || 'file';
     // null = tamanho desconhecido (ex.: stream sem opts.size)
     let size = opts.size ?? null;
+    // streamFactory(offset): lê a origem a partir de offset. Só as origens em que
+    // dá para pular direto ao offset (seekable) são oferecidas como retomáveis.
     let streamFactory = null;
+    let seekable = false;
 
     if (typeof Blob !== 'undefined' && source instanceof Blob) {
       size = size ?? source.size;
       name = opts.name || source.name || 'file';
-      streamFactory = () => source.stream();
+      seekable = true;
+      streamFactory = (off) => (off > 0 ? source.slice(off) : source).stream();
     } else if (typeof source === 'string') {
       const fs = this.peer.core.opts.fsAdapter;
       if (!fs) throw new Error('fsAdapter not available for string path');
       size = size ?? fs.statSync(source).size;
       const baseName = source.replace(/\\/g, '/').split('/').pop() || 'file';
       name = opts.name || baseName;
-      streamFactory = () => fs.createReadStream(source);
+      seekable = true;
+      streamFactory = (off) => fs.createReadStream(source, off);
     } else if (source && typeof source === 'object' && typeof source.pipe === 'function') {
       // Node Readable stream
       const fs = this.peer.core.opts.fsAdapter;
@@ -95,8 +107,9 @@ export class FileHandler {
     } else if (source instanceof Uint8Array) {
       const u8 = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
       size = size ?? u8.length;
-      streamFactory = () => new ReadableStream({
-        start(c) { c.enqueue(u8); c.close(); }
+      seekable = true;
+      streamFactory = (off) => new ReadableStream({
+        start(c) { c.enqueue(off > 0 ? u8.subarray(off) : u8); c.close(); }
       });
     } else {
       throw new Error('Unsupported file source');
@@ -114,6 +127,11 @@ export class FileHandler {
     };
     // Só incluído quando usado: sem a opção, a oferta é idêntica à da 1.0.
     if (declaredHash !== null) offerMeta.sha256 = declaredHash;
+    // Retomável: origem seekable, tamanho conhecido e peer v3+ (um peer v2 nunca
+    // recebe o campo, então nunca pede offset).
+    const resumable = seekable && size !== null && size > 0 &&
+      (this.peer.protocolVersion ?? 0) >= RESUME_MIN_VERSION;
+    if (resumable) offerMeta.resumable = true;
     // Codifica antes de qualquer efeito: metadados grandes demais falham aqui (TOO_LARGE).
     const offerPayload = encodeMeta(offerMeta);
     const channelId = this.peer.nextChannelId();
@@ -121,6 +139,8 @@ export class FileHandler {
     const tx = new Emitter();
     tx.onListenerError = this.peer.core.onListenerError;
     tx.id = channelId;
+    // Byte inicial pedido pelo receptor (retomada); 0 numa transferência normal.
+    tx.offset = 0;
     let canceled = false;
     let stopError = null;   // motivo do término antecipado (cancel, ABORT remoto, peer fechado)
     let sending = false;    // loop de envio em andamento (após FILE_ACCEPT)
@@ -165,19 +185,39 @@ export class FileHandler {
       };
 
       this.transfers.set(channelId, {
-        accept: async () => {
+        accept: async (acceptPayload) => {
           if (settled || canceled || sending) return;
+          // FILE_ACCEPT com payload { offset } (v3): o receptor já tem [0, offset).
+          let startAt = 0;
+          if (acceptPayload && acceptPayload.length > 0) {
+            let req = null;
+            try { req = decodeMeta(acceptPayload); } catch (e) {}
+            const off = req && typeof req === 'object' ? req.offset : undefined;
+            if (off !== undefined) {
+              if (!resumable || !Number.isSafeInteger(off) || off <= 0 || off >= size) {
+                // Nunca envia a partir de um ponto inválido: o arquivo ficaria errado.
+                const err = new PeerlinkError('PROTOCOL', `Invalid resume offset ${off}`);
+                this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(err.message, err.code));
+                settle(err);
+                return;
+              }
+              startAt = off;
+            }
+          }
           sending = true;
+          tx.offset = startAt;
           tx.emit('accepted');
           // SHA-256 incremental: memória constante, qualquer tamanho de arquivo.
-          const hashCtx = useHash ? this.peer.core.opts.cryptoAdapter.createHash('sha256') : null;
+          // Numa retomada o remetente não lê o início, então não calcula o hash
+          // do arquivo inteiro (o receptor confere com o expectedHash dele).
+          const hashCtx = useHash && startAt === 0 ? this.peer.core.opts.cryptoAdapter.createHash('sha256') : null;
 
           this.peer.flow.open(channelId);
           try {
-            const readable = streamFactory();
+            const readable = streamFactory(startAt);
             const reader = readable.getReader();
             currentReader = reader;
-            let seq = 0, sent = 0;
+            let seq = 0, sent = startAt;
             const cs = this.peer.core.opts.chunkSize;
             const startTime = Date.now();
 
@@ -204,7 +244,7 @@ export class FileHandler {
                 sent += chunk.length;
 
                 const elapsed = (Date.now() - startTime) / 1000;
-                const speed = elapsed > 0 ? Math.round(sent / elapsed) : 0;
+                const speed = elapsed > 0 ? Math.round((sent - startAt) / elapsed) : 0;
                 tx.emit('progress', { sent, total: size, speed });
               }
 
@@ -215,12 +255,12 @@ export class FileHandler {
               throw new PeerlinkError('PROTOCOL', `Source ended at ${sent} bytes, declared size was ${size}`);
             }
             const computedHash = hashCtx ? hashCtx.digest('hex') : null;
-            if (declaredHash !== null && computedHash !== declaredHash) {
+            if (declaredHash !== null && computedHash !== null && computedHash !== declaredHash) {
               throw new PeerlinkError('HASH_MISMATCH', `Source hash ${computedHash} does not match opts.sha256 ${declaredHash}`);
             }
 
             if (canceled) throw stopError;
-            this.peer.sendRaw(TYPES.FILE_END, FLAGS.FIN, channelId, seq, encodeMeta({ sha256: computedHash }));
+            this.peer.sendRaw(TYPES.FILE_END, FLAGS.FIN, channelId, seq, encodeMeta({ sha256: computedHash ?? declaredHash }));
             // 'done' só quando o receptor confirmar (tamanho e hash conferidos):
             // ACK resolve, ABORT rejeita com o código dele (ex.: HASH_MISMATCH).
             awaitingAck = true;
@@ -332,6 +372,8 @@ export class FileHandler {
       // SHA-256 calculado na recepção (hex). Preenchido no fim, antes de 'done';
       // null se nada foi calculado (sem expectedHash e sem verificação de hash).
       hash: null,
+      // Retomada: o stream entrega só os bytes a partir deste offset.
+      offset: 0,
       blob: async () => {
         const chunks = [];
         const reader = incoming.stream.getReader();
@@ -346,7 +388,7 @@ export class FileHandler {
       // mais dados; o remetente só envia o que foi lido). O destino só é
       // fechado (close: commit, no caso do FileSystemWritableFileStream) depois
       // de tamanho e hash conferidos; em qualquer falha recebe abort().
-      saveTo: async (dest) => {
+      saveTo: async (dest, { keepPartial = false } = {}) => {
         const fs = this.peer.core.opts.fsAdapter;
         const kind = destinationKind(dest);
         // Erros de uso: lançados antes de qualquer efeito (a recepção continua utilizável).
@@ -361,18 +403,41 @@ export class FileHandler {
         }
         if (incoming.stream.locked) throw new TypeError('incoming.stream is already being read');
 
+        // Numa retomada, caminho e FileSystemFileHandle continuam do offset
+        // (mantendo o início); WritableStream e Writable ficam a cargo da aplicação.
+        const at = incoming.offset;
         let writable;
         try {
-          if (kind === 'path') writable = fs.createWriteStream(dest);
+          if (kind === 'path') writable = fs.createWriteStream(dest, at);
           else if (kind === 'node') writable = fs.fromNodeWritable(dest);
-          else if (kind === 'handle') writable = await dest.createWritable();
-          else writable = dest;
+          else if (kind === 'handle') {
+            if (at > 0) {
+              writable = await dest.createWritable({ keepExistingData: true });
+              await writable.truncate(at);
+              await writable.seek(at);
+            } else {
+              writable = await dest.createWritable();
+            }
+          } else writable = dest;
         } catch (e) {
           // Sem destino, os dados nunca fluiriam: encerra a transferência.
+          if (writable && typeof writable.abort === 'function') writable.abort(e).catch(() => {});
           incoming.cancel('Could not open the destination');
           throw e;
         }
-        await incoming.stream.pipeTo(writable);
+        try {
+          await incoming.stream.pipeTo(writable, { preventAbort: true });
+        } catch (err) {
+          // Interrupção com keepPartial: close() guarda o que foi gravado (no
+          // OPFS, abort() descartaria a sessão inteira). Conteúdo inválido
+          // (HASH_MISMATCH, PROTOCOL...) ou sem keepPartial: abort().
+          const keep = keepPartial && err && INTERRUPTED.has(err.code);
+          try {
+            if (keep) await writable.close();
+            else await writable.abort(err);
+          } catch (e) {}
+          throw err;
+        }
       },
       cancel: (reason = 'canceled') => {
         fail(new PeerlinkError('ABORTED', String(reason)));
@@ -388,6 +453,7 @@ export class FileHandler {
       mime: offer.mime,
       hash: offer.hash,
       sha256: offer.sha256,
+      resumable: offer.resumable,
       // accept(), accept(opções), accept(destino) ou accept(destino, opções).
       accept: async (destOrOpts, maybeOpts) => {
         if (answered) throw new Error('Offer already answered');
@@ -404,6 +470,22 @@ export class FileHandler {
         if (destinationKind(dest) === 'node' && !this.peer.core.opts.fsAdapter?.fromNodeWritable) {
           throw new PeerlinkError('UNSUPPORTED', 'Node Writable destinations require the Node entry');
         }
+        const offset = acceptOpts.offset ?? 0;
+        if (!Number.isSafeInteger(offset) || offset < 0) {
+          throw new RangeError('offset must be a non-negative integer');
+        }
+        if (offset > 0) {
+          if (!offer.resumable) {
+            throw new PeerlinkError('UNSUPPORTED', 'The sender does not support resuming this file');
+          }
+          if (offset >= offer.size) {
+            throw new RangeError(`offset must be between 1 and ${offer.size - 1} (file size ${offer.size})`);
+          }
+          if (expectedHash === null) throw new TypeError('Resuming requires expectedHash');
+          if (acceptOpts.prefix == null) {
+            throw new TypeError('Resuming requires prefix: the first offset bytes already received');
+          }
+        }
         answered = true;
 
         if (expectedHash !== null && offer.sha256 !== null && offer.sha256 !== expectedHash) {
@@ -417,6 +499,22 @@ export class FileHandler {
         // dispensa a verificação (economiza CPU).
         if (expectedHash !== null || (offer.hash && fileOpts.verifyHash)) {
           hashCtx = this.peer.core.opts.cryptoAdapter.createHash('sha256');
+        }
+
+        if (offset > 0) {
+          // O hash final é do arquivo inteiro: recalcula o do trecho que já
+          // temos (lido em partes) antes de pedir o resto. Falhou (prefixo com
+          // tamanho errado, erro de leitura)? A oferta continua sem resposta.
+          try {
+            await this._hashPrefix(acceptOpts.prefix, offset, hashCtx);
+          } catch (e) {
+            answered = false;
+            hashCtx = null;
+            throw e;
+          }
+          if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
+          received = offset;
+          incoming.offset = offset;
         }
 
         this.transfers.set(channelId, {
@@ -473,13 +571,14 @@ export class FileHandler {
           }
         });
 
-        this.peer.sendRaw(TYPES.FILE_ACCEPT, 0, channelId, 0);
+        // Sem retomada, FILE_ACCEPT sem payload (como na 1.0).
+        this.peer.sendRaw(TYPES.FILE_ACCEPT, 0, channelId, 0, offset > 0 ? encodeMeta({ offset }) : undefined);
 
         // Caminho só no Node (no browser é ignorado, como na 1.0); os demais
         // destinos (WritableStream, FileSystemFileHandle, Writable) em qualquer ambiente.
         const kind = destinationKind(dest);
         if ((kind === 'path' && env === 'node') || (kind && kind !== 'path')) {
-          await incoming.saveTo(dest);
+          await incoming.saveTo(dest, { keepPartial: !!acceptOpts.keepPartial });
         }
 
         return incoming;
@@ -498,10 +597,51 @@ export class FileHandler {
     }
   }
 
+  // Lê o prefixo (os primeiros `offset` bytes, já recebidos) em partes e o
+  // passa pelo hash. Precisa ter exatamente `offset` bytes.
+  async _hashPrefix(prefix, offset, hashCtx) {
+    const fs = this.peer.core.opts.fsAdapter;
+    let knownSize = null;
+    let open = null;
+    if (prefix instanceof Uint8Array) {
+      knownSize = prefix.length;
+      open = () => new ReadableStream({ start(c) { c.enqueue(prefix); c.close(); } });
+    } else if (typeof Blob !== 'undefined' && prefix instanceof Blob) {
+      knownSize = prefix.size;
+      open = () => prefix.stream();
+    } else if (typeof prefix === 'string') {
+      if (!fs || !fs.createReadStream) throw new PeerlinkError('UNSUPPORTED', 'A path prefix is only supported in Node');
+      knownSize = fs.statSync(prefix).size;
+      open = () => fs.createReadStream(prefix);
+    } else if (prefix && typeof prefix.getReader === 'function') {
+      open = () => prefix;
+    } else if (prefix && typeof prefix.pipe === 'function' && fs && fs.fromNodeReadable) {
+      open = () => fs.fromNodeReadable(prefix);
+    } else {
+      throw new TypeError('prefix must be a Blob, Uint8Array, ReadableStream or (Node) a path / Readable');
+    }
+    if (knownSize !== null && knownSize !== offset) {
+      throw new RangeError(`prefix has ${knownSize} bytes, expected exactly ${offset}`);
+    }
+    const reader = open().getReader();
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > offset) {
+        reader.cancel().catch(() => {});
+        throw new RangeError(`prefix has more than ${offset} bytes`);
+      }
+      hashCtx.update(value);
+    }
+    if (total !== offset) throw new RangeError(`prefix has ${total} bytes, expected exactly ${offset}`);
+  }
+
   handleControl(type, frame) {
     const tx = this.transfers.get(frame.channelId);
     if (!tx) return;
-    if (type === TYPES.FILE_ACCEPT && tx.accept) tx.accept();
+    if (type === TYPES.FILE_ACCEPT && tx.accept) tx.accept(frame.payload);
     else if (type === TYPES.FILE_REJECT && tx.reject) tx.reject(decodeReason(frame.payload, 'REJECTED'));
     else if (type === TYPES.FILE_DATA && tx.data) tx.data(frame.payload);
     else if (type === TYPES.FILE_END && tx.end) tx.end(frame.payload);

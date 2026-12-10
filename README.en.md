@@ -122,7 +122,7 @@ await peer.respond('Thanks!');
 // Send (browser: File/Blob; Node: path, Readable or Uint8Array)
 const tx = p.sendFile(peer, input.files[0]);
 tx.on('progress', ({ sent, total, speed }) => console.log(`${Math.round(sent / total * 100)}%`));
-await tx.promise;   // resolves after the receiver has checked size and SHA-256
+await tx.promise;   // resolves on the ACK: the receiver checked size and SHA-256 (not that it is on disk yet)
 
 // Receive
 p.on('file', async (peer, offer) => {
@@ -153,6 +153,7 @@ p.sendFile(peer, blob, { sha256: fileHash });
 ```
 
 - The hash is computed in chunks (constant memory), even with `verifyHash: false`, and compared with `expectedHash`, never with the sender's hash.
+- The sender's `tx.promise` resolves on the ACK, which confirms size and hash, **not** that the file is already on the receiver's disk: the ACK goes out as soon as the last byte is checked, while the destination may still be writing. Whoever needs to know when the file was written must wait for the receiver's `saveTo()` (or `accept(dest)`).
 - On a mismatch the transfer fails with `HASH_MISMATCH`: the sender gets no ACK (its `tx.promise` rejects with `HASH_MISMATCH`), `done` is not emitted, and `stream`/`blob()`/`saveTo()` end with an error, never with a normal end.
 - If the offer carries an `offer.sha256` that differs from `expectedHash`, `accept()` rejects with `HASH_MISMATCH` and refuses the offer (the sender gets `REJECTED`).
 - `incoming.hash` is set before the `stream` ends and before `done`. Without `expectedHash` it is set when the sender's hash is verified (`verifyHash`), and stays `null` when nothing is computed.
@@ -201,6 +202,47 @@ const dest = new WritableStream({
   abort() { access.close(); }   // bytes already written stay in the file
 });
 ```
+
+#### Resuming an interrupted transfer
+
+If the connection drops, the receiver can ask for just what is missing. The receiver picks the point (`offset`) in `accept()` itself: no extra message between the applications, and any peer serving the same file can complete the transfer.
+
+```javascript
+// Browser (OPFS)
+p.on('file', async (peer, offer) => {
+  const handle = await root.getFileHandle(`${expectedHash}.part`, { create: true });
+  const partial = await handle.getFile();
+  const offset = offer.resumable && partial.size < offer.size ? partial.size : 0;
+  try {
+    await offer.accept(handle, {
+      expectedHash,
+      offset,                                  // 0 = from the start
+      prefix: offset > 0 ? partial : undefined, // the bytes [0, offset) we already have
+      keepPartial: true                        // on a drop, keep what arrived
+    });
+    // done and verified: rename/move the .part
+  } catch (err) {
+    if (err.code === 'HASH_MISMATCH') await root.removeEntry(`${expectedHash}.part`);
+  }
+});
+
+// Node
+const partial = `./received/${expectedHash}.part`;
+const have = fs.existsSync(partial) ? fs.statSync(partial).size : 0;
+await offer.accept(partial, have > 0 && offer.resumable && have < offer.size
+  ? { expectedHash, offset: have, prefix: partial }
+  : { expectedHash });
+```
+
+- **Nothing changes for the sender:** `sendFile` marks the offer as `offer.resumable` when the size is known and the source can start mid-way (`File`/`Blob`, `Uint8Array`, or a path in Node). Streams are not resumable. The sender only reads from `offset` on, and `tx.offset` tells where it started.
+- **`accept({ offset })` rules:** requires `offer.resumable` (else `UNSUPPORTED`), `0 < offset < size` (else `RangeError`), `expectedHash` and `prefix`. These failures do not consume the offer: you can call `accept()` again, for example from zero.
+- **`prefix`:** exactly the first `offset` bytes. It can be a `Blob`/`File` (in OPFS, `await handle.getFile()`), a `Uint8Array`, a `ReadableStream` or, in Node, a path or `Readable`. It is read in chunks (constant memory) to recompute the hash of the whole file before asking for the rest. The SHA-256 state is not saved across sessions, because neither `@noble/hashes` nor Node's `crypto` offer a stable format for it; the cost is re-reading the prefix locally, about 3 to 10 s per GB in the browser.
+- **Destination:** with a path or a `FileSystemFileHandle`, the file is cut at `offset` and writing continues from there, keeping the beginning. With a `WritableStream` or `Writable`, positioning the destination is up to the application. The `stream` (and `blob()`) delivers only the bytes from `offset` on.
+- **`keepPartial: true`:** on an interruption (`PEER_CLOSED`, `ABORTED`, `TIMEOUT`), the destination is closed instead of aborted, and what arrived stays written. In OPFS this is required, because `abort()` discards the whole session. Invalid content (`HASH_MISMATCH`) still aborts the destination. Use a temporary name (`.part`): the partial has not been verified.
+- `progress` (on both sides) reports absolute values: `received`/`sent` already include the `offset`.
+- **A corrupted prefix is only detected at the end**, with `HASH_MISMATCH`, after downloading the rest. In that case discard the partial and start over. With OPFS and `keepPartial`, the old partial is still in the file (`abort()` only discards the current session): delete it.
+- **On a resumed transfer, a `HASH_MISMATCH` does not identify which peer sent the bad content.** The prefix may have come from another peer, in an earlier attempt. Discard the partial and decide, in the application, whether to avoid any of the peers involved. Finding the bad block (and the peer) would need per-block hashes, which is out of scope.
+- **Compatibility:** resuming uses protocol version 3 (peerlink 1.2+). With a 1.1 peer (protocol v2) the connection works as before, without resuming: a 1.1 sender never marks `resumable`, and a 1.2 peer never marks `resumable` for a 1.1 receiver.
 
 ### Streams
 
@@ -294,15 +336,15 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 - Event: `close`.
 
 **FileTransfer:**
-- Members: `promise`, `cancel(reason)`.
+- Members: `promise` (resolves on the ACK: size and hash checked, not necessarily on disk), `offset` (where sending started), `cancel(reason)`.
 - Events: `progress {sent, total, speed}`, `accepted`, `rejected`, `done`, `error`.
 
 **FileOffer:**
-- Properties: `name` (sanitized), `size` (or `null`), `mime`, `hash` (the sender sends SHA-256 at the end), `sha256` (hash declared in the offer, or `null`).
-- Methods: `accept(dest?, { expectedHash })` (or `accept({ expectedHash })`), `reject(reason)`.
+- Properties: `name` (sanitized), `size` (or `null`), `mime`, `hash` (the sender sends SHA-256 at the end), `sha256` (hash declared in the offer, or `null`), `resumable` (can be resumed).
+- Methods: `accept(dest?, options)` (or `accept(options)`), with options `expectedHash`, `offset`, `prefix` and `keepPartial`; `reject(reason)`.
 
 **IncomingFile:**
-- Members: `stream`, `hash` (computed SHA-256, set at the end), `blob()` (loads everything into memory), `saveTo(dest)` (path in Node, `WritableStream`, `FileSystemFileHandle` or Node `Writable`), `cancel()`.
+- Members: `stream`, `hash` (computed SHA-256, set at the end), `offset` (0, or the resume point), `blob()` (loads everything into memory), `saveTo(dest, { keepPartial })` (path in Node, `WritableStream`, `FileSystemFileHandle` or Node `Writable`), `cancel()`.
 - Events: `progress {received, total}`, `done`, `error`.
 
 ### Events
@@ -367,9 +409,9 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
 - **Full mesh:**
   - Every peer connects to every other peer in the room, so very large rooms use many connections.
   - There is no torrent-style multi-peer transfer.
-- **Transfers cannot be resumed:** if the connection drops, the file starts over.
+- **Resuming needs 1.2+ peers and sources of known size** (`File`/`Blob`, bytes or a path). A corrupted prefix is only detected at the end of the transfer, without identifying the peer responsible ([Resuming an interrupted transfer](#resuming-an-interrupted-transfer)).
 - **Media works only in the browser.**
-- **Not compatible with protocol version 1:** 1.x peers are rejected with `PROTOCOL`.
+- **Not compatible with protocol version 1** (HELLO without a version): those peers are rejected with `PROTOCOL`. Versions 2 (peerlink 1.0 and 1.1) and 3 (1.2) interoperate.
 
 ---
 

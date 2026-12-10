@@ -14,8 +14,18 @@ export default class Peerlink extends PeerlinkCore {
       ...opts,
       env: 'node',
       fsAdapter: {
-        createReadStream: (p) => Readable.toWeb(fs.createReadStream(p)),
-        createWriteStream: (p) => Writable.toWeb(fs.createWriteStream(p)),
+        // start: retomada (o remetente lê a partir do offset pedido pelo receptor).
+        createReadStream: (p, start = 0) =>
+          Readable.toWeb(fs.createReadStream(p, start > 0 ? { start } : undefined)),
+        // start > 0: retomada. O arquivo é cortado em `start` (descarta bytes além
+        // do prefixo já conferido) e a gravação continua dali, sem truncar o início.
+        createWriteStream: (p, start = 0) => {
+          if (start > 0) {
+            fs.truncateSync(p, start);
+            return Writable.toWeb(fs.createWriteStream(p, { flags: 'r+', start }));
+          }
+          return Writable.toWeb(fs.createWriteStream(p));
+        },
         // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
         fromNodeWritable: (w) => Writable.toWeb(w),
         fromNodeReadable: (s) => Readable.toWeb(s),

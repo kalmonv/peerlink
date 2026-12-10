@@ -15,8 +15,17 @@ export const TYPES = {
 
 // Versão do protocolo de frames, enviada no HELLO (campo v). A v1 (HELLO sem
 // versão) não é compatível: canais por paridade, HELLO_ACK, ACK, PING/PONG.
-export const PROTOCOL_VERSION = 2;
+// v3 (1.2): retomada de arquivos (oferta "resumable" + offset no FILE_ACCEPT).
+// Um peer v3 continua falando v2 com peers v2: a sessão usa a menor versão.
+export const PROTOCOL_VERSION = 3;
 export const MIN_PROTOCOL_VERSION = 2;
+// Menor versão negociada em que o remetente oferece retomada.
+export const RESUME_MIN_VERSION = 3;
+
+// Strings que precisam ser iguais em todas as versões aceitas (v2..v3) NUNCA
+// derivam de PROTOCOL_VERSION; senão, peers de versões diferentes divergem.
+// Contexto da prova HMAC do secret: o mesmo desde a v2.
+export const AUTH_CONTEXT = 'peerlink-auth-v2';
 
 export const FLAGS = { NONE: 0, FIN: 1 };
 export const HEADER_SIZE = 9;

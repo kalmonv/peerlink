@@ -8,6 +8,10 @@ p.on('file', async (_peer, offer) => {
   await incoming.saveTo('./outro.bin');
   await incoming.saveTo(createWriteStream('./terceiro.bin'));
   await offer.accept(createWriteStream('./x.bin'), { expectedHash: 'ab'.repeat(32) });
+  await offer.accept('./parcial.bin', {
+    expectedHash: 'ab'.repeat(32), offset: 100, prefix: createReadStream('./parcial.bin', { end: 99 }),
+  });
+  await offer.accept({ expectedHash: 'ab'.repeat(32), offset: 100, prefix: './parcial.bin' });
 });
 p.on('peerconnect', async (peer) => {
   await p.sendFile(peer, './arquivo.bin').promise;

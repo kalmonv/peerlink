@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
-import v8 from 'node:v8';
-import vm from 'node:vm';
+import { getGc } from './helpers/gc.js';
 import NodePeerlink from '../src/node.js';
 import { createCore, connectPair } from './helpers/fake-peer.js';
 
@@ -14,9 +13,6 @@ const nodeOpts = new NodePeerlink({ identifier: 'x' }).opts;
 const { fsAdapter, cryptoAdapter } = nodeOpts;
 
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-// gc() sem precisar de --expose-gc na linha de comando.
-v8.setFlagsFromString('--expose-gc');
-const gc = vm.runInNewContext('gc');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'peerlink-saveto-'));
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -257,6 +253,7 @@ test('200 MB saved to disk with expectedHash: memory stays flat', async () => {
   }, { highWaterMark: 0 });
 
   // Memória retida (após GC): sem coletar, lixo de outros testes distorce a medida.
+  const gc = getGc();
   const mem = () => { gc(); const m = process.memoryUsage(); return m.heapUsed + m.arrayBuffers; };
   const baseline = mem();
   let peak = baseline;

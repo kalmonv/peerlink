@@ -41,6 +41,18 @@ p.on('file', async (_peer, offer) => {
   await incoming.saveTo(new WritableStream<Uint8Array>());
   // @ts-expect-error destino inválido
   void incoming.saveTo(42);
+  // Retomada a partir do que já está no arquivo
+  const have = (await handle.getFile()).size;
+  if (offer.resumable && have > 0) {
+    const resumed = await offer.accept(handle, {
+      expectedHash: 'ab'.repeat(32), offset: have, prefix: await handle.getFile(), keepPartial: true,
+    });
+    const off: number = resumed.offset;
+    void off;
+  }
+  await incoming.saveTo(handle, { keepPartial: true });
+  // @ts-expect-error offset é número
+  void offer.accept({ offset: '1' });
   // @ts-expect-error expectedHash é string
   void offer.accept({ expectedHash: 1 });
 });
@@ -55,6 +67,8 @@ async function sendAll(peer: PeerHandle) {
   const tx = p.sendFile(peer, new File(['x'], 'a.txt'), { hash: true, sha256: 'ab'.repeat(32), signal: AbortSignal.timeout(1000) });
   tx.on('progress', ({ sent, speed }) => console.log(sent, speed)).on('done', () => {});
   await tx.promise;
+  const startedAt: number = tx.offset;
+  void startedAt;
   const ws = await p.createStream(peer, { label: 'log' });
   await ws.getWriter().close();
   await p.setIdentifier('outra');

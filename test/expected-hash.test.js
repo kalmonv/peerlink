@@ -228,7 +228,8 @@ test('without the new options: offer has no sha256 field and incoming.hash comes
   const result = receive(b);
   await a.sendFile(handleA, data, { name: 'x.bin' }).promise;
   const { offer, incoming } = await result;
-  expect(Object.keys(offerJson).sort()).toEqual(['hash', 'mime', 'name', 'size']);
+  // Entre peers v3, uma origem seekable com tamanho conhecido é oferecida como retomável.
+  expect(Object.keys(offerJson).sort()).toEqual(['hash', 'mime', 'name', 'resumable', 'size']);
   expect(offer.sha256).toBe(null);
   expect(incoming.hash).toBe(sha256(data));
   await sleep(5);

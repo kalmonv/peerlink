@@ -264,7 +264,7 @@ describe('files', () => {
     const offer = await offerP;
     expect(offer.name).toBe('_CON');
     expect(offer.extra).toBeUndefined();
-    expect(Object.keys(offer).sort()).toEqual(['accept', 'hash', 'id', 'mime', 'name', 'reject', 'sha256', 'size']);
+    expect(Object.keys(offer).sort()).toEqual(['accept', 'hash', 'id', 'mime', 'name', 'reject', 'resumable', 'sha256', 'size']);
     expect(offer.sha256).toBe(null);
     a.destroy(); b.destroy();
   });
