@@ -2,6 +2,7 @@ import Emitter, { reportAsync } from './emitter.js';
 import PeerHandle from './PeerHandle.js';
 import Swarm, { MAX_OFFERS } from './swarm.js';
 import { randomHex, unrefTimer } from './utils.js';
+import DialAttempt, { DEFAULT_DIAL_TIMEOUT } from './dial.js';
 import { DEFAULT_ADDRESS_PERIOD, DEFAULT_ADDRESS_SKEW, directInfoHash, listenEpochs, nextListenChange, generateSecret } from './direct.js';
 import { PeerlinkError } from './errors.js';
 import { MAX_PAYLOAD } from './protocol.js';
@@ -105,6 +106,8 @@ export default class Peerlink extends Emitter {
     // Modo direto: escuta no endereço secreto (listen()). { secret, swarms: Map<época, Swarm>, timer }
     this._listen = null;
     this._listenSync = Promise.resolve();
+    // Modo direto: tentativas de dial() em andamento, por segredo + expectId.
+    this._dials = new Map();
     // Todas as conexões vivas, inclusive as que ainda estão no handshake (fora
     // de `peers`): pause()/destroy() precisam fechar essas também.
     this._handles = new Set();
@@ -190,6 +193,7 @@ export default class Peerlink extends Emitter {
   // Chamado pelo PeerHandle quando um peer anunciado é removido: avisa o
   // swarm por onde ele chegou.
   _onPeerRemoved(peer) {
+    if (peer && peer.id) this._room.members.delete(peer.id);
     if (this.destroyed || this.paused) return;
     const swarm = (peer && peer._swarm) || this._room;
     swarm.onPeerRemoved();
@@ -278,6 +282,52 @@ export default class Peerlink extends Emitter {
     l.timer = unrefTimer(setTimeout(() => this._syncListen(), Math.max(0, nextListenChange(now, period, skew) - now)));
   }
 
+  // --- Modo direto: discagem --------------------------------------------------
+
+  // Conecta a quem escuta (listen()) com `secret`. Resolve com o PeerHandle
+  // (peer.source === 'dial'; também sai 'peerconnect'). O primeiro anúncio no
+  // endereço secreto vai sem ofertas: só oferta se houver alguém lá.
+  // expectId: só aceita esse id (outros que respondam são desconectados e a
+  // tentativa continua); com uma conexão viva a ele, resolve com ela na hora.
+  // O id é declarado, não provado: a identidade é coisa do app.
+  // timeout (ms, padrão 30 s; Infinity = sem limite) → TIMEOUT; signal → ABORTED.
+  // Chamadas com o mesmo segredo e expectId compartilham a tentativa.
+  async dial({ secret, expectId = null, timeout = DEFAULT_DIAL_TIMEOUT, signal = null } = {}) {
+    if (this.destroyed) throw new PeerlinkError('PEER_CLOSED', 'Instance destroyed');
+    if (this.paused) throw new PeerlinkError('PEER_CLOSED', 'Instance paused');
+    if (typeof secret !== 'string' || secret.length === 0) {
+      throw new TypeError('dial requires a non-empty secret');
+    }
+    if (expectId != null && (typeof expectId !== 'string' || !ID_RE.test(expectId))) {
+      throw new TypeError('expectId must be 40 hex characters');
+    }
+    if (timeout !== Infinity && !(Number.isSafeInteger(timeout) && timeout > 0)) {
+      throw new RangeError('timeout must be a positive integer (ms) or Infinity');
+    }
+    const a = this.opts.cryptoAdapter;
+    if (!a || typeof a.hmacSha256 !== 'function') {
+      throw new TypeError('dial requires a cryptoAdapter with hmacSha256');
+    }
+    if (signal && signal.aborted) throw new PeerlinkError('ABORTED', 'Dial aborted');
+    const id = expectId ? expectId.toLowerCase() : null;
+    if (id) {
+      const existing = this.peers.get(id);
+      if (existing && existing.isAlive()) return existing;
+    }
+    const key = secret + '|' + (id || '');
+    let attempt = this._dials.get(key);
+    if (!attempt) {
+      attempt = new DialAttempt(this, {
+        secret,
+        expectId: id,
+        onEnd: (done) => { if (this._dials.get(key) === done) this._dials.delete(key); }
+      });
+      this._dials.set(key, attempt);
+      attempt.start();
+    }
+    return attempt.wait({ timeout, signal });
+  }
+
   // Sai da sala sem destruir a instância: fecha todas as conexões (os peers
   // recebem 'peerclose' e transferências em andamento falham com PEER_CLOSED),
   // avisa o tracker (evento 'stopped') e para os anúncios. Nada é gasto
@@ -308,6 +358,11 @@ export default class Peerlink extends Emitter {
   // Fecha conexões, timers e o cliente do tracker (comum a pause e destroy).
   _leave() {
     this._finishStart();
+
+    // Discagens em andamento falham (e saem dos seus endereços).
+    const reason = this.destroyed ? 'Instance destroyed' : 'Instance paused';
+    for (const attempt of [...this._dials.values()]) attempt.fail(new PeerlinkError('PEER_CLOSED', reason));
+    this._dials.clear();
 
     // Inclui conexões ainda no handshake, que não estão em `peers`.
     const handles = new Set([...this._handles, ...this.peers.values()]);

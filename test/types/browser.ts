@@ -110,3 +110,11 @@ direct.unlisten();
 // @ts-expect-error listen exige o segredo
 direct.listen({});
 void isListening;
+
+// Modo direto: discagem
+const dialAbort = new AbortController();
+const dialed: PeerHandle = await direct.dial({ secret: contactSecret, expectId: 'a'.repeat(40), timeout: 10_000, signal: dialAbort.signal });
+const dialSource: 'room' | 'listen' | 'dial' = dialed.source;
+// @ts-expect-error dial exige o segredo
+direct.dial({ expectId: 'a'.repeat(40) });
+void dialSource;

@@ -28,7 +28,7 @@ You run no server of your own: the tracker only introduces peers, and data goes 
 
 ## ⚙️ How it works
 
-1. **Discovery:** the `identifier` becomes an *info hash* (SHA-1, or an HMAC with `secret`), which is announced to WebTorrent trackers over WebSocket. The tracker relays WebRTC offers (SDP) between peers in the same room. Each offer is expensive (an `RTCPeerConnection` that gathers STUN/TURN candidates), so offers are only generated when they are useful: in an empty room, or when every peer in the room is already connected, announces carry no offers, and whoever arrives later makes the offer ([`offersWhenConnected` and `targetPeers`](#new-peerlinkoptions)).
+1. **Discovery:** the `identifier` becomes an *info hash* (SHA-1, or an HMAC with `secret`), which is announced to WebTorrent trackers over WebSocket. The tracker relays WebRTC offers (SDP) between peers in the same room. Each offer is expensive (an `RTCPeerConnection` that gathers STUN/TURN candidates), so offers are only generated when they are useful: in an empty room, or when every peer in the room is already connected, announces carry no offers, and whoever arrives later makes the offer ([`offersWhenConnected` and `targetPeers`](#new-peerlinkoptions)). With a [direct connection](#direct-connection-contacts), the address comes from a contact secret, and only the caller makes offers.
 2. **Connection:** each pair of peers opens a WebRTC DataChannel. A handshake (HELLO) exchanges ids and the protocol version, plus the secret proof when `secret` is set. Duplicate connections to the same peer are dropped deterministically.
 3. **Protocol:** binary frames with a 9-byte header (type, flags, channel, sequence) run over the DataChannel. Every message, file and stream gets its own channel, so many can run at once without mixing.
 4. **Flow control:** each channel has a 512 KiB credit window. The receiver only returns credit when its consumer reads the data, so a slow consumer slows the sender down instead of exhausting memory. Credit is returned in 64 KiB batches, and never after the channel ends (a small message only gets the ACK).
@@ -290,6 +290,35 @@ await p.start();
 
 See also [`examples/`](examples): sending a file between two Node processes, and a browser chat.
 
+### Direct connection (contacts)
+
+To talk to one specific person without a shared room: whoever wants to be found listens at a secret address, and whoever has the secret dials it.
+
+```javascript
+// Once: Alice creates her contact secret and hands it to whoever may call her,
+// over a safe channel (QR code, invite...), together with her id.
+const secret = Peerlink.generateSecret();
+
+// Alice: become reachable (needs neither identifier nor start())
+const alice = new Peerlink({ id: alicesFixedId });
+alice.on('peerconnect', (peer) => {
+  if (peer.source === 'listen') console.log('call from', peer.id);
+});
+await alice.listen({ secret });
+
+// Bob: call Alice
+const bob = new Peerlink();
+const peer = await bob.dial({ secret, expectId: alicesFixedId });   // TIMEOUT after 30 s
+await bob.send(peer, 'hi!');
+```
+
+- **The address changes every day.** On the tracker it is `HMAC-SHA256(secret, "peerlink-direct|" + epoch)`, with a 24 h epoch (`addressPeriod`). For 15 min before and after the switch (`addressSkew`), the listener is at both addresses. The tracker never sees the secret, and addresses from different days have no visible link to each other.
+- **Almost free:** the listener never makes offers. The caller first only checks the address and makes offers only if someone is there. Calling someone who is offline creates no `RTCPeerConnection`.
+- **Once connected, the caller leaves the address;** the connection stays.
+- **One secret per instance.** It is the listener's "contact card": all their contacts dial with it. To revoke someone's access, generate a new secret and hand it out again. `listen()` with another secret replaces the previous one.
+- **Works alongside the room.** The same instance can be in a room (`start()`) and listen; `pause()` and `resume()` apply to both. A contact who is also in the room does not get a duplicate connection.
+- **Identity is up to the app.** Peerlink proves the other side knows the secret, not who they are ([Security](#-security)).
+
 ---
 
 ## 📖 API reference
@@ -330,6 +359,7 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `resume()` | `Promise<void>` | Undoes `pause()`: rejoins the room (if `start()` was called) and listens again (if `listen()` is active). `paused` tells the state. |
 | `listen({ secret })` | `Promise<void>` | Direct mode: become reachable at the secret address derived from `secret` (it changes every `addressPeriod`). Announces carry no offers; only those who know the secret can connect (`peer.source === 'listen'`). Needs neither `identifier` nor `start()`. |
 | `unlisten()` | `void` | Stop being reachable at the secret address. Open connections stay. `listening` tells the state. |
+| `dial({ secret, expectId?, timeout?, signal? })` | `Promise<PeerHandle>` | Direct mode: connect to whoever listens with `secret`. Offers are only made if someone is at the address. `expectId` disconnects anyone answering with another id (and resolves at once if there is already a live connection to it). `timeout` defaults to 30 s (`TIMEOUT`); `signal` → `ABORTED`; `pause()`/`destroy()` → `PEER_CLOSED`. Calls with the same secret and `expectId` share one attempt. |
 | `Peerlink.generateSecret()` | `string` | A new contact secret (32 random bytes, hex). |
 | `destroy()` | `void` | Closes peers and the tracker client; the instance cannot be restarted. |
 | `setIdentifier(id)` | `Promise<void>` | Switches rooms; if started, re-announces in the new one. Existing connections are kept. |
@@ -362,7 +392,7 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 
 | Event | Arguments | When |
 | --- | --- | --- |
-| `peerconnect` | `peer` | Handshake with a peer completed. |
+| `peerconnect` | `peer` | Handshake with a peer completed (`peer.source` tells whether it came from the room, `listen()` or `dial()`). |
 | `peerclose` | `peer` | Peer disconnected, stopped answering the heartbeat, or was closed. |
 | `msg` | `peer, msg` | Message received: `msg.data`, `msg.reply()`, `msg.replyTo`. |
 | `file` | `peer, offer` | File offer (rejected automatically when there is no listener). |
@@ -422,6 +452,10 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
   - There is no torrent-style multi-peer transfer.
 - **Resuming needs 1.2+ peers and sources of known size** (`File`/`Blob`, bytes or a path). A corrupted prefix is only detected at the end of the transfer, without identifying the peer responsible ([Resuming an interrupted transfer](#resuming-an-interrupted-transfer)).
 - **Media works only in the browser.**
+- **Direct connection:**
+  - One listening secret per instance.
+  - Both sides' clocks must agree within `addressSkew` (15 min).
+  - The listener must be online: there is no later delivery of messages.
 - **Not compatible with protocol version 1** (HELLO without a version): those peers are rejected with `PROTOCOL`. Versions 2 (peerlink 1.0 and 1.1) and 3 (1.2) interoperate.
 
 ---
@@ -446,6 +480,13 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
 - **Limits of `secret`:**
   - Everyone who knows the secret is equally trusted, so any of them can claim any `peer.id`. There is no per-peer identity.
   - Protection is only as strong as the secret: use a long random value, not a short password.
+- **Direct connection (`listen`/`dial`):**
+  - Only those who know the contact secret can find the address. The connection proves the secret with the same HMAC bound to the DTLS fingerprints, so the tracker cannot put itself in the middle.
+  - **What peerlink guarantees:** the other side knows the secret, and the channel was not intercepted.
+  - **What it does not guarantee:** who the other side is. All contacts holding the same secret are indistinguishable, and `peer.id` (including the one checked by `expectId`) is declared by the peer itself.
+  - **Identity is up to the app.** For example, a challenge proof signed with the contact's key and bound to the connection's fingerprints (`peer.getFingerprints()`). The app must also check that the proven author is the contact that was dialed.
+  - A contact holding the secret can declare someone else's id and get in the way (e.g., be dropped as a duplicate in their place), but cannot impersonate them if the app checks identity.
+  - The tracker sees the IPs of the listener and of the caller at the same address, that is, who looked for whom that day (not the content).
 - **Incoming data:**
   - Declared file sizes and `maxFileSize` are validated, and `offer.name` arrives sanitized (no path, no forbidden characters, no reserved Windows names).
   - Messages and metadata have size limits.
@@ -479,6 +520,7 @@ Namespaces:
 - `peerlink:core`: start, pause and resume;
 - `peerlink:swarm`: announces and offers per swarm;
 - `peerlink:tracker`;
+- `peerlink:dial`: `dial()` attempts;
 - `peerlink:peer`: connections, handshake and heartbeat.
 
 Separate them with commas and prefix with `-` to exclude, e.g. `peerlink:*,-peerlink:tracker`.

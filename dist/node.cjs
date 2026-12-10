@@ -1498,7 +1498,7 @@ const createDebug = (ns) => {
   };
 };
 const shortId = (id) => typeof id === "string" ? id.slice(0, 8) : String(id);
-const debug$3 = createDebug("peer");
+const debug$4 = createDebug("peer");
 const PING_PAYLOAD_SIZE = 8;
 const LATENCY_REFRESH = 3e4;
 const HANDSHAKE_TIMEOUT = 15e3;
@@ -1567,7 +1567,7 @@ class PeerHandle extends Emitter {
     this._heldFrames = null;
     this._handshakeTimer = unrefTimer(setTimeout(() => {
       if (this.ready || this.closed) return;
-      debug$3("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
+      debug$4("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
       this.close();
     }, HANDSHAKE_TIMEOUT));
     if (core._handles) core._handles.add(this);
@@ -1911,7 +1911,7 @@ class PeerHandle extends Emitter {
     const expected = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(remote, local));
     if (this.closed) return;
     if (!safeEqual(proof, expected)) {
-      debug$3("peer %s falhou na autenticação", shortId(this.id));
+      debug$4("peer %s falhou na autenticação", shortId(this.id));
       const err = new PeerlinkError("AUTH_FAILED", "Peer failed to prove the shared secret");
       err.peerId = this.id;
       this.core.emit("error", err);
@@ -1950,13 +1950,19 @@ class PeerHandle extends Emitter {
       this.close();
       return;
     }
+    const swarm = this._swarm;
+    if (swarm && typeof swarm.acceptPeer === "function" && !swarm.acceptPeer(this)) {
+      this.close();
+      return;
+    }
     clearTimeout(this._handshakeTimer);
     this._handshakeTimer = null;
     this.ready = true;
     this.core.peers.set(this.id, this);
-    debug$3("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
+    debug$4("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
     this._startHeartbeat();
     this.core.emit("peerconnect", this);
+    if (swarm && typeof swarm.onPeerConnect === "function") swarm.onPeerConnect(this);
   }
   // Heartbeat: PING no canal 0; o remoto devolve PONG com o mesmo timestamp, o
   // que dá a latência (RTT). Qualquer frame recebido conta como sinal de vida;
@@ -1970,7 +1976,7 @@ class PeerHandle extends Emitter {
       if (this.closed) return;
       const silent = now() - this.lastSeen;
       if (silent > timeout) {
-        debug$3("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
+        debug$4("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
         this.close();
         return;
       }
@@ -2085,7 +2091,7 @@ class PeerHandle extends Emitter {
       this.core.peers.delete(this.id);
       removed = true;
     }
-    if (this.ready) debug$3("peer %s fechado", shortId(this.id));
+    if (this.ready) debug$4("peer %s fechado", shortId(this.id));
     this.flow.destroy();
     this.msg.destroy();
     this.files.destroy();
@@ -2098,9 +2104,13 @@ class PeerHandle extends Emitter {
     this.emit("close");
     if (this.ready) this.core.emit("peerclose", this);
     if (removed && typeof this.core._onPeerRemoved === "function") this.core._onPeerRemoved(this);
+    if (!this.ready && this.authenticated && this._swarm && typeof this._swarm.onDuplicate === "function") {
+      const existing = this.id && this.core.peers.get(this.id);
+      if (existing && existing !== this && existing.isAlive()) this._swarm.onDuplicate(existing);
+    }
   }
 }
-const debug$2 = createDebug("tracker");
+const debug$3 = createDebug("tracker");
 const trackerError = (err) => {
   if (err instanceof PeerlinkError) return err;
   const e = new PeerlinkError("TRACKER_FAILED", err && err.message ? err.message : String(err));
@@ -2125,17 +2135,17 @@ function createTrackerClient(core, infoHashHex, peerIdHex, swarm) {
 }
 function attachTrackerEvents(core, client, swarm = core._room) {
   client.on("error", (err) => {
-    debug$2("erro: %s", err && err.message);
+    debug$3("erro: %s", err && err.message);
     core.emit("error", trackerError(err));
   });
   client.on("warning", (err) => {
-    debug$2("aviso: %s", err && err.message);
+    debug$3("aviso: %s", err && err.message);
     core.emit("trackerwarning", trackerError(err));
   });
   const connected = /* @__PURE__ */ new Set();
   client.on("update", (data) => {
     if (!data || !data.announce) return;
-    debug$2("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
+    debug$3("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
     if (swarm) swarm.recordCount(data.announce, data.complete, data.incomplete);
     if (swarm && swarm.mode !== "room") return;
     if (connected.has(data.announce)) return;
@@ -2143,21 +2153,29 @@ function attachTrackerEvents(core, client, swarm = core._room) {
     core.emit("trackerconnect", data.announce);
   });
   client.on("peer", (webrtcPeer) => {
-    const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
-    if (existing && existing.isAlive()) {
-      debug$2("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
+    const dialing = !!swarm && swarm.mode === "dial";
+    if (dialing && !webrtcPeer.initiator) {
+      debug$3("oferta de %s no endereço discado, descartando", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
-    debug$2("novo peer %s", shortId(webrtcPeer.id));
+    const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
+    if (existing && existing.isAlive() && !dialing) {
+      if (swarm && existing._swarm !== swarm) swarm.noteMember(webrtcPeer.id);
+      debug$3("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
+      webrtcPeer.destroy();
+      return;
+    }
+    debug$3("novo peer %s", shortId(webrtcPeer.id));
     new core.PeerHandle(core, webrtcPeer, swarm);
   });
 }
-const debug$1 = createDebug("swarm");
+const debug$2 = createDebug("swarm");
 const ANNOUNCE_MIN_DELAY = 2e3;
 const ANNOUNCE_MAX_DELAY = 3e4;
 const MAX_OFFERS = 5;
 const REANNOUNCE_DELAY = 3e3;
+const DIAL_OFFER_RETRY = 1e4;
 class Swarm {
   // secret: string, null, ou uma função que o devolve (a sala lê o opts.secret
   // atual). Autentica as conexões que chegam por este swarm (HELLO/AUTH).
@@ -2172,6 +2190,12 @@ class Swarm {
     this.announceDelay = ANNOUNCE_MIN_DELAY;
     this.reannounceTimer = null;
     this.forceOffers = false;
+    this._offeredAt = -Infinity;
+    this._offerTimer = null;
+    this.members = /* @__PURE__ */ new Set();
+  }
+  noteMember(id) {
+    if (this.mode === "room" && id) this.members.add(id);
   }
   get secret() {
     const s = typeof this._secret === "function" ? this._secret() : this._secret;
@@ -2183,7 +2207,7 @@ class Swarm {
     let n = 0;
     for (const peer of this.core.peers.values()) {
       const sw = peer && peer._swarm;
-      if (sw === this || !sw && this.mode === "room") n++;
+      if (sw === this || !sw && this.mode === "room" || this.members.has(peer.id)) n++;
     }
     return n;
   }
@@ -2192,7 +2216,8 @@ class Swarm {
   start(infoHash) {
     this.stop();
     this.infoHash = infoHash;
-    debug$1("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
+    this._offeredAt = -Infinity;
+    debug$2("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
     this.client = createTrackerClient(this.core, infoHash, this.core.id, this);
     this.kickAnnounce();
     return this.client;
@@ -2203,6 +2228,8 @@ class Swarm {
     this.announceTimer = null;
     clearTimeout(this.reannounceTimer);
     this.reannounceTimer = null;
+    clearTimeout(this._offerTimer);
+    this._offerTimer = null;
     if (this.client) {
       try {
         if (typeof this.client.stop === "function") this.client.stop();
@@ -2215,6 +2242,7 @@ class Swarm {
       this.client = null;
     }
     this.counts.clear();
+    this.members.clear();
   }
   _active() {
     return !!this.client && !this.core.destroyed;
@@ -2233,7 +2261,7 @@ class Swarm {
     this.announceTimer = unrefTimer(setTimeout(() => {
       this.announceTimer = null;
       if (!this._active() || this.connectedCount() > 0) return;
-      debug$1("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
+      debug$2("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
       try {
         this.client.update();
       } catch (e) {
@@ -2256,7 +2284,7 @@ class Swarm {
     this.reannounceTimer = unrefTimer(setTimeout(() => {
       this.reannounceTimer = null;
       if (!this._active()) return;
-      debug$1("peer perdido, re-anunciando");
+      debug$2("peer perdido, re-anunciando");
       try {
         this.client.update();
       } catch (e) {
@@ -2269,6 +2297,39 @@ class Swarm {
     if (!Number.isFinite(complete) && !Number.isFinite(incomplete)) return;
     const n = (Number.isFinite(complete) ? complete : 0) + (Number.isFinite(incomplete) ? incomplete : 0);
     this.counts.set(announceUrl, Math.max(0, n - 1));
+    if (this.mode === "dial") this._maybeOffer();
+  }
+  // dial: a resposta ao anúncio mostrou alguém no endereço (quem escuta).
+  // Oferta já, sem esperar o próximo anúncio do backoff. Agendado para fora do
+  // evento do tracker (que ainda está tratando a resposta).
+  _maybeOffer() {
+    if (this._offerTimer || !this._active() || this._dialOffersAllowed() === 0) return;
+    this._offerTimer = unrefTimer(setTimeout(() => {
+      this._offerTimer = null;
+      if (!this._active()) return;
+      try {
+        this.client.update();
+      } catch (e) {
+      }
+    }, 0));
+  }
+  // dial: quantas ofertas caberiam agora, sem registrar a rodada.
+  //   - já conectado por aqui, ou ainda sem contagem (o primeiro anúncio é uma
+  //     sondagem): nenhuma;
+  //   - ninguém no endereço: nenhuma (quem escuta pode ainda não ter chegado);
+  //   - senão, uma por peer no endereço (até MAX_OFFERS), no máximo uma rodada
+  //     a cada DIAL_OFFER_RETRY.
+  _dialOffersAllowed() {
+    if (this.connectedCount() > 0 || this.counts.size === 0) return 0;
+    const others = Math.max(...this.counts.values());
+    if (others === 0) return 0;
+    if (Date.now() - this._offeredAt < DIAL_OFFER_RETRY) return 0;
+    return Math.min(MAX_OFFERS, others);
+  }
+  _dialOffers() {
+    const n = this._dialOffersAllowed();
+    if (n > 0) this._offeredAt = Date.now();
+    return n;
   }
   // Quantas ofertas mandar no próximo anúncio (por tracker). Chamado pelo
   // cliente do tracker a cada anúncio, inclusive os do intervalo dele.
@@ -2281,6 +2342,7 @@ class Swarm {
   // swarm, e as ofertas de quem chegar continuam sendo respondidas.
   offersWanted() {
     if (this.mode === "listen") return 0;
+    if (this.mode === "dial") return this._dialOffers();
     if (this.forceOffers) return MAX_OFFERS;
     const { targetPeers, offersWhenConnected } = this.core.opts;
     const connected = this.connectedCount();
@@ -2292,7 +2354,7 @@ class Swarm {
   }
   announceOpts() {
     const numwant = this.offersWanted();
-    debug$1("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
+    debug$2("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
     return { numwant };
   }
   // Anuncia agora. force: com o máximo de ofertas, ignorando targetPeers e a
@@ -2327,6 +2389,109 @@ function nextListenChange(timeMs, period, skew) {
   return Math.min(...candidates.filter((t) => t > timeMs));
 }
 const generateSecret = (randomBytes = null) => randomHex(32, randomBytes);
+const debug$1 = createDebug("dial");
+const DEFAULT_DIAL_TIMEOUT = 3e4;
+class DialAttempt {
+  constructor(core, { secret, expectId = null, onEnd = null }) {
+    this.core = core;
+    this.secret = secret;
+    this.expectId = expectId;
+    this._onEnd = onEnd;
+    this.waiters = /* @__PURE__ */ new Set();
+    this.swarm = null;
+    this.done = false;
+    this._rotateTimer = null;
+  }
+  start() {
+    this._join().catch((err) => this.fail(err));
+  }
+  // Entra (ou passa) para o endereço da época atual. Quem escuta anuncia nos
+  // dois endereços perto da virada, então basta a época do nosso relógio.
+  async _join() {
+    if (this.done) return;
+    clearTimeout(this._rotateTimer);
+    this._rotateTimer = null;
+    const period = this.core.opts.addressPeriod;
+    const epoch = epochOf(Date.now(), period);
+    const infoHash = await directInfoHash(this.core.opts.cryptoAdapter, this.secret, epoch);
+    if (this.done) return;
+    if (this.swarm) this.swarm.stop();
+    const swarm = new Swarm(this.core, { mode: "dial", secret: this.secret });
+    swarm.acceptPeer = (peer) => this._accept(peer);
+    swarm.onPeerConnect = (peer) => this._finish(peer);
+    swarm.onDuplicate = (peer) => {
+      if (this._matches(peer)) this._finish(peer);
+    };
+    this.swarm = swarm;
+    debug$1("discando (época %d)%s", epoch, this.expectId ? " para " + shortId(this.expectId) : "");
+    swarm.start(infoHash);
+    this._rotateTimer = unrefTimer(setTimeout(
+      () => this._join().catch((err) => this.fail(err)),
+      Math.max(0, (epoch + 1) * period - Date.now())
+    ));
+  }
+  _matches(peer) {
+    return !this.expectId || peer.id === this.expectId;
+  }
+  // Conexão autenticada pelo segredo, prestes a ser anunciada. Com expectId,
+  // quem responde com outro id (outro aparelho do contato, ou alguém mais que
+  // conhece o segredo) é descartado e a tentativa continua.
+  _accept(peer) {
+    if (this._matches(peer)) return true;
+    debug$1("respondeu %s, esperado %s: descartando", shortId(peer.id), shortId(this.expectId));
+    return false;
+  }
+  _finish(peer) {
+    if (this.done) return;
+    debug$1("conectado a %s", shortId(peer.id));
+    this._settle((w) => w.resolve(peer));
+  }
+  fail(err) {
+    this._settle((w) => w.reject(err));
+  }
+  // Espera o resultado da tentativa. timeout (ms, ou Infinity) e signal valem só
+  // para esta espera; a tentativa acaba quando não sobra ninguém esperando.
+  wait({ timeout = DEFAULT_DIAL_TIMEOUT, signal = null } = {}) {
+    return new Promise((resolve, reject) => {
+      const w = { resolve, reject, timer: null, signal, onAbort: null };
+      const leave = (err) => {
+        if (!this.waiters.delete(w)) return;
+        this._release(w);
+        reject(err);
+        if (this.waiters.size === 0) this._settle(() => {
+        });
+      };
+      if (Number.isFinite(timeout)) {
+        w.timer = unrefTimer(setTimeout(() => leave(new PeerlinkError("TIMEOUT", "Dial timed out")), timeout));
+      }
+      if (signal) {
+        w.onAbort = () => leave(new PeerlinkError("ABORTED", "Dial aborted"));
+        signal.addEventListener("abort", w.onAbort, { once: true });
+      }
+      this.waiters.add(w);
+    });
+  }
+  _release(w) {
+    clearTimeout(w.timer);
+    if (w.signal && w.onAbort) w.signal.removeEventListener("abort", w.onAbort);
+  }
+  // Encerra a tentativa: sai do endereço (avisando o tracker) e entrega o
+  // resultado a quem espera.
+  _settle(deliver) {
+    if (this.done) return;
+    this.done = true;
+    clearTimeout(this._rotateTimer);
+    this._rotateTimer = null;
+    if (this.swarm) this.swarm.stop();
+    const waiters = [...this.waiters];
+    this.waiters.clear();
+    for (const w of waiters) {
+      this._release(w);
+      deliver(w);
+    }
+    if (this._onEnd) this._onEnd(this);
+  }
+}
 const debug = createDebug("core");
 const MIN_CHUNK_SIZE = 1024;
 const ID_RE = /^[0-9a-f]{40}$/i;
@@ -2417,6 +2582,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this._roomWanted = false;
     this._listen = null;
     this._listenSync = Promise.resolve();
+    this._dials = /* @__PURE__ */ new Map();
     this._handles = /* @__PURE__ */ new Set();
     this.paused = false;
     this.destroyed = false;
@@ -2484,6 +2650,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
   // Chamado pelo PeerHandle quando um peer anunciado é removido: avisa o
   // swarm por onde ele chegou.
   _onPeerRemoved(peer) {
+    if (peer && peer.id) this._room.members.delete(peer.id);
     if (this.destroyed || this.paused) return;
     const swarm = peer && peer._swarm || this._room;
     swarm.onPeerRemoved();
@@ -2563,6 +2730,52 @@ let Peerlink$1 = class Peerlink extends Emitter {
     const now2 = Date.now();
     l.timer = unrefTimer(setTimeout(() => this._syncListen(), Math.max(0, nextListenChange(now2, period, skew) - now2)));
   }
+  // --- Modo direto: discagem --------------------------------------------------
+  // Conecta a quem escuta (listen()) com `secret`. Resolve com o PeerHandle
+  // (peer.source === 'dial'; também sai 'peerconnect'). O primeiro anúncio no
+  // endereço secreto vai sem ofertas: só oferta se houver alguém lá.
+  // expectId: só aceita esse id (outros que respondam são desconectados e a
+  // tentativa continua); com uma conexão viva a ele, resolve com ela na hora.
+  // O id é declarado, não provado: a identidade é coisa do app.
+  // timeout (ms, padrão 30 s; Infinity = sem limite) → TIMEOUT; signal → ABORTED.
+  // Chamadas com o mesmo segredo e expectId compartilham a tentativa.
+  async dial({ secret, expectId = null, timeout = DEFAULT_DIAL_TIMEOUT, signal = null } = {}) {
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+    if (this.paused) throw new PeerlinkError("PEER_CLOSED", "Instance paused");
+    if (typeof secret !== "string" || secret.length === 0) {
+      throw new TypeError("dial requires a non-empty secret");
+    }
+    if (expectId != null && (typeof expectId !== "string" || !ID_RE.test(expectId))) {
+      throw new TypeError("expectId must be 40 hex characters");
+    }
+    if (timeout !== Infinity && !(Number.isSafeInteger(timeout) && timeout > 0)) {
+      throw new RangeError("timeout must be a positive integer (ms) or Infinity");
+    }
+    const a = this.opts.cryptoAdapter;
+    if (!a || typeof a.hmacSha256 !== "function") {
+      throw new TypeError("dial requires a cryptoAdapter with hmacSha256");
+    }
+    if (signal && signal.aborted) throw new PeerlinkError("ABORTED", "Dial aborted");
+    const id = expectId ? expectId.toLowerCase() : null;
+    if (id) {
+      const existing = this.peers.get(id);
+      if (existing && existing.isAlive()) return existing;
+    }
+    const key = secret + "|" + (id || "");
+    let attempt = this._dials.get(key);
+    if (!attempt) {
+      attempt = new DialAttempt(this, {
+        secret,
+        expectId: id,
+        onEnd: (done) => {
+          if (this._dials.get(key) === done) this._dials.delete(key);
+        }
+      });
+      this._dials.set(key, attempt);
+      attempt.start();
+    }
+    return attempt.wait({ timeout, signal });
+  }
   // Sai da sala sem destruir a instância: fecha todas as conexões (os peers
   // recebem 'peerclose' e transferências em andamento falham com PEER_CLOSED),
   // avisa o tracker (evento 'stopped') e para os anúncios. Nada é gasto
@@ -2592,6 +2805,9 @@ let Peerlink$1 = class Peerlink extends Emitter {
   // Fecha conexões, timers e o cliente do tracker (comum a pause e destroy).
   _leave() {
     this._finishStart();
+    const reason = this.destroyed ? "Instance destroyed" : "Instance paused";
+    for (const attempt of [...this._dials.values()]) attempt.fail(new PeerlinkError("PEER_CLOSED", reason));
+    this._dials.clear();
     const handles = /* @__PURE__ */ new Set([...this._handles, ...this.peers.values()]);
     for (const peer of handles) {
       try {
@@ -2700,6 +2916,10 @@ class Peerlink2 extends Peerlink$1 {
   async listen(opts) {
     await this._loadWrtc();
     return super.listen(opts);
+  }
+  async dial(opts) {
+    await this._loadWrtc();
+    return super.dial(opts);
   }
 }
 exports.PeerlinkError = PeerlinkError;

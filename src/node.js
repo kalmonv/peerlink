@@ -65,4 +65,9 @@ export default class Peerlink extends PeerlinkCore {
     await this._loadWrtc();
     return super.listen(opts);
   }
+
+  async dial(opts) {
+    await this._loadWrtc();
+    return super.dial(opts);
+  }
 }

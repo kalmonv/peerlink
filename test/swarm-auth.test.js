@@ -56,9 +56,9 @@ test('different swarm secrets: AUTH_FAILED, never connected', async () => {
   const evA = track(a);
   const evB = track(b);
   link(a, swarm('dial', 'segredo-1'), b, swarm('listen', 'segredo-2'));
-  await sleep(50);
+  // Espera pela falha em vez de um tempo fixo (a suíte cheia pode atrasar o handshake).
+  await vi.waitFor(() => expect([...evA.errors, ...evB.errors]).toContain('AUTH_FAILED'), { timeout: 2000 });
   expect([evA.connects, evB.connects]).toEqual([0, 0]);
-  expect([...evA.errors, ...evB.errors]).toContain('AUTH_FAILED');
   a.destroy(); b.destroy();
 });
 

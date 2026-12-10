@@ -543,6 +543,12 @@ export default class PeerHandle extends Emitter {
       this.close();
       return;
     }
+    // O swarm pode recusar a conexão (dial com expectId diferente do id remoto).
+    const swarm = this._swarm;
+    if (swarm && typeof swarm.acceptPeer === 'function' && !swarm.acceptPeer(this)) {
+      this.close();
+      return;
+    }
     clearTimeout(this._handshakeTimer);
     this._handshakeTimer = null;
     this.ready = true;
@@ -550,6 +556,7 @@ export default class PeerHandle extends Emitter {
     debug('peer %s conectado (%s)', shortId(this.id), this.isArbiter ? 'árbitro' : 'não árbitro');
     this._startHeartbeat();
     this.core.emit('peerconnect', this);
+    if (swarm && typeof swarm.onPeerConnect === 'function') swarm.onPeerConnect(this);
   }
 
   // Heartbeat: PING no canal 0; o remoto devolve PONG com o mesmo timestamp, o
@@ -706,5 +713,11 @@ export default class PeerHandle extends Emitter {
     if (this.ready) this.core.emit('peerclose', this);
     // Ficou sem peers: volta a procurar com mais frequência.
     if (removed && typeof this.core._onPeerRemoved === 'function') this.core._onPeerRemoved(this);
+    // Autenticada mas descartada pela deduplicação: já havia conexão viva com
+    // este peer. Avisa o swarm (dial termina com a conexão existente).
+    if (!this.ready && this.authenticated && this._swarm && typeof this._swarm.onDuplicate === 'function') {
+      const existing = this.id && this.core.peers.get(this.id);
+      if (existing && existing !== this && existing.isAlive()) this._swarm.onDuplicate(existing);
+    }
   }
 }

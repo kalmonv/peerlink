@@ -61,11 +61,23 @@ export function attachTrackerEvents(core, client, swarm = core._room) {
   });
 
   client.on('peer', (webrtcPeer) => {
+    const dialing = !!swarm && swarm.mode === 'dial';
+    // Quem disca só aceita respostas às próprias ofertas: uma oferta recebida
+    // aqui vem de outro que também disca para o mesmo endereço.
+    if (dialing && !webrtcPeer.initiator) {
+      debug('oferta de %s no endereço discado, descartando', shortId(webrtcPeer.id));
+      webrtcPeer.destroy();
+      return;
+    }
     // Atalho: já há conexão viva com este peer, nem estabelece outra.
     // (Descartar antes do handshake é seguro; a deduplicação definitiva,
     // consistente nos dois lados, é feita pelo árbitro no HELLO.)
     const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
-    if (existing && existing.isAlive()) {
+    // Discando, não: a conexão precisa provar o segredo; a duplicada é
+    // descartada no HELLO e a tentativa termina com a conexão existente.
+    if (existing && existing.isAlive() && !dialing) {
+      // Conectado pelo modo direto, mas também está nesta sala.
+      if (swarm && existing._swarm !== swarm) swarm.noteMember(webrtcPeer.id);
       debug('peer %s já conectado, descartando oferta', shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;

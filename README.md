@@ -28,7 +28,7 @@ Não há servidor próprio: o tracker só apresenta os peers, e os dados vão de
 
 ## ⚙️ Como funciona
 
-1. **Descoberta:** o `identifier` vira um *info hash* (SHA-1, ou HMAC com `secret`), anunciado a trackers WebTorrent por WebSocket. O tracker repassa as ofertas WebRTC (SDP) entre os peers da mesma sala. Cada oferta custa caro (uma `RTCPeerConnection` com coleta STUN/TURN), por isso só são geradas quando servem: numa sala vazia, ou quando todos os peers da sala já estão conectados, os anúncios saem sem ofertas, e quem chega depois é quem oferta ([`offersWhenConnected` e `targetPeers`](#new-peerlinkoptions)).
+1. **Descoberta:** o `identifier` vira um *info hash* (SHA-1, ou HMAC com `secret`), anunciado a trackers WebTorrent por WebSocket. O tracker repassa as ofertas WebRTC (SDP) entre os peers da mesma sala. Cada oferta custa caro (uma `RTCPeerConnection` com coleta STUN/TURN), por isso só são geradas quando servem: numa sala vazia, ou quando todos os peers da sala já estão conectados, os anúncios saem sem ofertas, e quem chega depois é quem oferta ([`offersWhenConnected` e `targetPeers`](#new-peerlinkoptions)). Na [conexão direta](#conexão-direta-contatos), o endereço vem de um segredo de contato, e só quem disca oferta.
 2. **Conexão:** cada par de peers abre um DataChannel WebRTC. Um handshake (HELLO) troca ids e a versão do protocolo e, com `secret`, a prova do segredo. Conexões duplicadas com o mesmo peer são descartadas de forma determinística.
 3. **Protocolo:** sobre o DataChannel trafegam frames binários com cabeçalho de 9 bytes (tipo, flags, canal, sequência). Cada mensagem, arquivo ou stream usa seu próprio canal, então vários correm ao mesmo tempo sem se misturar.
 4. **Controle de fluxo:** cada canal tem uma janela de créditos de 512 KiB. O receptor só devolve crédito quando o consumidor lê os dados, então um consumidor lento freia o remetente em vez de estourar a memória. O crédito volta em lotes de 64 KiB, e nunca depois do fim do canal (uma mensagem pequena gera só o ACK).
@@ -290,6 +290,35 @@ await p.start();
 
 Veja também [`examples/`](examples): envio e recebimento de arquivo entre dois processos Node, e um chat no browser.
 
+### Conexão direta (contatos)
+
+Para falar com uma pessoa específica, sem sala em comum: quem quer ser encontrado escuta num endereço secreto, e quem tem o segredo disca.
+
+```javascript
+// Uma vez: Alice cria o seu segredo de contato e o entrega a quem pode chamá-la,
+// por um canal seguro (QR code, convite...), junto com o seu id.
+const secret = Peerlink.generateSecret();
+
+// Alice: fica encontrável (não precisa de identifier nem de start())
+const alice = new Peerlink({ id: idFixoDaAlice });
+alice.on('peerconnect', (peer) => {
+  if (peer.source === 'listen') console.log('chamada de', peer.id);
+});
+await alice.listen({ secret });
+
+// Bob: chama a Alice
+const bob = new Peerlink();
+const peer = await bob.dial({ secret, expectId: idFixoDaAlice });   // TIMEOUT após 30 s
+await bob.send(peer, 'oi!');
+```
+
+- **O endereço muda todo dia.** No tracker, ele é `HMAC-SHA256(secret, "peerlink-direct|" + época)`, com época de 24 h (`addressPeriod`). Nos 15 min antes e depois da virada (`addressSkew`), quem escuta fica nos dois endereços. O tracker não vê o segredo, e os endereços de dias diferentes não têm relação visível entre si.
+- **Quase sem custo:** quem escuta nunca gera ofertas. Quem disca primeiro só consulta o endereço e oferta apenas se houver alguém lá. Chamar quem está offline não cria nenhuma `RTCPeerConnection`.
+- **Ao conectar, quem discou sai do endereço;** a conexão continua.
+- **Um segredo por instância.** É o "cartão de contato" de quem escuta: todos os seus contatos discam com ele. Para revogar o acesso de alguém, gere um segredo novo e redistribua. `listen()` com outro segredo substitui o anterior.
+- **Convive com a sala.** A mesma instância pode estar numa sala (`start()`) e escutar; `pause()` e `resume()` valem para as duas. Um contato que também está na sala não ganha conexão duplicada.
+- **A identidade é do app.** O peerlink prova que o outro lado conhece o segredo, mas não quem ele é ([Segurança](#-segurança)).
+
 ---
 
 ## 📖 Referência da API
@@ -330,6 +359,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `resume()` | `Promise<void>` | Volta após `pause()`: à sala (se `start()` foi chamado) e à escuta (se `listen()` está ativo). `paused` indica o estado. |
 | `listen({ secret })` | `Promise<void>` | Modo direto: fica encontrável no endereço secreto derivado de `secret` (muda a cada `addressPeriod`). Anuncia sem ofertas; só quem conhece o segredo conecta (`peer.source === 'listen'`). Não precisa de `identifier` nem de `start()`. |
 | `unlisten()` | `void` | Deixa de ser encontrável no endereço secreto. As conexões abertas continuam. `listening` indica o estado. |
+| `dial({ secret, expectId?, timeout?, signal? })` | `Promise<PeerHandle>` | Modo direto: conecta a quem escuta com `secret`. Só oferta se houver alguém no endereço. `expectId` desconecta quem responder com outro id (e resolve na hora se já houver conexão viva com ele). `timeout` padrão 30 s (`TIMEOUT`); `signal` → `ABORTED`; `pause()`/`destroy()` → `PEER_CLOSED`. Chamadas com o mesmo segredo e `expectId` compartilham a tentativa. |
 | `Peerlink.generateSecret()` | `string` | Segredo de contato novo (32 bytes aleatórios, em hex). |
 | `destroy()` | `void` | Fecha peers e tracker; a instância não pode ser reiniciada. |
 | `setIdentifier(id)` | `Promise<void>` | Troca de sala; se iniciado, re-anuncia na nova. As conexões existentes são mantidas. |
@@ -362,7 +392,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 
 | Evento | Argumentos | Quando |
 | --- | --- | --- |
-| `peerconnect` | `peer` | Handshake concluído com um peer. |
+| `peerconnect` | `peer` | Handshake concluído com um peer (`peer.source` diz se veio da sala, de `listen()` ou de `dial()`). |
 | `peerclose` | `peer` | Peer desconectado, sem resposta no heartbeat ou fechado. |
 | `msg` | `peer, msg` | Mensagem recebida: `msg.data`, `msg.reply()`, `msg.replyTo`. |
 | `file` | `peer, offer` | Oferta de arquivo (sem listener, é recusada automaticamente). |
@@ -422,6 +452,10 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
   - Não há transferência "estilo torrent" entre vários peers.
 - **Retomada só com peers 1.2+ e origens com tamanho conhecido** (`File`/`Blob`, bytes ou caminho). Um trecho inicial corrompido só é detectado no fim da transferência, e sem identificar o peer responsável ([Retomar uma transferência interrompida](#retomar-uma-transferência-interrompida)).
 - **Mídia só no browser.**
+- **Conexão direta:**
+  - Um segredo de escuta por instância.
+  - Os relógios dos dois lados precisam concordar dentro de `addressSkew` (15 min).
+  - Quem escuta precisa estar online: não há entrega de mensagens depois.
 - **Incompatível com a versão 1 do protocolo** (HELLO sem versão): esses peers são recusados com `PROTOCOL`. As versões 2 (peerlink 1.0 e 1.1) e 3 (1.2) conversam entre si.
 
 ---
@@ -446,6 +480,13 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
 - **Limites do `secret`:**
   - Todos que conhecem o segredo são igualmente confiáveis: um deles pode declarar qualquer `peer.id`. Não há identidade individual por peer.
   - A proteção é tão forte quanto o segredo: use um valor longo e aleatório, não uma senha curta.
+- **Conexão direta (`listen`/`dial`):**
+  - Só quem conhece o segredo de contato encontra o endereço. A conexão prova o segredo com o mesmo HMAC ligado às fingerprints DTLS, então o tracker não consegue se colocar no meio.
+  - **O que o peerlink garante:** o outro lado conhece o segredo, e o canal não foi interceptado.
+  - **O que não garante:** quem é o outro lado. Todos os contatos que têm o mesmo segredo são indistinguíveis, e o `peer.id` (inclusive o conferido por `expectId`) é declarado pelo próprio peer.
+  - **A identidade fica com o app.** Por exemplo, uma prova de desafio assinada com a chave do contato e ligada às fingerprints da conexão (`peer.getFingerprints()`). O app também precisa conferir que o autor provado é o contato que foi discado.
+  - Um contato com o segredo pode declarar o id de outro e atrapalhar (ex.: ser descartado como duplicado no lugar dele), mas não se passar por ele se o app confere a identidade.
+  - O tracker vê os IPs de quem escuta e de quem disca no mesmo endereço, ou seja, quem procurou quem naquele dia (não o conteúdo).
 - **Dados recebidos:**
   - O tamanho declarado dos arquivos e o `maxFileSize` são validados, e `offer.name` chega sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows).
   - Mensagens e metadados têm limite de tamanho.
@@ -479,6 +520,7 @@ Namespaces:
 - `peerlink:core`: início, pausa e retomada;
 - `peerlink:swarm`: anúncios e ofertas por swarm;
 - `peerlink:tracker`;
+- `peerlink:dial`: tentativas de `dial()`;
 - `peerlink:peer`: conexões, handshake e heartbeat.
 
 Separe por vírgula e use `-` para excluir, ex.: `peerlink:*,-peerlink:tracker`.

@@ -405,6 +405,21 @@ export interface PeerlinkEvents {
   error: [err: PeerlinkError];
 }
 
+export interface DialOptions {
+  /** Segredo de contato (o mesmo do listen() de quem se quer alcançar). */
+  secret: string;
+  /**
+   * Id esperado (40 hex). Quem responder com outro id é desconectado e a tentativa
+   * continua; com uma conexão viva a este id, resolve com ela na hora. O id é
+   * declarado, não provado: confirme a identidade no app.
+   */
+  expectId?: string;
+  /** Desiste após este tempo (ms), com TIMEOUT. Padrão 30000; Infinity = sem limite. */
+  timeout?: number;
+  /** Abortar desiste desta espera, com ABORTED. */
+  signal?: AbortSignal;
+}
+
 declare class Peerlink {
   constructor(options: PeerlinkOptions);
   /** Nosso peerId (40 caracteres hex, aleatório a cada instância). */
@@ -440,6 +455,13 @@ declare class Peerlink {
   listen(options: { secret: string }): Promise<void>;
   /** Deixa de ser encontrável no endereço secreto. As conexões já abertas continuam. */
   unlisten(): void;
+  /**
+   * Modo direto: conecta a quem escuta (listen()) com `secret`. Resolve com o peer
+   * (peer.source === 'dial'; 'peerconnect' também é emitido). Só oferta se houver
+   * alguém no endereço. Chamadas com o mesmo secret e expectId compartilham a tentativa.
+   * Rejeita com TIMEOUT, ABORTED (signal) ou PEER_CLOSED (pause/destroy).
+   */
+  dial(options: DialOptions): Promise<PeerHandle>;
   /** Fecha todos os peers e o cliente do tracker; a instância não pode ser reiniciada. */
   destroy(): void;
   /** Troca a sala; se já iniciado, re-anuncia na nova (conexões existentes são mantidas). */

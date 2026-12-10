@@ -17,11 +17,14 @@ export const MAX_OFFERS = 5;
 // Perdeu um peer mas ainda há outros: re-anuncia uma vez após este atraso
 // (dá tempo ao tracker de tirar do swarm quem saiu de vez).
 const REANNOUNCE_DELAY = 3000;
+// dial: intervalo mínimo entre rodadas de ofertas para o endereço discado. A
+// resposta de quem escuta costuma chegar em poucos segundos; sem ela, oferta de novo.
+export const DIAL_OFFER_RETRY = 10000;
 
 // Um swarm no tracker (um infoHash): o cliente do tracker, a contagem de peers
 // que ele informa, o backoff de anúncios e a política de ofertas.
-// Hoje a instância tem um só (a sala de start()); o modo direto (listen/dial)
-// terá outros, cada um com o seu modo e o seu segredo.
+// mode: 'room' (a sala de start()), 'listen' (endereço secreto de listen()) ou
+// 'dial' (tentativa de dial()); cada swarm tem o seu segredo.
 export default class Swarm {
   // secret: string, null, ou uma função que o devolve (a sala lê o opts.secret
   // atual). Autentica as conexões que chegam por este swarm (HELLO/AUTH).
@@ -38,6 +41,17 @@ export default class Swarm {
     this.announceDelay = ANNOUNCE_MIN_DELAY;
     this.reannounceTimer = null;
     this.forceOffers = false;
+    // dial: quando foi a última rodada de ofertas, e o anúncio agendado para ofertar.
+    this._offeredAt = -Infinity;
+    this._offerTimer = null;
+    // room: ids de peers conectados por outro swarm (modo direto) que também
+    // estão nesta sala (vimos uma oferta deles por aqui). Contam como conectados
+    // na sala: sem isso ela continuaria ofertando para eles, e eles descartando.
+    this.members = new Set();
+  }
+
+  noteMember(id) {
+    if (this.mode === 'room' && id) this.members.add(id);
   }
 
   get secret() {
@@ -51,7 +65,7 @@ export default class Swarm {
     let n = 0;
     for (const peer of this.core.peers.values()) {
       const sw = peer && peer._swarm;
-      if (sw === this || (!sw && this.mode === 'room')) n++;
+      if (sw === this || (!sw && this.mode === 'room') || this.members.has(peer.id)) n++;
     }
     return n;
   }
@@ -61,6 +75,7 @@ export default class Swarm {
   start(infoHash) {
     this.stop();
     this.infoHash = infoHash;
+    this._offeredAt = -Infinity;
     debug('start (%s): infoHash %s', this.mode, infoHash.slice(0, 8));
     this.client = createTrackerClient(this.core, infoHash, this.core.id, this);
     this.kickAnnounce();
@@ -73,6 +88,8 @@ export default class Swarm {
     this.announceTimer = null;
     clearTimeout(this.reannounceTimer);
     this.reannounceTimer = null;
+    clearTimeout(this._offerTimer);
+    this._offerTimer = null;
     if (this.client) {
       // destroy() do bittorrent-tracker não avisa o tracker: sem o 'stopped',
       // com o websocket compartilhado por outros swarms do app, o tracker
@@ -82,6 +99,7 @@ export default class Swarm {
       this.client = null;
     }
     this.counts.clear();
+    this.members.clear();
   }
 
   _active() {
@@ -139,6 +157,39 @@ export default class Swarm {
     if (!Number.isFinite(complete) && !Number.isFinite(incomplete)) return;
     const n = (Number.isFinite(complete) ? complete : 0) + (Number.isFinite(incomplete) ? incomplete : 0);
     this.counts.set(announceUrl, Math.max(0, n - 1));
+    if (this.mode === 'dial') this._maybeOffer();
+  }
+
+  // dial: a resposta ao anúncio mostrou alguém no endereço (quem escuta).
+  // Oferta já, sem esperar o próximo anúncio do backoff. Agendado para fora do
+  // evento do tracker (que ainda está tratando a resposta).
+  _maybeOffer() {
+    if (this._offerTimer || !this._active() || this._dialOffersAllowed() === 0) return;
+    this._offerTimer = unrefTimer(setTimeout(() => {
+      this._offerTimer = null;
+      if (!this._active()) return;
+      try { this.client.update(); } catch (e) {}
+    }, 0));
+  }
+
+  // dial: quantas ofertas caberiam agora, sem registrar a rodada.
+  //   - já conectado por aqui, ou ainda sem contagem (o primeiro anúncio é uma
+  //     sondagem): nenhuma;
+  //   - ninguém no endereço: nenhuma (quem escuta pode ainda não ter chegado);
+  //   - senão, uma por peer no endereço (até MAX_OFFERS), no máximo uma rodada
+  //     a cada DIAL_OFFER_RETRY.
+  _dialOffersAllowed() {
+    if (this.connectedCount() > 0 || this.counts.size === 0) return 0;
+    const others = Math.max(...this.counts.values());
+    if (others === 0) return 0;
+    if (Date.now() - this._offeredAt < DIAL_OFFER_RETRY) return 0;
+    return Math.min(MAX_OFFERS, others);
+  }
+
+  _dialOffers() {
+    const n = this._dialOffersAllowed();
+    if (n > 0) this._offeredAt = Date.now();
+    return n;
   }
 
   // Quantas ofertas mandar no próximo anúncio (por tracker). Chamado pelo
@@ -153,6 +204,8 @@ export default class Swarm {
   offersWanted() {
     // listen: nunca oferta (quem disca é quem oferta).
     if (this.mode === 'listen') return 0;
+    // dial: só oferta para quem está no endereço (ver _dialOffersAllowed).
+    if (this.mode === 'dial') return this._dialOffers();
     if (this.forceOffers) return MAX_OFFERS;
     const { targetPeers, offersWhenConnected } = this.core.opts;
     const connected = this.connectedCount();

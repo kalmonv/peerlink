@@ -1,4 +1,4 @@
-import { test, expect, describe } from 'vitest';
+import { test, expect, describe, vi } from 'vitest';
 import { createCore, connectPair, createLink } from './helpers/fake-peer.js';
 import { TYPES } from '../src/core/protocol.js';
 import { encodeMeta } from '../src/core/utils.js';
@@ -24,7 +24,11 @@ describe('heartbeat', () => {
     const b = createCore(HIGH, opts);
     const { handleA, handleB } = await linkAndWait(a, b, { delayAB: 15, delayBA: 15 });
     expect(handleA.latency).toBe(0);
-    await sleep(120);
+    // Espera as duas medidas em vez de um tempo fixo (a suíte cheia atrasa os timers).
+    await vi.waitFor(() => {
+      expect(handleA.latency).toBeGreaterThan(0);
+      expect(handleB.latency).toBeGreaterThan(0);
+    }, { timeout: 2000 });
     expect(handleA.latency).toBeGreaterThanOrEqual(25);
     expect(handleA.latency).toBeLessThan(200);
     expect(handleB.latency).toBeGreaterThanOrEqual(25);

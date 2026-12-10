@@ -236,3 +236,53 @@ e2eTest('connected pair: periodic announces generate no offers; requestMorePeers
   p1.destroy();
   p2.destroy();
 }, 20000);
+
+test('dial swarm: offers from others are dropped and the "already connected" shortcut is skipped', async () => {
+  const { default: Swarm } = await import('../src/core/swarm.js');
+  const core = make();
+  const created = [];
+  core.PeerHandle = function (c, webrtcPeer, swarm) { created.push([webrtcPeer.id, swarm.mode]); };
+  const dialSwarm = new Swarm(core, { mode: 'dial', secret: 's' });
+  const client = new Emitter();
+  attachTrackerEvents(core, client, dialSwarm);
+  const wp = (id, initiator) => ({ id, initiator, destroy: vi.fn() });
+
+  const offer = wp('a'.repeat(40), false); // oferta de outro que disca
+  client.emit('peer', offer);
+  expect(offer.destroy).toHaveBeenCalled();
+
+  core.peers.set('b'.repeat(40), { isAlive: () => true });
+  const answer = wp('b'.repeat(40), true); // resposta à nossa oferta, de quem já está conectado
+  client.emit('peer', answer);
+  expect(answer.destroy).not.toHaveBeenCalled(); // precisa provar o segredo no HELLO
+  expect(created).toEqual([['b'.repeat(40), 'dial']]);
+
+  const roomClient = new Emitter();
+  attachTrackerEvents(core, roomClient);
+  const roomAnswer = wp('b'.repeat(40), true);
+  roomClient.emit('peer', roomAnswer);
+  expect(roomAnswer.destroy).toHaveBeenCalled(); // na sala, o atalho continua
+  core.peers.clear();
+});
+
+test('room: a peer connected directly that offers through the room counts as connected there', async () => {
+  const { default: Swarm } = await import('../src/core/swarm.js');
+  const core = make();
+  core.PeerHandle = function () { throw new Error('should not connect again'); };
+  const X = 'c'.repeat(40);
+  const listenSwarm = new Swarm(core, { mode: 'listen', secret: 's' });
+  core.peers.set(X, { id: X, _swarm: listenSwarm, isAlive: () => true });
+  core._room.recordCount('wss://a', 0, 2); // nós + X
+  expect(core._room.offersWanted()).toBe(1); // X parece faltar na sala
+  const client = new Emitter();
+  attachTrackerEvents(core, client);
+  const offer = { id: X, initiator: false, destroy: vi.fn() };
+  client.emit('peer', offer);
+  expect(offer.destroy).toHaveBeenCalled();
+  expect(core._room.connectedCount()).toBe(1);
+  expect(core._room.offersWanted()).toBe(0); // malha completa
+  expect(listenSwarm.connectedCount()).toBe(1);
+  core._onPeerRemoved({ id: X, _swarm: listenSwarm }); // a conexão direta caiu
+  core.peers.clear();
+  expect(core._room.members.has(X)).toBe(false);
+});
