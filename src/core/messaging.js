@@ -220,17 +220,21 @@ export class MessagingHandler {
     const max = this.peer.core.opts.maxMessageSize + 5;
     if (buf.bytes > max) {
       this.recvBuffers.delete(channelId);
+      this.peer.flow.forget(channelId);
       if (!isFin) this.discarded.add(channelId);
       this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason('Message exceeds maxMessageSize', 'TOO_LARGE'));
       this.peer.core.emit('error', new PeerlinkError('TOO_LARGE', `Incoming message exceeds maxMessageSize (${max - 5} bytes)`));
       return;
     }
 
-    // Mensagens são remontadas em memória (limitadas acima): crédito devolvido na hora.
-    this.peer.flow.sendCredits(channelId, frame.payload.length);
+    // Mensagens são remontadas em memória (limitadas acima): crédito devolvido
+    // na hora (agrupado). No último frame, não: o remetente já terminou e
+    // liberou a janela, e o ACK é a confirmação que ele espera.
+    if (!isFin) this.peer.flow.grant(channelId, frame.payload.length);
 
     if (isFin) {
       this.recvBuffers.delete(channelId);
+      this.peer.flow.forget(channelId);
       const full = concatUint8(buf.chunks);
       let ptr = 0, replyTo = null;
 

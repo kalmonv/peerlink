@@ -11,6 +11,9 @@ import { createDebug, shortId } from './debug.js';
 
 const debug = createDebug('peer');
 const PING_PAYLOAD_SIZE = 8; // timestamp f64 de quem enviou o PING
+// O lado não árbitro não faz PING periódico (o árbitro faz); só mede a própria
+// latência neste intervalo, para que peer.latency também valha deste lado.
+const LATENCY_REFRESH = 30000;
 // Conexão que não completa o handshake (HELLO/AUTH/HELLO_ACK) neste tempo é fechada.
 const HANDSHAKE_TIMEOUT = 15000;
 // Frames guardados enquanto uma etapa assíncrona do handshake (HMAC) roda.
@@ -59,9 +62,12 @@ const CHANNEL_OWNER = {
 const MAX_CHANNEL_ID = 0xFFFFFFFF;
 
 export default class PeerHandle extends Emitter {
-  constructor(core, simplePeer) {
+  // swarm: o Swarm por onde a conexão chegou (autenticação e peer.source).
+  // Sem ele (ex.: testes), vale a sala da instância.
+  constructor(core, simplePeer, swarm = null) {
     super();
     this.core = core;
+    this._swarm = swarm || core._room || null;
     this.peer = simplePeer;
     this.onListenerError = core.onListenerError; // listeners do usuário em peer.on(...)
     this.channel = simplePeer._channel || null;
@@ -69,6 +75,11 @@ export default class PeerHandle extends Emitter {
     this.id = simplePeer.id || null;
     this.latency = 0;             // RTT (ms) medido pelo heartbeat
     this.lastSeen = now();        // último frame recebido (qualquer tipo)
+    // Último frame enviado/recebido que não é do heartbeat (PING/PONG): o
+    // árbitro pula o PING quando há tráfego de verdade nos dois sentidos.
+    this._lastTrafficSent = -Infinity;
+    this._lastTrafficSeen = -Infinity;
+    this._lastPong = -Infinity;   // último PONG válido (latência medida)
     this._heartbeatTimer = null;
     // Espaço de channelIds dividido por paridade para que os dois lados nunca
     // gerem o mesmo id: definido no HELLO (menor peerId = pares, maior = ímpares).
@@ -90,11 +101,22 @@ export default class PeerHandle extends Emitter {
       this.close();
     }, HANDSHAKE_TIMEOUT));
     
+    if (core._handles) core._handles.add(this);
+
     this.flow = new FlowController(this);
     this.msg = new MessagingHandler(this);
     this.files = new FileHandler(this);
     this.streams = new StreamsHandler(this);
     this.media = new MediaHandler(this);
+
+    // sdpTransform público e encadeável (addSdpTransform): substitui o do
+    // simple-peer, mantendo o que já houver nele como primeira etapa. Vale para
+    // as renegociações (mídia); a oferta/resposta inicial já foi feita pelo
+    // cliente do tracker antes desta conexão existir.
+    this._sdpTransforms = [];
+    const base = typeof this.peer.sdpTransform === 'function' ? this.peer.sdpTransform : (sdp) => sdp;
+    this.peer.sdpTransform = (sdp) => this._applySdpTransforms(base(sdp));
+    if (typeof core.opts.sdpTransform === 'function') this.addSdpTransform(core.opts.sdpTransform);
 
     this.peer.on('data', d => this._onData(d));
     this.peer.on('close', () => this.close());
@@ -127,7 +149,7 @@ export default class PeerHandle extends Emitter {
   _onConnect() {
     if (this.closed) return;
     this.channel = this.peer._channel;
-    const hello = { v: PROTOCOL_VERSION, id: this.core.id, auth: !!this.core.opts.secret };
+    const hello = { v: PROTOCOL_VERSION, id: this.core.id, auth: !!this._secret() };
     if (hello.auth) hello.nonce = this._nonce;
     this.sendRaw(TYPES.HELLO, 0, 0, 0, encodeMeta(hello));
     this._releaseFrames();
@@ -156,6 +178,7 @@ export default class PeerHandle extends Emitter {
     if (this.closed || !this.peer.connected) return;
     try {
       this.peer.send(encodeFrame(type, flags, channelId, seq, payload));
+      if (type !== TYPES.PING && type !== TYPES.PONG) this._lastTrafficSent = now();
     } catch (e) {
       this.close();
     }
@@ -175,6 +198,7 @@ export default class PeerHandle extends Emitter {
       this.core.emit('error', new PeerlinkError('PROTOCOL', 'Malformed binary frame received'));
       return;
     }
+    if (frame.type !== TYPES.PING && frame.type !== TYPES.PONG) this._lastTrafficSeen = this.lastSeen;
 
     // Uma etapa assíncrona do handshake está rodando: preserva a ordem dos frames.
     if (this._heldFrames) {
@@ -296,7 +320,7 @@ export default class PeerHandle extends Emitter {
     }
 
     // Os dois lados precisam concordar sobre usar secret.
-    const useAuth = !!this.core.opts.secret;
+    const useAuth = !!this._secret();
     if (hello.auth === true) {
       if (!useAuth) {
         this.core.emit('error', new PeerlinkError('AUTH_FAILED', 'Peer requires a secret, but none is configured'));
@@ -330,6 +354,100 @@ export default class PeerHandle extends Emitter {
     this._onAuthenticated();
   }
 
+  // --- API pública da conexão WebRTC -----------------------------------------
+
+  // RTCPeerConnection desta conexão (null se indisponível, ex.: já fechada).
+  // Para ajustes avançados: getSenders()/setParameters(), eventos de sinalização...
+  get connection() {
+    if (this.closed) return null;
+    return (this.peer && this.peer._pc) || null;
+  }
+
+  // Fingerprints DTLS das duas pontas ('algoritmo valor', minúsculas; '' se
+  // indisponível). São as mesmas amarradas à prova do `secret`.
+  getFingerprints() {
+    return this._fingerprints();
+  }
+
+  // Por onde a conexão chegou: 'room' (sala de start()), 'listen' (alguém
+  // discou para nós) ou 'dial' (nós discamos).
+  get source() {
+    return this._swarm ? this._swarm.mode : 'room';
+  }
+
+  // Segredo que autentica esta conexão: o do swarm por onde ela chegou.
+  _secret() {
+    return this._swarm ? this._swarm.secret : (this.core.opts.secret || null);
+  }
+
+  // Estatísticas do RTCPeerConnection (RTCStatsReport), ou null.
+  async getStats() {
+    const pc = this.connection;
+    if (!pc || typeof pc.getStats !== 'function') return null;
+    try {
+      return await pc.getStats();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Rota em uso: { type: 'direct' | 'relay', local, remote, protocol,
+  // relayProtocol, rtt } a partir do par de candidatos selecionado, ou null
+  // enquanto não há par selecionado (ou sem getStats).
+  async getConnectionInfo() {
+    const stats = await this.getStats();
+    if (!stats || typeof stats.forEach !== 'function' || typeof stats.get !== 'function') return null;
+    let pair = null;
+    stats.forEach((s) => {
+      if (!pair && s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId) || null;
+    });
+    if (!pair) {
+      stats.forEach((s) => {
+        if (!pair && s.type === 'candidate-pair' && (s.selected || s.nominated) && s.state === 'succeeded') pair = s;
+      });
+    }
+    if (!pair) return null;
+    const local = stats.get(pair.localCandidateId) || {};
+    const remote = stats.get(pair.remoteCandidateId) || {};
+    const relay = local.candidateType === 'relay' || remote.candidateType === 'relay';
+    return {
+      type: relay ? 'relay' : 'direct',
+      local: local.candidateType || null,     // host | srflx | prflx | relay
+      remote: remote.candidateType || null,
+      protocol: local.protocol || null,        // udp | tcp
+      relayProtocol: local.relayProtocol || null, // udp | tcp | tls (só com relay local)
+      rtt: Number.isFinite(pair.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null
+    };
+  }
+
+  // Acrescenta uma transformação ao SDP das próximas ofertas/respostas desta
+  // conexão (renegociações, ex.: ao adicionar mídia). As transformações rodam
+  // na ordem em que foram adicionadas. Retorna uma função que a remove.
+  addSdpTransform(fn) {
+    if (typeof fn !== 'function') throw new TypeError('addSdpTransform expects a function (sdp) => sdp');
+    this._sdpTransforms.push(fn);
+    return () => {
+      const i = this._sdpTransforms.indexOf(fn);
+      if (i !== -1) this._sdpTransforms.splice(i, 1);
+    };
+  }
+
+  // Uma transformação que lança ou não devolve string é ignorada (o SDP segue
+  // sem ela) e reportada como 'error' LISTENER: nunca derruba a negociação.
+  _applySdpTransforms(sdp) {
+    let out = sdp;
+    for (const fn of this._sdpTransforms.slice()) {
+      try {
+        const r = fn(out, this);
+        if (typeof r === 'string') out = r;
+        else throw new TypeError('sdpTransform must return a string');
+      } catch (err) {
+        this.core.onListenerError(err, 'sdpTransform');
+      }
+    }
+    return out;
+  }
+
   _fingerprints() {
     const pc = this.peer && this.peer._pc;
     try {
@@ -349,12 +467,12 @@ export default class PeerHandle extends Emitter {
 
   async _sendAuth() {
     const { local, remote } = this._authParties();
-    const proof = await this.core.opts.cryptoAdapter.hmacSha256(this.core.opts.secret, authMessage(local, remote));
+    const proof = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(local, remote));
     this.sendRaw(TYPES.AUTH, 0, 0, 0, encodeMeta({ proof }));
   }
 
   _onAuth(frame) {
-    if (!this.core.opts.secret || !this._helloReceived || this.authenticated) {
+    if (!this._secret() || !this._helloReceived || this.authenticated) {
       this.core.emit('error', new PeerlinkError('PROTOCOL', 'Unexpected AUTH'));
       this.close();
       return;
@@ -373,7 +491,7 @@ export default class PeerHandle extends Emitter {
 
   async _verifyAuth(proof) {
     const { local, remote } = this._authParties();
-    const expected = await this.core.opts.cryptoAdapter.hmacSha256(this.core.opts.secret, authMessage(remote, local));
+    const expected = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(remote, local));
     if (this.closed) return;
     if (!safeEqual(proof, expected)) {
       debug('peer %s falhou na autenticação', shortId(this.id));
@@ -420,6 +538,11 @@ export default class PeerHandle extends Emitter {
   }
 
   _announce() {
+    // Handshake terminou depois de pause()/destroy(): a conexão não tem mais sala.
+    if (this.core.paused || this.core.destroyed) {
+      this.close();
+      return;
+    }
     clearTimeout(this._handshakeTimer);
     this._handshakeTimer = null;
     this.ready = true;
@@ -429,10 +552,10 @@ export default class PeerHandle extends Emitter {
     this.core.emit('peerconnect', this);
   }
 
-  // Heartbeat: PING periódico no canal 0; o remoto devolve PONG com o mesmo
-  // timestamp, o que dá a latência (RTT). Qualquer frame recebido conta como
-  // sinal de vida; sem nenhum por heartbeatTimeout, a conexão é dada como
-  // morta e fechada (o ICE pode levar bem mais tempo para perceber).
+  // Heartbeat: PING no canal 0; o remoto devolve PONG com o mesmo timestamp, o
+  // que dá a latência (RTT). Qualquer frame recebido conta como sinal de vida;
+  // sem nenhum por heartbeatTimeout, a conexão é dada como morta e fechada (o
+  // ICE pode levar bem mais tempo para perceber).
   _startHeartbeat() {
     const { heartbeatInterval: interval, heartbeatTimeout: timeout } = this.core.opts;
     if (!interval) return;
@@ -445,8 +568,28 @@ export default class PeerHandle extends Emitter {
         this.close();
         return;
       }
-      this._sendPing();
+      if (this._shouldPing(interval, timeout)) this._sendPing();
     }, interval));
+  }
+
+  // Antes, os dois lados faziam PING a cada intervalo (PING + PONG de cada
+  // lado). Agora, quando o timeout dá folga (≥ 3 intervalos, como no padrão):
+  //   - só o árbitro faz o PING periódico, e o pula se houve tráfego nos dois
+  //     sentidos no último intervalo (os dois lados já têm sinal de vida);
+  //   - o outro lado só faz PING se ficou mais de 1,5 intervalo sem ouvir nada
+  //     (reserva) ou para atualizar a própria latência a cada LATENCY_REFRESH.
+  // No pior caso cada lado fica ~2 intervalos + RTT sem ouvir o outro, dentro
+  // do timeout. Compatível com versões antigas: todo peer responde a PING, e
+  // as antigas continuam fazendo PING sempre.
+  _shouldPing(interval, timeout) {
+    if (timeout < 3 * interval) return true; // sem folga: comportamento antigo
+    const t = now();
+    const silent = t - this.lastSeen;
+    if (this.isArbiter) {
+      const busy = t - this._lastTrafficSeen < interval && t - this._lastTrafficSent < interval;
+      return !busy;
+    }
+    return silent > 1.5 * interval || t - this._lastPong > LATENCY_REFRESH;
   }
 
   _sendPing() {
@@ -462,6 +605,7 @@ export default class PeerHandle extends Emitter {
     // Ignora PONG forjado/antigo (timestamp no futuro ou absurdo).
     if (!Number.isFinite(rtt) || rtt < 0 || rtt > 10 * 60 * 1000) return;
     this.latency = Math.round(rtt);
+    this._lastPong = now();
   }
 
   isAlive() {
@@ -539,6 +683,7 @@ export default class PeerHandle extends Emitter {
     clearTimeout(this._handshakeTimer);
     this._handshakeTimer = null;
     this._heldFrames = null;
+    if (this.core._handles) this.core._handles.delete(this);
     let removed = false;
     if (this.id && this.core.peers.get(this.id) === this) {
       this.core.peers.delete(this.id);
@@ -560,6 +705,6 @@ export default class PeerHandle extends Emitter {
     // descartadas ou que falharam no handshake nunca foram anunciadas).
     if (this.ready) this.core.emit('peerclose', this);
     // Ficou sem peers: volta a procurar com mais frequência.
-    if (removed && typeof this.core._onPeerRemoved === 'function') this.core._onPeerRemoved();
+    if (removed && typeof this.core._onPeerRemoved === 'function') this.core._onPeerRemoved(this);
   }
 }

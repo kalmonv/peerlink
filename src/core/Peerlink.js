@@ -1,7 +1,8 @@
 import Emitter, { reportAsync } from './emitter.js';
 import PeerHandle from './PeerHandle.js';
-import { createTrackerClient } from './tracker.js';
+import Swarm, { MAX_OFFERS } from './swarm.js';
 import { randomHex, unrefTimer } from './utils.js';
+import { DEFAULT_ADDRESS_PERIOD, DEFAULT_ADDRESS_SKEW, directInfoHash, listenEpochs, nextListenChange, generateSecret } from './direct.js';
 import { PeerlinkError } from './errors.js';
 import { MAX_PAYLOAD } from './protocol.js';
 import { createDebug } from './debug.js';
@@ -12,12 +13,8 @@ const debug = createDebug('core');
 
 const MIN_CHUNK_SIZE = 1024;
 
-// Enquanto não há nenhum peer, re-anuncia com backoff exponencial:
-// 2 s, 4 s, 8 s, 16 s, 30 s e para — daí em diante vale o intervalo do próprio
-// tracker (o cliente do bittorrent-tracker re-anuncia sozinho a cada ~30 s).
-// Recomeça do início quando o último peer cai ou em requestMorePeers().
-const ANNOUNCE_MIN_DELAY = 2000;
-const ANNOUNCE_MAX_DELAY = 30000;
+// Opção `id`: 20 bytes em hex (é o peerId anunciado no tracker).
+const ID_RE = /^[0-9a-f]{40}$/i;
 // Quanto requestMorePeers() espera pela resposta do tracker.
 const REQUEST_PEERS_TIMEOUT = 2000;
 
@@ -42,6 +39,24 @@ function validateOptions(o) {
   if (o.heartbeatInterval !== 0 && (!posInt(o.heartbeatTimeout) || o.heartbeatTimeout <= o.heartbeatInterval)) {
     throw new RangeError('heartbeatTimeout must be an integer (ms) greater than heartbeatInterval');
   }
+  if (!Number.isSafeInteger(o.offersWhenConnected) || o.offersWhenConnected < 0 || o.offersWhenConnected > MAX_OFFERS) {
+    throw new RangeError(`offersWhenConnected must be an integer between 0 and ${MAX_OFFERS}`);
+  }
+  if (o.targetPeers !== Infinity && !posInt(o.targetPeers)) {
+    throw new RangeError('targetPeers must be a positive integer or Infinity');
+  }
+  if (!posInt(o.addressPeriod)) {
+    throw new RangeError('addressPeriod must be a positive integer (ms)');
+  }
+  if (!Number.isSafeInteger(o.addressSkew) || o.addressSkew < 0 || o.addressSkew * 2 >= o.addressPeriod) {
+    throw new RangeError('addressSkew must be a non-negative integer (ms) smaller than half of addressPeriod');
+  }
+  if (o.id != null && (typeof o.id !== 'string' || !ID_RE.test(o.id))) {
+    throw new TypeError('id must be a 40-character hex string (20 bytes)');
+  }
+  if (o.sdpTransform != null && typeof o.sdpTransform !== 'function') {
+    throw new TypeError('sdpTransform must be a function (sdp, peer) => sdp');
+  }
   if (o.secret !== undefined && o.secret !== null) {
     if (typeof o.secret !== 'string' || o.secret.length === 0) {
       throw new TypeError('secret must be a non-empty string');
@@ -61,6 +76,10 @@ export default class Peerlink extends Emitter {
       maxMessageSize: 16 * 1024 * 1024,
       heartbeatInterval: 5000,   // PING a cada 5 s (0 desliga o heartbeat)
       heartbeatTimeout: 15000,   // sem nenhum frame do peer por 15 s: conexão morta
+      offersWhenConnected: 2,    // ofertas por anúncio/tracker quando já há peers (0 a 5)
+      targetPeers: Infinity,     // com tantos peers, anuncia sem ofertas (ex.: 1 numa DM)
+      addressPeriod: DEFAULT_ADDRESS_PERIOD, // modo direto: o endereço muda a cada 24 h
+      addressSkew: DEFAULT_ADDRESS_SKEW,     // ...e perto da virada vale também o vizinho (15 min)
       ...opts,
       fileOptions: {
         verifyHash: true,       // padrão de sendFile({ hash }) e verificação no receptor
@@ -70,15 +89,26 @@ export default class Peerlink extends Emitter {
     };
     validateOptions(this.opts);
 
-    this.id = this.randomHex(20);
+    // Id da instância: o peerId no tracker e o id declarado no HELLO.
+    // Aleatório por padrão; fixo com a opção `id` (ex.: derivado da chave
+    // pública do usuário, para o modo direto). Não é uma prova de identidade.
+    this.id = this.opts.id != null ? this.opts.id.toLowerCase() : this.randomHex(20);
     this.peers = new Map();
-    this.client = null;
     this.PeerHandle = PeerHandle;
-    this._announceTimer = null;
-    this._announceDelay = ANNOUNCE_MIN_DELAY;
     this._startTimer = null;
     this._startFinish = null;
-    this._infoHash = null;
+    // O swarm da sala (start()/identifier): cliente do tracker, contagem,
+    // backoff e política de ofertas (ver swarm.js). Existe desde já, ainda sem
+    // infoHash; start() entra no swarm.
+    this._room = new Swarm(this, { mode: 'room', secret: () => this.opts.secret });
+    this._roomWanted = false; // start() foi chamado: resume() volta para a sala
+    // Modo direto: escuta no endereço secreto (listen()). { secret, swarms: Map<época, Swarm>, timer }
+    this._listen = null;
+    this._listenSync = Promise.resolve();
+    // Todas as conexões vivas, inclusive as que ainda estão no handshake (fora
+    // de `peers`): pause()/destroy() precisam fechar essas também.
+    this._handles = new Set();
+    this.paused = false;
     this.destroyed = false;
 
     // Exceções em listeners do usuário (ou handlers async rejeitados) viram
@@ -106,6 +136,7 @@ export default class Peerlink extends Emitter {
 
   // Troca a sala. Se a instância já foi iniciada, re-anuncia na nova sala
   // (o mesmo que chamar start() de novo); as conexões existentes são mantidas.
+  // Pausada, só guarda a sala nova: resume() entra nela.
   setIdentifier(str) {
     if (this.opts.identifier === str) return Promise.resolve();
     this.opts.identifier = str;
@@ -113,9 +144,19 @@ export default class Peerlink extends Emitter {
     return Promise.resolve();
   }
 
+  // Cliente do tracker da sala (null fora dela). Mantido como propriedade da
+  // instância por compatibilidade (diagnóstico, testes).
+  get client() { return this._room.client; }
+  set client(c) { this._room.client = c; }
+
   async start() {
     if (this.destroyed) throw new PeerlinkError('PEER_CLOSED', 'Instance destroyed');
     if (!this.opts.identifier) throw new Error('Identifier required');
+    // start() numa instância pausada é o mesmo que resume(): volta a escutar também.
+    const wasPaused = this.paused;
+    this.paused = false;
+    this._roomWanted = true;
+    if (wasPaused && this._listen) this._syncListen();
     const cryptoAdp = this.opts.cryptoAdapter;
     // Com secret, a sala no tracker é derivada também do segredo: quem só conhece
     // o identifier não encontra o swarm, e o tracker não vê o identifier.
@@ -124,20 +165,17 @@ export default class Peerlink extends Emitter {
       : await cryptoAdp.sha1(this.opts.identifier);
     // destroy() pode ter sido chamado durante o await
     if (this.destroyed) throw new PeerlinkError('PEER_CLOSED', 'Instance destroyed');
+    // ...ou pause(): fica pausada, sem entrar na sala
+    if (this.paused) return;
     this._finishStart();
-    if (this.client) {
-      try { this.client.destroy(); } catch (e) {}
-    }
-    this._infoHash = infoHashHex;
     debug('start: infoHash %s, trackers %o', infoHashHex.slice(0, 8), this.opts.trackers);
 
     return new Promise((resolve) => {
-      this.client = createTrackerClient(this, infoHashHex, this.id);
       // Resolve no primeiro 'update' do tracker ou após 1,5 s; destroy() também resolve.
       this._startFinish = resolve;
-      this.client.once('update', () => this._finishStart());
+      const client = this._room.start(infoHashHex);
+      client.once('update', () => this._finishStart());
       this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
-      this._kickAnnounce();
     });
   }
 
@@ -149,49 +187,144 @@ export default class Peerlink extends Emitter {
     if (resolve) resolve();
   }
 
-  // (Re)inicia o backoff de anúncios. Só agenda enquanto não houver peers.
-  _kickAnnounce() {
-    this._announceDelay = ANNOUNCE_MIN_DELAY;
-    clearTimeout(this._announceTimer);
-    this._announceTimer = null;
-    this._scheduleAnnounce();
+  // Chamado pelo PeerHandle quando um peer anunciado é removido: avisa o
+  // swarm por onde ele chegou.
+  _onPeerRemoved(peer) {
+    if (this.destroyed || this.paused) return;
+    const swarm = (peer && peer._swarm) || this._room;
+    swarm.onPeerRemoved();
   }
 
-  _scheduleAnnounce() {
-    if (this.destroyed || !this.client || this.peers.size > 0) return;
-    const delay = this._announceDelay;
-    this._announceTimer = unrefTimer(setTimeout(() => {
-      this._announceTimer = null;
-      if (this.destroyed || !this.client || this.peers.size > 0) return;
-      debug('announce (sem peers), próximo em até %d ms', Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
-      try { this.client.update(); } catch (e) {}
-      if (delay >= ANNOUNCE_MAX_DELAY) return; // daqui em diante, o intervalo do tracker
-      this._announceDelay = Math.min(delay * 2, ANNOUNCE_MAX_DELAY);
-      this._scheduleAnnounce();
-    }, delay));
+  // --- Modo direto: escuta -----------------------------------------------------
+
+  // Segredo de contato novo (32 bytes aleatórios em hex). Quem o recebe pode
+  // discar para quem escuta com ele.
+  static generateSecret() {
+    return generateSecret();
   }
 
-  // Chamado pelo PeerHandle quando um peer anunciado é removido.
-  _onPeerRemoved() {
-    if (this.peers.size === 0 && !this.destroyed) this._kickAnnounce();
+  get listening() {
+    return !!this._listen;
+  }
+
+  // Fica encontrável no endereço secreto derivado de `secret` (ver direct.js):
+  // anuncia sem ofertas e só responde a quem discar. O endereço muda a cada
+  // addressPeriod; perto da virada, anuncia nos dois. Com outro segredo,
+  // substitui a escuta anterior. Resolve quando os anúncios começam.
+  async listen({ secret } = {}) {
+    if (this.destroyed) throw new PeerlinkError('PEER_CLOSED', 'Instance destroyed');
+    if (typeof secret !== 'string' || secret.length === 0) {
+      throw new TypeError('listen requires a non-empty secret');
+    }
+    const a = this.opts.cryptoAdapter;
+    if (!a || typeof a.hmacSha256 !== 'function') {
+      throw new TypeError('listen requires a cryptoAdapter with hmacSha256');
+    }
+    if (!this._listen || this._listen.secret !== secret) {
+      this.unlisten();
+      this._listen = { secret, swarms: new Map(), timer: null };
+      debug('listen');
+    }
+    return this._syncListen();
+  }
+
+  // Deixa de ser encontrável: sai dos endereços (avisando o tracker). As
+  // conexões já abertas continuam.
+  unlisten() {
+    const l = this._listen;
+    if (!l) return;
+    this._listen = null;
+    this._stopListen(l);
+    debug('unlisten');
+  }
+
+  _stopListen(l) {
+    clearTimeout(l.timer);
+    l.timer = null;
+    for (const swarm of l.swarms.values()) swarm.stop();
+    l.swarms.clear();
+  }
+
+  // Ajusta os swarms de escuta às épocas atuais e agenda a próxima mudança.
+  // Serializado: uma rotação nunca corre junto com outra.
+  _syncListen() {
+    this._listenSync = this._listenSync.then(() => this._doSyncListen(), () => this._doSyncListen());
+    return this._listenSync;
+  }
+
+  async _doSyncListen() {
+    const l = this._listen;
+    if (!l || this.destroyed || this.paused) return;
+    clearTimeout(l.timer);
+    l.timer = null;
+    const { addressPeriod: period, addressSkew: skew } = this.opts;
+    const wanted = listenEpochs(Date.now(), period, skew);
+    for (const [epoch, swarm] of l.swarms) {
+      if (!wanted.includes(epoch)) {
+        swarm.stop();
+        l.swarms.delete(epoch);
+      }
+    }
+    for (const epoch of wanted) {
+      if (l.swarms.has(epoch)) continue;
+      const infoHash = await directInfoHash(this.opts.cryptoAdapter, l.secret, epoch);
+      if (this._listen !== l || this.destroyed || this.paused) return;
+      const swarm = new Swarm(this, { mode: 'listen', secret: l.secret });
+      l.swarms.set(epoch, swarm);
+      swarm.start(infoHash);
+    }
+    debug('escutando nas épocas %o', wanted);
+    const now = Date.now();
+    l.timer = unrefTimer(setTimeout(() => this._syncListen(), Math.max(0, nextListenChange(now, period, skew) - now)));
+  }
+
+  // Sai da sala sem destruir a instância: fecha todas as conexões (os peers
+  // recebem 'peerclose' e transferências em andamento falham com PEER_CLOSED),
+  // avisa o tracker (evento 'stopped') e para os anúncios. Nada é gasto
+  // enquanto pausada: sem ofertas, conexões nem heartbeat. Listeners e opções
+  // são mantidos; resume() (ou start()) volta para a sala.
+  // Enquanto pausada a instância também não é encontrada: quem quiser falar
+  // com ela precisa esperar o resume().
+  pause() {
+    if (this.destroyed || this.paused) return;
+    this.paused = true;
+    debug('pause');
+    this._leave();
+  }
+
+  // Volta para a sala depois de pause(). Resolve como start(). Sem efeito
+  // (resolve na hora) se a instância não está pausada.
+  resume() {
+    if (this.destroyed) return Promise.reject(new PeerlinkError('PEER_CLOSED', 'Instance destroyed'));
+    if (!this.paused) return Promise.resolve();
+    debug('resume');
+    this.paused = false;
+    const tasks = [];
+    if (this._roomWanted) tasks.push(this.start());
+    if (this._listen) tasks.push(this._syncListen());
+    return Promise.all(tasks).then(() => {});
+  }
+
+  // Fecha conexões, timers e o cliente do tracker (comum a pause e destroy).
+  _leave() {
+    this._finishStart();
+
+    // Inclui conexões ainda no handshake, que não estão em `peers`.
+    const handles = new Set([...this._handles, ...this.peers.values()]);
+    for (const peer of handles) {
+      try { peer.close(); } catch (e) {}
+    }
+    this._handles.clear();
+    this.peers.clear();
+
+    this._room.stop();
+    // A escuta é desfeita, mas a configuração fica: resume() volta a ouvir.
+    if (this._listen) this._stopListen(this._listen);
   }
 
   destroy() {
     this.destroyed = true;
-    this._finishStart();
-    clearTimeout(this._announceTimer);
-    this._announceTimer = null;
-
-    const activePeers = Array.from(this.peers.values());
-    for (const peer of activePeers) {
-      try { peer.close(); } catch (e) {}
-    }
-    this.peers.clear();
-
-    if (this.client) {
-      try { this.client.destroy(); } catch (e) {}
-      this.client = null;
-    }
+    this._leave();
     this.removeAllListeners();
   }
 
@@ -200,7 +333,7 @@ export default class Peerlink extends Emitter {
   // continuam chegando depois, via 'peerconnect'.
   requestMorePeers() {
     return new Promise(resolve => {
-      const client = this.client;
+      const client = this._room.client;
       if (!client || this.destroyed) return resolve(this.peers);
       let timer = null;
       const done = () => {
@@ -211,8 +344,9 @@ export default class Peerlink extends Emitter {
       };
       client.on('update', done);
       timer = unrefTimer(setTimeout(done, REQUEST_PEERS_TIMEOUT));
-      try { client.update(); } catch (e) { done(); }
-      this._kickAnnounce();
+      // Pedido explícito: oferta o máximo, ignorando targetPeers e a contagem.
+      try { this._room.update({ force: true }); } catch (e) { done(); }
+      this._room.kickAnnounce();
     });
   }
 

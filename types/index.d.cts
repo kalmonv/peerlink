@@ -4,6 +4,28 @@
 
 /** MediaStream quando a lib "dom" está disponível; senão, unknown. */
 type MediaStreamType = typeof globalThis extends { MediaStream: { prototype: infer T } } ? T : unknown;
+/** RTCPeerConnection / RTCStatsReport quando a lib "dom" está disponível; senão, unknown. */
+type RTCPeerConnectionType = typeof globalThis extends { RTCPeerConnection: { prototype: infer T } } ? T : unknown;
+type RTCStatsReportType = typeof globalThis extends { RTCStatsReport: { prototype: infer T } } ? T : unknown;
+
+/** Rota em uso numa conexão (par de candidatos ICE selecionado). */
+export interface ConnectionInfo {
+  /** 'relay' se algum dos lados usa TURN; senão 'direct'. */
+  type: 'direct' | 'relay';
+  /** Tipo do candidato local: 'host', 'srflx', 'prflx' ou 'relay'. */
+  local: string | null;
+  /** Tipo do candidato remoto. */
+  remote: string | null;
+  /** Transporte do candidato local: 'udp' ou 'tcp'. */
+  protocol: string | null;
+  /** Com relay local: transporte até o TURN ('udp', 'tcp' ou 'tls'). */
+  relayProtocol: string | null;
+  /** RTT (ms) medido pelo ICE no par selecionado, se disponível. */
+  rtt: number | null;
+}
+
+/** Transformação do SDP: recebe o SDP (e o peer) e devolve o SDP alterado. */
+export type SdpTransform = (sdp: string, peer: PeerHandle) => string;
 
 export type PeerlinkErrorCode =
   | 'TRACKER_FAILED'
@@ -34,8 +56,13 @@ export interface RtcConfig {
 }
 
 export interface PeerlinkOptions {
-  /** Identificador da sala: peers com o mesmo identifier (e secret) se encontram. */
-  identifier: string;
+  /** Identificador da sala: peers com o mesmo identifier (e secret) se encontram. Exigido por start(); dispensável só com listen(). */
+  identifier?: string;
+  /**
+   * Id fixo da instância: 40 caracteres hex (20 bytes), normalizado para minúsculas. É o
+   * peerId no tracker e o id declarado no HELLO. Padrão: aleatório. Não prova identidade.
+   */
+  id?: string;
   /** URLs WebSocket de trackers WebTorrent. */
   trackers?: string[];
   /**
@@ -56,6 +83,33 @@ export interface PeerlinkOptions {
   heartbeatInterval?: number;
   /** Sem nenhum frame do peer por este tempo (ms), a conexão é fechada. Padrão 15000; deve ser maior que heartbeatInterval. */
   heartbeatTimeout?: number;
+  /**
+   * Ofertas WebRTC por anúncio e por tracker quando já há peers conectados: inteiro de 0 a 5.
+   * Padrão 2. Sem peers, são até 5. Em ambos os casos, nunca mais que os peers da sala que
+   * ainda não estão conectados (pela contagem do tracker).
+   */
+  offersWhenConnected?: number;
+  /**
+   * Com este número de peers conectados, os anúncios saem sem ofertas (quem chegar depois
+   * é quem oferta). Não recusa conexões. Ex.: 1 numa conversa a dois. Padrão Infinity.
+   */
+  targetPeers?: number;
+  /**
+   * Transformação de SDP aplicada a toda conexão (o mesmo que addSdpTransform em cada
+   * peer, antes das adicionadas depois). Vale para renegociações, ex.: mídia.
+   */
+  sdpTransform?: SdpTransform;
+  /**
+   * Modo direto: de quanto em quanto tempo (ms) o endereço secreto de listen() muda.
+   * Padrão 24 h. Quem escuta e quem disca precisam usar o mesmo valor.
+   */
+  addressPeriod?: number;
+  /**
+   * Modo direto: perto da virada do endereço (até este tempo antes e depois, em ms),
+   * listen() anuncia nos dois endereços, cobrindo relógios adiantados ou atrasados.
+   * Padrão 15 min; menor que metade de addressPeriod.
+   */
+  addressSkew?: number;
   /** Maior mensagem aceita/enviada por send/reply (bytes). Padrão 16 MiB. */
   maxMessageSize?: number;
   fileOptions?: {
@@ -118,6 +172,8 @@ export interface PeerHandleEvents {
 }
 
 export interface PeerHandle extends TypedEmitter<PeerHandleEvents> {
+  /** Por onde a conexão chegou: sala (start()), alguém discou para nós (listen) ou nós discamos (dial). */
+  readonly source: 'room' | 'listen' | 'dial';
   /** peerId declarado pelo peer (autenticado só com `secret`). */
   readonly id: string;
   readonly closed: boolean;
@@ -125,10 +181,31 @@ export interface PeerHandle extends TypedEmitter<PeerHandleEvents> {
   readonly protocolVersion: number;
   /** true quando o handshake terminou (com secret: o peer provou o segredo). */
   readonly authenticated: boolean;
-  /** RTT (ms) medido pelo heartbeat; 0 até o primeiro PONG. */
+  /**
+   * RTT (ms) medido pelo heartbeat; 0 até o primeiro PONG. No lado de maior id é
+   * atualizado a cada ~30 s; no outro, a cada PING (pulado enquanto há tráfego).
+   */
   readonly latency: number;
   /** performance.now() do último frame recebido deste peer. */
   readonly lastSeen: number;
+  /**
+   * RTCPeerConnection desta conexão, para ajustes avançados (getSenders/setParameters,
+   * eventos de sinalização...). null depois de fechada ou se indisponível.
+   */
+  readonly connection: RTCPeerConnectionType | null;
+  /** Fingerprints DTLS das duas pontas ('algoritmo valor', minúsculas; '' se indisponível). */
+  getFingerprints(): { local: string; remote: string };
+  /** Estatísticas do RTCPeerConnection, ou null (fechada ou sem suporte). */
+  getStats(): Promise<RTCStatsReportType | null>;
+  /** Rota em uso (direta ou TURN), ou null enquanto não há par de candidatos selecionado. */
+  getConnectionInfo(): Promise<ConnectionInfo | null>;
+  /**
+   * Acrescenta uma transformação ao SDP das próximas ofertas/respostas desta conexão
+   * (renegociações, ex.: ao adicionar mídia), depois das já existentes. Uma transformação
+   * que lança ou não devolve string é ignorada e reportada como 'error' LISTENER.
+   * Retorna uma função que a remove.
+   */
+  addSdpTransform(fn: SdpTransform): () => void;
   /** Conexão aberta e com sinal de vida recente (heartbeat). */
   isAlive(): boolean;
   close(): void;
@@ -337,6 +414,33 @@ declare class Peerlink {
   readonly peers: Map<string, PeerHandle>;
   /** Conecta aos trackers. Resolve na primeira resposta de um tracker (ou após ~1,5 s). */
   start(): Promise<void>;
+  /** true entre pause() e resume()/start(). */
+  readonly paused: boolean;
+  /**
+   * Sai da sala sem destruir a instância: fecha as conexões ('peerclose'; transferências
+   * falham com PEER_CLOSED), avisa o tracker e para os anúncios. Listeners e opções são
+   * mantidos. Pausada, não gasta rede e não é encontrada por outros peers.
+   */
+  pause(): void;
+  /**
+   * Volta após pause(): à sala (se start() foi chamado) e à escuta (se listen() está ativo).
+   * Sem efeito se não está pausada.
+   */
+  resume(): Promise<void>;
+  /** Segredo de contato novo: 32 bytes aleatórios em hex (64 caracteres). */
+  static generateSecret(): string;
+  /** true depois de listen() e até unlisten() (continua true enquanto pausada). */
+  readonly listening: boolean;
+  /**
+   * Modo direto: fica encontrável no endereço secreto derivado de `secret`, que muda a
+   * cada addressPeriod. Anuncia sem ofertas e só responde a quem discar com o mesmo
+   * segredo; essas conexões chegam por 'peerconnect' com peer.source === 'listen'.
+   * Não precisa de identifier nem de start(). Chamado de novo com outro segredo,
+   * substitui a escuta anterior. Resolve quando os anúncios começam.
+   */
+  listen(options: { secret: string }): Promise<void>;
+  /** Deixa de ser encontrável no endereço secreto. As conexões já abertas continuam. */
+  unlisten(): void;
   /** Fecha todos os peers e o cliente do tracker; a instância não pode ser reiniciada. */
   destroy(): void;
   /** Troca a sala; se já iniciado, re-anuncia na nova (conexões existentes são mantidas). */

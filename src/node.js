@@ -41,15 +41,28 @@ export default class Peerlink extends PeerlinkCore {
     });
   }
 
-  async start() {
-    if (!this.opts.wrtc) {
-      try {
-        const wrtcModule = await import('@roamhq/wrtc');
-        this.opts.wrtc = wrtcModule.default || wrtcModule;
-      } catch (e) {
-        throw new PeerlinkError('WRTC_MISSING', 'PeerlinkError: WRTC_MISSING - Please npm install @roamhq/wrtc');
-      }
+  static generateSecret() {
+    return crypto.randomBytes(32).toString('hex');
+  }
+
+  async _loadWrtc() {
+    if (this.opts.wrtc) return;
+    try {
+      const wrtcModule = await import('@roamhq/wrtc');
+      this.opts.wrtc = wrtcModule.default || wrtcModule;
+    } catch (e) {
+      throw new PeerlinkError('WRTC_MISSING', 'PeerlinkError: WRTC_MISSING - Please npm install @roamhq/wrtc');
     }
+  }
+
+  async start() {
+    await this._loadWrtc();
     await super.start();
+  }
+
+  // Quem escuta também recebe conexões: precisa do wrtc.
+  async listen(opts) {
+    await this._loadWrtc();
+    return super.listen(opts);
   }
 }

@@ -6,10 +6,16 @@ const p = new Peerlink({
   secret: 'segredo',
   rtcConfig: { iceServers: [{ urls: 'turn:turn.exemplo.com:3478', username: 'u', credential: 'c' }] },
   fileOptions: { maxFileSize: 1024 },
+  id: 'ab'.repeat(20),
+  offersWhenConnected: 1,
+  targetPeers: 1,
+  sdpTransform: (sdp) => sdp.replace('a=x', 'a=y'),
 });
 
 p.on('peerconnect', async (peer: PeerHandle) => {
   const latency: number = peer.latency;
+  const via: 'room' | 'listen' | 'dial' = peer.source;
+  void via;
   const [, reply, next] = await p.send<{ ok: boolean }>(peer, { q: 1 }, { awaitReply: true });
   if (reply?.ok && next) await next.reply('ok');
   await peer.respond(new Uint8Array([1, 2]));
@@ -73,7 +79,19 @@ async function sendAll(peer: PeerHandle) {
   await ws.getWriter().close();
   await p.setIdentifier('outra');
   const peers: Map<string, PeerHandle> = await p.requestMorePeers();
-  void peers;
+  p.pause();
+  const paused: boolean = p.paused;
+  await p.resume();
+  const pc: RTCPeerConnection | null = peer.connection;
+  const fp: string = peer.getFingerprints().local;
+  const stats: RTCStatsReport | null = await peer.getStats();
+  const info = await peer.getConnectionInfo();
+  const route: 'direct' | 'relay' | undefined = info?.type;
+  const remove: () => void = peer.addSdpTransform((sdp, who) => sdp + who.id);
+  remove();
+  // @ts-expect-error a transformação precisa devolver string
+  peer.addSdpTransform(() => 1);
+  void peers; void paused; void pc; void fp; void stats; void route;
 }
 void sendAll;
 await p.start();
@@ -82,3 +100,13 @@ await p.start();
 p.on('nao-existe', () => {});
 // @ts-expect-error helpers de stream do Node não existem no entry do browser
 import('peerlink').then(m => m.toNodeReadable);
+
+// Modo direto: escuta
+const contactSecret: string = Peerlink.generateSecret();
+const direct = new Peerlink({ addressPeriod: 3_600_000, addressSkew: 300_000 });
+await direct.listen({ secret: contactSecret });
+const isListening: boolean = direct.listening;
+direct.unlisten();
+// @ts-expect-error listen exige o segredo
+direct.listen({});
+void isListening;

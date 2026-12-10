@@ -34,7 +34,7 @@ test('start() resolves on the first tracker update and clears its timer', async 
   expect(await settled(started)).toBe('resolved');
   expect(p._startTimer).toBe(null);
   p.destroy();
-  expect(p._announceTimer).toBe(null);
+  expect(p._room.announceTimer).toBe(null);
 });
 
 test('destroy() while start() is pending resolves it and leaves no timers', async () => {
@@ -44,7 +44,7 @@ test('destroy() while start() is pending resolves it and leaves no timers', asyn
   p.destroy();
   expect(await settled(started)).toBe('resolved');
   expect(p._startTimer).toBe(null);
-  expect(p._announceTimer).toBe(null);
+  expect(p._room.announceTimer).toBe(null);
   expect(lastClient.destroy).toHaveBeenCalled();
 });
 
@@ -84,7 +84,7 @@ test('internal timers do not keep the Node process alive (unref)', async () => {
   p.start();
   await new Promise(r => setTimeout(r, 0));
   expect(p._startTimer.hasRef()).toBe(false);
-  expect(p._announceTimer.hasRef()).toBe(false);
+  expect(p._room.announceTimer.hasRef()).toBe(false);
   p.destroy();
 });
 
@@ -114,7 +114,7 @@ test('without peers, re-announces with exponential backoff (2, 4, 8, 16, 30 s) a
       [2000, 1], [6000, 2], [14000, 3], [30000, 4], [60000, 5],
       [90000, 5], [150000, 5], // depois de 30 s, vale o intervalo do próprio tracker
     ]);
-    expect(p._announceTimer).toBe(null);
+    expect(p._room.announceTimer).toBe(null);
     p.destroy();
   } finally {
     vi.useRealTimers();

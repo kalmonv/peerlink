@@ -161,6 +161,8 @@ class FlowController extends Emitter {
     this.initialWindow = initialWindow;
     this.credits = /* @__PURE__ */ new Map();
     this.localHighWatermark = 256 * 1024;
+    this.creditBatch = Math.min(64 * 1024, initialWindow - MAX_PAYLOAD);
+    this.pendingCredits = /* @__PURE__ */ new Map();
   }
   // Abre a janela de um canal de envio. Deve ser chamado antes do primeiro acquire().
   open(channelId) {
@@ -242,8 +244,26 @@ class FlowController extends Emitter {
     new DataView(buf.buffer, buf.byteOffset).setUint32(0, amount, false);
     this.peer.sendRaw(TYPES.CREDIT, 0, channelId, 0, buf);
   }
+  // Devolve `amount` bytes de crédito de um canal recebido, agrupando: só
+  // envia o CREDIT quando o acumulado chega a creditBatch.
+  grant(channelId, amount) {
+    if (amount <= 0) return;
+    const total = (this.pendingCredits.get(channelId) || 0) + amount;
+    if (total >= this.creditBatch) {
+      this.pendingCredits.delete(channelId);
+      this.sendCredits(channelId, total);
+    } else {
+      this.pendingCredits.set(channelId, total);
+    }
+  }
+  // O canal recebido terminou (FIN/END, erro ou cancelamento): o remetente já
+  // não precisa de crédito, então o acumulado é descartado sem enviar.
+  forget(channelId) {
+    this.pendingCredits.delete(channelId);
+  }
   destroy() {
     this.credits.clear();
+    this.pendingCredits.clear();
     this.removeAllListeners();
   }
 }
@@ -514,14 +534,16 @@ class MessagingHandler {
     const max = this.peer.core.opts.maxMessageSize + 5;
     if (buf.bytes > max) {
       this.recvBuffers.delete(channelId);
+      this.peer.flow.forget(channelId);
       if (!isFin) this.discarded.add(channelId);
       this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason("Message exceeds maxMessageSize", "TOO_LARGE"));
       this.peer.core.emit("error", new PeerlinkError("TOO_LARGE", `Incoming message exceeds maxMessageSize (${max - 5} bytes)`));
       return;
     }
-    this.peer.flow.sendCredits(channelId, frame.payload.length);
+    if (!isFin) this.peer.flow.grant(channelId, frame.payload.length);
     if (isFin) {
       this.recvBuffers.delete(channelId);
+      this.peer.flow.forget(channelId);
       const full = concatUint8(buf.chunks);
       let ptr = 0, replyTo = null;
       const reject = (reason) => {
@@ -591,11 +613,12 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
     const chunk = queue.shift();
     queuedBytes -= chunk.length;
     controller.enqueue(chunk);
-    peer.flow.sendCredits(channelId, chunk.length);
+    if (!ended) peer.flow.grant(channelId, chunk.length);
   };
   const fail = (err) => {
     if (finished) return;
     finished = true;
+    peer.flow.forget(channelId);
     queue.length = 0;
     queuedBytes = 0;
     try {
@@ -622,6 +645,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
     cancel(reason) {
       if (finished) return;
       finished = true;
+      peer.flow.forget(channelId);
       queue.length = 0;
       queuedBytes = 0;
       wake();
@@ -649,6 +673,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
     end() {
       if (finished || ended) return;
       ended = true;
+      peer.flow.forget(channelId);
       if (waiting && queue.length === 0) {
         finished = true;
         controller.close();
@@ -1473,8 +1498,9 @@ const createDebug = (ns) => {
   };
 };
 const shortId = (id) => typeof id === "string" ? id.slice(0, 8) : String(id);
-const debug$2 = createDebug("peer");
+const debug$3 = createDebug("peer");
 const PING_PAYLOAD_SIZE = 8;
+const LATENCY_REFRESH = 3e4;
 const HANDSHAKE_TIMEOUT = 15e3;
 const MAX_HELD_FRAMES = 64;
 const NONCE_RE = /^[0-9a-f]{32}$/;
@@ -1512,9 +1538,12 @@ const CHANNEL_OWNER = {
 };
 const MAX_CHANNEL_ID = 4294967295;
 class PeerHandle extends Emitter {
-  constructor(core, simplePeer) {
+  // swarm: o Swarm por onde a conexão chegou (autenticação e peer.source).
+  // Sem ele (ex.: testes), vale a sala da instância.
+  constructor(core, simplePeer, swarm = null) {
     super();
     this.core = core;
+    this._swarm = swarm || core._room || null;
     this.peer = simplePeer;
     this.onListenerError = core.onListenerError;
     this.channel = simplePeer._channel || null;
@@ -1522,6 +1551,9 @@ class PeerHandle extends Emitter {
     this.id = simplePeer.id || null;
     this.latency = 0;
     this.lastSeen = now();
+    this._lastTrafficSent = -Infinity;
+    this._lastTrafficSeen = -Infinity;
+    this._lastPong = -Infinity;
     this._heartbeatTimer = null;
     this.ready = false;
     this._helloReceived = false;
@@ -1535,14 +1567,19 @@ class PeerHandle extends Emitter {
     this._heldFrames = null;
     this._handshakeTimer = unrefTimer(setTimeout(() => {
       if (this.ready || this.closed) return;
-      debug$2("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
+      debug$3("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
       this.close();
     }, HANDSHAKE_TIMEOUT));
+    if (core._handles) core._handles.add(this);
     this.flow = new FlowController(this);
     this.msg = new MessagingHandler(this);
     this.files = new FileHandler(this);
     this.streams = new StreamsHandler(this);
     this.media = new MediaHandler(this);
+    this._sdpTransforms = [];
+    const base = typeof this.peer.sdpTransform === "function" ? this.peer.sdpTransform : (sdp) => sdp;
+    this.peer.sdpTransform = (sdp) => this._applySdpTransforms(base(sdp));
+    if (typeof core.opts.sdpTransform === "function") this.addSdpTransform(core.opts.sdpTransform);
     this.peer.on("data", (d) => this._onData(d));
     this.peer.on("close", () => this.close());
     this.peer.on("error", (err) => {
@@ -1566,7 +1603,7 @@ class PeerHandle extends Emitter {
   _onConnect() {
     if (this.closed) return;
     this.channel = this.peer._channel;
-    const hello = { v: PROTOCOL_VERSION, id: this.core.id, auth: !!this.core.opts.secret };
+    const hello = { v: PROTOCOL_VERSION, id: this.core.id, auth: !!this._secret() };
     if (hello.auth) hello.nonce = this._nonce;
     this.sendRaw(TYPES.HELLO, 0, 0, 0, encodeMeta(hello));
     this._releaseFrames();
@@ -1594,6 +1631,7 @@ class PeerHandle extends Emitter {
     if (this.closed || !this.peer.connected) return;
     try {
       this.peer.send(encodeFrame(type, flags, channelId, seq, payload));
+      if (type !== TYPES.PING && type !== TYPES.PONG) this._lastTrafficSent = now();
     } catch (e) {
       this.close();
     }
@@ -1611,6 +1649,7 @@ class PeerHandle extends Emitter {
       this.core.emit("error", new PeerlinkError("PROTOCOL", "Malformed binary frame received"));
       return;
     }
+    if (frame.type !== TYPES.PING && frame.type !== TYPES.PONG) this._lastTrafficSeen = this.lastSeen;
     if (this._heldFrames) {
       if (this._heldFrames.length >= MAX_HELD_FRAMES) {
         this.core.emit("error", new PeerlinkError("PROTOCOL", "Too many frames during handshake"));
@@ -1711,7 +1750,7 @@ class PeerHandle extends Emitter {
       this.close();
       return;
     }
-    const useAuth = !!this.core.opts.secret;
+    const useAuth = !!this._secret();
     if (hello.auth === true) {
       if (!useAuth) {
         this.core.emit("error", new PeerlinkError("AUTH_FAILED", "Peer requires a secret, but none is configured"));
@@ -1741,6 +1780,94 @@ class PeerHandle extends Emitter {
     }
     this._onAuthenticated();
   }
+  // --- API pública da conexão WebRTC -----------------------------------------
+  // RTCPeerConnection desta conexão (null se indisponível, ex.: já fechada).
+  // Para ajustes avançados: getSenders()/setParameters(), eventos de sinalização...
+  get connection() {
+    if (this.closed) return null;
+    return this.peer && this.peer._pc || null;
+  }
+  // Fingerprints DTLS das duas pontas ('algoritmo valor', minúsculas; '' se
+  // indisponível). São as mesmas amarradas à prova do `secret`.
+  getFingerprints() {
+    return this._fingerprints();
+  }
+  // Por onde a conexão chegou: 'room' (sala de start()), 'listen' (alguém
+  // discou para nós) ou 'dial' (nós discamos).
+  get source() {
+    return this._swarm ? this._swarm.mode : "room";
+  }
+  // Segredo que autentica esta conexão: o do swarm por onde ela chegou.
+  _secret() {
+    return this._swarm ? this._swarm.secret : this.core.opts.secret || null;
+  }
+  // Estatísticas do RTCPeerConnection (RTCStatsReport), ou null.
+  async getStats() {
+    const pc = this.connection;
+    if (!pc || typeof pc.getStats !== "function") return null;
+    try {
+      return await pc.getStats();
+    } catch (e) {
+      return null;
+    }
+  }
+  // Rota em uso: { type: 'direct' | 'relay', local, remote, protocol,
+  // relayProtocol, rtt } a partir do par de candidatos selecionado, ou null
+  // enquanto não há par selecionado (ou sem getStats).
+  async getConnectionInfo() {
+    const stats = await this.getStats();
+    if (!stats || typeof stats.forEach !== "function" || typeof stats.get !== "function") return null;
+    let pair = null;
+    stats.forEach((s) => {
+      if (!pair && s.type === "transport" && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId) || null;
+    });
+    if (!pair) {
+      stats.forEach((s) => {
+        if (!pair && s.type === "candidate-pair" && (s.selected || s.nominated) && s.state === "succeeded") pair = s;
+      });
+    }
+    if (!pair) return null;
+    const local = stats.get(pair.localCandidateId) || {};
+    const remote = stats.get(pair.remoteCandidateId) || {};
+    const relay = local.candidateType === "relay" || remote.candidateType === "relay";
+    return {
+      type: relay ? "relay" : "direct",
+      local: local.candidateType || null,
+      // host | srflx | prflx | relay
+      remote: remote.candidateType || null,
+      protocol: local.protocol || null,
+      // udp | tcp
+      relayProtocol: local.relayProtocol || null,
+      // udp | tcp | tls (só com relay local)
+      rtt: Number.isFinite(pair.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1e3) : null
+    };
+  }
+  // Acrescenta uma transformação ao SDP das próximas ofertas/respostas desta
+  // conexão (renegociações, ex.: ao adicionar mídia). As transformações rodam
+  // na ordem em que foram adicionadas. Retorna uma função que a remove.
+  addSdpTransform(fn) {
+    if (typeof fn !== "function") throw new TypeError("addSdpTransform expects a function (sdp) => sdp");
+    this._sdpTransforms.push(fn);
+    return () => {
+      const i = this._sdpTransforms.indexOf(fn);
+      if (i !== -1) this._sdpTransforms.splice(i, 1);
+    };
+  }
+  // Uma transformação que lança ou não devolve string é ignorada (o SDP segue
+  // sem ela) e reportada como 'error' LISTENER: nunca derruba a negociação.
+  _applySdpTransforms(sdp) {
+    let out = sdp;
+    for (const fn of this._sdpTransforms.slice()) {
+      try {
+        const r = fn(out, this);
+        if (typeof r === "string") out = r;
+        else throw new TypeError("sdpTransform must return a string");
+      } catch (err) {
+        this.core.onListenerError(err, "sdpTransform");
+      }
+    }
+    return out;
+  }
   _fingerprints() {
     const pc = this.peer && this.peer._pc;
     try {
@@ -1758,11 +1885,11 @@ class PeerHandle extends Emitter {
   }
   async _sendAuth() {
     const { local, remote } = this._authParties();
-    const proof = await this.core.opts.cryptoAdapter.hmacSha256(this.core.opts.secret, authMessage(local, remote));
+    const proof = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(local, remote));
     this.sendRaw(TYPES.AUTH, 0, 0, 0, encodeMeta({ proof }));
   }
   _onAuth(frame) {
-    if (!this.core.opts.secret || !this._helloReceived || this.authenticated) {
+    if (!this._secret() || !this._helloReceived || this.authenticated) {
       this.core.emit("error", new PeerlinkError("PROTOCOL", "Unexpected AUTH"));
       this.close();
       return;
@@ -1781,10 +1908,10 @@ class PeerHandle extends Emitter {
   }
   async _verifyAuth(proof) {
     const { local, remote } = this._authParties();
-    const expected = await this.core.opts.cryptoAdapter.hmacSha256(this.core.opts.secret, authMessage(remote, local));
+    const expected = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(remote, local));
     if (this.closed) return;
     if (!safeEqual(proof, expected)) {
-      debug$2("peer %s falhou na autenticação", shortId(this.id));
+      debug$3("peer %s falhou na autenticação", shortId(this.id));
       const err = new PeerlinkError("AUTH_FAILED", "Peer failed to prove the shared secret");
       err.peerId = this.id;
       this.core.emit("error", err);
@@ -1819,18 +1946,22 @@ class PeerHandle extends Emitter {
     this._announce();
   }
   _announce() {
+    if (this.core.paused || this.core.destroyed) {
+      this.close();
+      return;
+    }
     clearTimeout(this._handshakeTimer);
     this._handshakeTimer = null;
     this.ready = true;
     this.core.peers.set(this.id, this);
-    debug$2("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
+    debug$3("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
     this._startHeartbeat();
     this.core.emit("peerconnect", this);
   }
-  // Heartbeat: PING periódico no canal 0; o remoto devolve PONG com o mesmo
-  // timestamp, o que dá a latência (RTT). Qualquer frame recebido conta como
-  // sinal de vida; sem nenhum por heartbeatTimeout, a conexão é dada como
-  // morta e fechada (o ICE pode levar bem mais tempo para perceber).
+  // Heartbeat: PING no canal 0; o remoto devolve PONG com o mesmo timestamp, o
+  // que dá a latência (RTT). Qualquer frame recebido conta como sinal de vida;
+  // sem nenhum por heartbeatTimeout, a conexão é dada como morta e fechada (o
+  // ICE pode levar bem mais tempo para perceber).
   _startHeartbeat() {
     const { heartbeatInterval: interval, heartbeatTimeout: timeout } = this.core.opts;
     if (!interval) return;
@@ -1839,12 +1970,31 @@ class PeerHandle extends Emitter {
       if (this.closed) return;
       const silent = now() - this.lastSeen;
       if (silent > timeout) {
-        debug$2("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
+        debug$3("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
         this.close();
         return;
       }
-      this._sendPing();
+      if (this._shouldPing(interval, timeout)) this._sendPing();
     }, interval));
+  }
+  // Antes, os dois lados faziam PING a cada intervalo (PING + PONG de cada
+  // lado). Agora, quando o timeout dá folga (≥ 3 intervalos, como no padrão):
+  //   - só o árbitro faz o PING periódico, e o pula se houve tráfego nos dois
+  //     sentidos no último intervalo (os dois lados já têm sinal de vida);
+  //   - o outro lado só faz PING se ficou mais de 1,5 intervalo sem ouvir nada
+  //     (reserva) ou para atualizar a própria latência a cada LATENCY_REFRESH.
+  // No pior caso cada lado fica ~2 intervalos + RTT sem ouvir o outro, dentro
+  // do timeout. Compatível com versões antigas: todo peer responde a PING, e
+  // as antigas continuam fazendo PING sempre.
+  _shouldPing(interval, timeout) {
+    if (timeout < 3 * interval) return true;
+    const t = now();
+    const silent = t - this.lastSeen;
+    if (this.isArbiter) {
+      const busy = t - this._lastTrafficSeen < interval && t - this._lastTrafficSent < interval;
+      return !busy;
+    }
+    return silent > 1.5 * interval || t - this._lastPong > LATENCY_REFRESH;
   }
   _sendPing() {
     const payload = new Uint8Array(PING_PAYLOAD_SIZE);
@@ -1857,6 +2007,7 @@ class PeerHandle extends Emitter {
     const rtt = now() - sentAt;
     if (!Number.isFinite(rtt) || rtt < 0 || rtt > 10 * 60 * 1e3) return;
     this.latency = Math.round(rtt);
+    this._lastPong = now();
   }
   isAlive() {
     if (this.closed || !this.peer.connected) return false;
@@ -1928,12 +2079,13 @@ class PeerHandle extends Emitter {
     clearTimeout(this._handshakeTimer);
     this._handshakeTimer = null;
     this._heldFrames = null;
+    if (this.core._handles) this.core._handles.delete(this);
     let removed = false;
     if (this.id && this.core.peers.get(this.id) === this) {
       this.core.peers.delete(this.id);
       removed = true;
     }
-    if (this.ready) debug$2("peer %s fechado", shortId(this.id));
+    if (this.ready) debug$3("peer %s fechado", shortId(this.id));
     this.flow.destroy();
     this.msg.destroy();
     this.files.destroy();
@@ -1945,42 +2097,47 @@ class PeerHandle extends Emitter {
     }
     this.emit("close");
     if (this.ready) this.core.emit("peerclose", this);
-    if (removed && typeof this.core._onPeerRemoved === "function") this.core._onPeerRemoved();
+    if (removed && typeof this.core._onPeerRemoved === "function") this.core._onPeerRemoved(this);
   }
 }
-const debug$1 = createDebug("tracker");
+const debug$2 = createDebug("tracker");
 const trackerError = (err) => {
   if (err instanceof PeerlinkError) return err;
   const e = new PeerlinkError("TRACKER_FAILED", err && err.message ? err.message : String(err));
   e.cause = err;
   return e;
 };
-function createTrackerClient(core, infoHashHex, peerIdHex) {
+function createTrackerClient(core, infoHashHex, peerIdHex, swarm) {
   const client = new Client({
     infoHash: infoHashHex,
     peerId: peerIdHex,
     announce: core.opts.trackers,
     wrtc: core.opts.wrtc,
     rtcConfig: core.opts.rtcConfig,
-    port: 6881
+    port: 6881,
+    // Lido a cada anúncio (inclusive os do intervalo do tracker): decide
+    // quantas ofertas WebRTC gerar (ver Swarm.offersWanted).
+    getAnnounceOpts: () => swarm.announceOpts()
   });
-  attachTrackerEvents(core, client);
+  attachTrackerEvents(core, client, swarm);
   client.start();
   return client;
 }
-function attachTrackerEvents(core, client) {
+function attachTrackerEvents(core, client, swarm = core._room) {
   client.on("error", (err) => {
-    debug$1("erro: %s", err && err.message);
+    debug$2("erro: %s", err && err.message);
     core.emit("error", trackerError(err));
   });
   client.on("warning", (err) => {
-    debug$1("aviso: %s", err && err.message);
+    debug$2("aviso: %s", err && err.message);
     core.emit("trackerwarning", trackerError(err));
   });
   const connected = /* @__PURE__ */ new Set();
   client.on("update", (data) => {
     if (!data || !data.announce) return;
-    debug$1("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
+    debug$2("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
+    if (swarm) swarm.recordCount(data.announce, data.complete, data.incomplete);
+    if (swarm && swarm.mode !== "room") return;
     if (connected.has(data.announce)) return;
     connected.add(data.announce);
     core.emit("trackerconnect", data.announce);
@@ -1988,18 +2145,191 @@ function attachTrackerEvents(core, client) {
   client.on("peer", (webrtcPeer) => {
     const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
     if (existing && existing.isAlive()) {
-      debug$1("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
+      debug$2("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
-    debug$1("novo peer %s", shortId(webrtcPeer.id));
-    new core.PeerHandle(core, webrtcPeer);
+    debug$2("novo peer %s", shortId(webrtcPeer.id));
+    new core.PeerHandle(core, webrtcPeer, swarm);
   });
 }
-const debug = createDebug("core");
-const MIN_CHUNK_SIZE = 1024;
+const debug$1 = createDebug("swarm");
 const ANNOUNCE_MIN_DELAY = 2e3;
 const ANNOUNCE_MAX_DELAY = 3e4;
+const MAX_OFFERS = 5;
+const REANNOUNCE_DELAY = 3e3;
+class Swarm {
+  // secret: string, null, ou uma função que o devolve (a sala lê o opts.secret
+  // atual). Autentica as conexões que chegam por este swarm (HELLO/AUTH).
+  constructor(core, { mode = "room", secret = null } = {}) {
+    this.core = core;
+    this.mode = mode;
+    this._secret = secret;
+    this.infoHash = null;
+    this.client = null;
+    this.counts = /* @__PURE__ */ new Map();
+    this.announceTimer = null;
+    this.announceDelay = ANNOUNCE_MIN_DELAY;
+    this.reannounceTimer = null;
+    this.forceOffers = false;
+  }
+  get secret() {
+    const s = typeof this._secret === "function" ? this._secret() : this._secret;
+    return s || null;
+  }
+  // Peers conectados que chegaram por este swarm. Conexões sem swarm (ex.:
+  // criadas à mão nos testes) contam para a sala.
+  connectedCount() {
+    let n = 0;
+    for (const peer of this.core.peers.values()) {
+      const sw = peer && peer._swarm;
+      if (sw === this || !sw && this.mode === "room") n++;
+    }
+    return n;
+  }
+  // Entra no swarm `infoHash` com um cliente de tracker novo (substituindo o
+  // anterior, se houver) e começa os anúncios. Retorna o cliente.
+  start(infoHash) {
+    this.stop();
+    this.infoHash = infoHash;
+    debug$1("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
+    this.client = createTrackerClient(this.core, infoHash, this.core.id, this);
+    this.kickAnnounce();
+    return this.client;
+  }
+  // Sai do swarm: avisa o tracker, para os anúncios e esquece as contagens.
+  stop() {
+    clearTimeout(this.announceTimer);
+    this.announceTimer = null;
+    clearTimeout(this.reannounceTimer);
+    this.reannounceTimer = null;
+    if (this.client) {
+      try {
+        if (typeof this.client.stop === "function") this.client.stop();
+      } catch (e) {
+      }
+      try {
+        this.client.destroy();
+      } catch (e) {
+      }
+      this.client = null;
+    }
+    this.counts.clear();
+  }
+  _active() {
+    return !!this.client && !this.core.destroyed;
+  }
+  // (Re)inicia o backoff de anúncios. Só agenda enquanto não houver peers.
+  kickAnnounce() {
+    this.announceDelay = ANNOUNCE_MIN_DELAY;
+    clearTimeout(this.announceTimer);
+    this.announceTimer = null;
+    this._scheduleAnnounce();
+  }
+  _scheduleAnnounce() {
+    if (this.mode === "listen") return;
+    if (!this._active() || this.connectedCount() > 0) return;
+    const delay = this.announceDelay;
+    this.announceTimer = unrefTimer(setTimeout(() => {
+      this.announceTimer = null;
+      if (!this._active() || this.connectedCount() > 0) return;
+      debug$1("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
+      try {
+        this.client.update();
+      } catch (e) {
+      }
+      if (delay >= ANNOUNCE_MAX_DELAY) return;
+      this.announceDelay = Math.min(delay * 2, ANNOUNCE_MAX_DELAY);
+      this._scheduleAnnounce();
+    }, delay));
+  }
+  // Um peer deste swarm foi removido.
+  onPeerRemoved() {
+    if (!this._active() || this.mode === "listen") return;
+    if (this.connectedCount() === 0) {
+      clearTimeout(this.reannounceTimer);
+      this.reannounceTimer = null;
+      this.kickAnnounce();
+      return;
+    }
+    if (this.reannounceTimer) return;
+    this.reannounceTimer = unrefTimer(setTimeout(() => {
+      this.reannounceTimer = null;
+      if (!this._active()) return;
+      debug$1("peer perdido, re-anunciando");
+      try {
+        this.client.update();
+      } catch (e) {
+      }
+    }, REANNOUNCE_DELAY));
+  }
+  // Resposta de anúncio de um tracker: guarda quantos OUTROS peers há no swarm
+  // (o tracker conta o próprio anunciante). Trackers sem contagem ficam desconhecidos.
+  recordCount(announceUrl, complete, incomplete) {
+    if (!Number.isFinite(complete) && !Number.isFinite(incomplete)) return;
+    const n = (Number.isFinite(complete) ? complete : 0) + (Number.isFinite(incomplete) ? incomplete : 0);
+    this.counts.set(announceUrl, Math.max(0, n - 1));
+  }
+  // Quantas ofertas mandar no próximo anúncio (por tracker). Chamado pelo
+  // cliente do tracker a cada anúncio, inclusive os do intervalo dele.
+  //   - targetPeers atingido: nenhuma (quem chegar depois é quem oferta);
+  //   - swarm conhecido e sem ninguém que ainda não esteja conectado: nenhuma
+  //     (sala vazia ou malha completa); ofertas iriam para ninguém;
+  //   - sem peers: até MAX_OFFERS; com peers: até offersWhenConnected;
+  //     nunca mais do que os peers que faltam.
+  // O anúncio continua sendo enviado (com zero ofertas): mantém a presença no
+  // swarm, e as ofertas de quem chegar continuam sendo respondidas.
+  offersWanted() {
+    if (this.mode === "listen") return 0;
+    if (this.forceOffers) return MAX_OFFERS;
+    const { targetPeers, offersWhenConnected } = this.core.opts;
+    const connected = this.connectedCount();
+    if (connected >= targetPeers) return 0;
+    const cap = connected > 0 ? offersWhenConnected : MAX_OFFERS;
+    if (this.counts.size === 0) return cap;
+    const others = Math.max(...this.counts.values());
+    return Math.max(0, Math.min(cap, others - connected));
+  }
+  announceOpts() {
+    const numwant = this.offersWanted();
+    debug$1("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
+    return { numwant };
+  }
+  // Anuncia agora. force: com o máximo de ofertas, ignorando targetPeers e a
+  // contagem (o cliente lê as opções de forma síncrona dentro de update()).
+  update({ force = false } = {}) {
+    if (!this.client) return;
+    this.forceOffers = force;
+    try {
+      this.client.update();
+    } finally {
+      this.forceOffers = false;
+    }
+  }
+}
+const DIRECT_CONTEXT = "peerlink-direct|";
+const DEFAULT_ADDRESS_PERIOD = 24 * 60 * 60 * 1e3;
+const DEFAULT_ADDRESS_SKEW = 15 * 60 * 1e3;
+const epochOf = (timeMs, period) => Math.floor(timeMs / period);
+async function directInfoHash(cryptoAdapter, secret, epoch) {
+  return (await cryptoAdapter.hmacSha256(secret, DIRECT_CONTEXT + epoch)).slice(0, 40);
+}
+function listenEpochs(timeMs, period, skew) {
+  const e = epochOf(timeMs, period);
+  const epochs = [e];
+  if (timeMs - e * period < skew) epochs.unshift(e - 1);
+  if ((e + 1) * period - timeMs <= skew) epochs.push(e + 1);
+  return epochs;
+}
+function nextListenChange(timeMs, period, skew) {
+  const e = epochOf(timeMs, period);
+  const candidates = [e * period + skew, (e + 1) * period - skew, (e + 1) * period + skew];
+  return Math.min(...candidates.filter((t) => t > timeMs));
+}
+const generateSecret = (randomBytes = null) => randomHex(32, randomBytes);
+const debug = createDebug("core");
+const MIN_CHUNK_SIZE = 1024;
+const ID_RE = /^[0-9a-f]{40}$/i;
 const REQUEST_PEERS_TIMEOUT = 2e3;
 function validateOptions(o) {
   const posInt = (v) => Number.isSafeInteger(v) && v > 0;
@@ -2022,6 +2352,24 @@ function validateOptions(o) {
   if (o.heartbeatInterval !== 0 && (!posInt(o.heartbeatTimeout) || o.heartbeatTimeout <= o.heartbeatInterval)) {
     throw new RangeError("heartbeatTimeout must be an integer (ms) greater than heartbeatInterval");
   }
+  if (!Number.isSafeInteger(o.offersWhenConnected) || o.offersWhenConnected < 0 || o.offersWhenConnected > MAX_OFFERS) {
+    throw new RangeError(`offersWhenConnected must be an integer between 0 and ${MAX_OFFERS}`);
+  }
+  if (o.targetPeers !== Infinity && !posInt(o.targetPeers)) {
+    throw new RangeError("targetPeers must be a positive integer or Infinity");
+  }
+  if (!posInt(o.addressPeriod)) {
+    throw new RangeError("addressPeriod must be a positive integer (ms)");
+  }
+  if (!Number.isSafeInteger(o.addressSkew) || o.addressSkew < 0 || o.addressSkew * 2 >= o.addressPeriod) {
+    throw new RangeError("addressSkew must be a non-negative integer (ms) smaller than half of addressPeriod");
+  }
+  if (o.id != null && (typeof o.id !== "string" || !ID_RE.test(o.id))) {
+    throw new TypeError("id must be a 40-character hex string (20 bytes)");
+  }
+  if (o.sdpTransform != null && typeof o.sdpTransform !== "function") {
+    throw new TypeError("sdpTransform must be a function (sdp, peer) => sdp");
+  }
   if (o.secret !== void 0 && o.secret !== null) {
     if (typeof o.secret !== "string" || o.secret.length === 0) {
       throw new TypeError("secret must be a non-empty string");
@@ -2042,6 +2390,14 @@ let Peerlink$1 = class Peerlink extends Emitter {
       // PING a cada 5 s (0 desliga o heartbeat)
       heartbeatTimeout: 15e3,
       // sem nenhum frame do peer por 15 s: conexão morta
+      offersWhenConnected: 2,
+      // ofertas por anúncio/tracker quando já há peers (0 a 5)
+      targetPeers: Infinity,
+      // com tantos peers, anuncia sem ofertas (ex.: 1 numa DM)
+      addressPeriod: DEFAULT_ADDRESS_PERIOD,
+      // modo direto: o endereço muda a cada 24 h
+      addressSkew: DEFAULT_ADDRESS_SKEW,
+      // ...e perto da virada vale também o vizinho (15 min)
       ...opts,
       fileOptions: {
         verifyHash: true,
@@ -2052,15 +2408,17 @@ let Peerlink$1 = class Peerlink extends Emitter {
       }
     };
     validateOptions(this.opts);
-    this.id = this.randomHex(20);
+    this.id = this.opts.id != null ? this.opts.id.toLowerCase() : this.randomHex(20);
     this.peers = /* @__PURE__ */ new Map();
-    this.client = null;
     this.PeerHandle = PeerHandle;
-    this._announceTimer = null;
-    this._announceDelay = ANNOUNCE_MIN_DELAY;
     this._startTimer = null;
     this._startFinish = null;
-    this._infoHash = null;
+    this._room = new Swarm(this, { mode: "room", secret: () => this.opts.secret });
+    this._roomWanted = false;
+    this._listen = null;
+    this._listenSync = Promise.resolve();
+    this._handles = /* @__PURE__ */ new Set();
+    this.paused = false;
     this.destroyed = false;
     this.onListenerError = (err, evt) => this._reportListenerError(err, evt);
   }
@@ -2081,33 +2439,39 @@ let Peerlink$1 = class Peerlink extends Emitter {
   }
   // Troca a sala. Se a instância já foi iniciada, re-anuncia na nova sala
   // (o mesmo que chamar start() de novo); as conexões existentes são mantidas.
+  // Pausada, só guarda a sala nova: resume() entra nela.
   setIdentifier(str) {
     if (this.opts.identifier === str) return Promise.resolve();
     this.opts.identifier = str;
     if (this.client && !this.destroyed) return this.start();
     return Promise.resolve();
   }
+  // Cliente do tracker da sala (null fora dela). Mantido como propriedade da
+  // instância por compatibilidade (diagnóstico, testes).
+  get client() {
+    return this._room.client;
+  }
+  set client(c) {
+    this._room.client = c;
+  }
   async start() {
     if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
     if (!this.opts.identifier) throw new Error("Identifier required");
+    const wasPaused = this.paused;
+    this.paused = false;
+    this._roomWanted = true;
+    if (wasPaused && this._listen) this._syncListen();
     const cryptoAdp = this.opts.cryptoAdapter;
     const infoHashHex = this.opts.secret ? (await cryptoAdp.hmacSha256(this.opts.secret, "peerlink-room|" + this.opts.identifier)).slice(0, 40) : await cryptoAdp.sha1(this.opts.identifier);
     if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+    if (this.paused) return;
     this._finishStart();
-    if (this.client) {
-      try {
-        this.client.destroy();
-      } catch (e) {
-      }
-    }
-    this._infoHash = infoHashHex;
     debug("start: infoHash %s, trackers %o", infoHashHex.slice(0, 8), this.opts.trackers);
     return new Promise((resolve) => {
-      this.client = createTrackerClient(this, infoHashHex, this.id);
       this._startFinish = resolve;
-      this.client.once("update", () => this._finishStart());
+      const client = this._room.start(infoHashHex);
+      client.once("update", () => this._finishStart());
       this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
-      this._kickAnnounce();
     });
   }
   _finishStart() {
@@ -2117,53 +2481,132 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this._startFinish = null;
     if (resolve) resolve();
   }
-  // (Re)inicia o backoff de anúncios. Só agenda enquanto não houver peers.
-  _kickAnnounce() {
-    this._announceDelay = ANNOUNCE_MIN_DELAY;
-    clearTimeout(this._announceTimer);
-    this._announceTimer = null;
-    this._scheduleAnnounce();
+  // Chamado pelo PeerHandle quando um peer anunciado é removido: avisa o
+  // swarm por onde ele chegou.
+  _onPeerRemoved(peer) {
+    if (this.destroyed || this.paused) return;
+    const swarm = peer && peer._swarm || this._room;
+    swarm.onPeerRemoved();
   }
-  _scheduleAnnounce() {
-    if (this.destroyed || !this.client || this.peers.size > 0) return;
-    const delay = this._announceDelay;
-    this._announceTimer = unrefTimer(setTimeout(() => {
-      this._announceTimer = null;
-      if (this.destroyed || !this.client || this.peers.size > 0) return;
-      debug("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
-      try {
-        this.client.update();
-      } catch (e) {
+  // --- Modo direto: escuta -----------------------------------------------------
+  // Segredo de contato novo (32 bytes aleatórios em hex). Quem o recebe pode
+  // discar para quem escuta com ele.
+  static generateSecret() {
+    return generateSecret();
+  }
+  get listening() {
+    return !!this._listen;
+  }
+  // Fica encontrável no endereço secreto derivado de `secret` (ver direct.js):
+  // anuncia sem ofertas e só responde a quem discar. O endereço muda a cada
+  // addressPeriod; perto da virada, anuncia nos dois. Com outro segredo,
+  // substitui a escuta anterior. Resolve quando os anúncios começam.
+  async listen({ secret } = {}) {
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+    if (typeof secret !== "string" || secret.length === 0) {
+      throw new TypeError("listen requires a non-empty secret");
+    }
+    const a = this.opts.cryptoAdapter;
+    if (!a || typeof a.hmacSha256 !== "function") {
+      throw new TypeError("listen requires a cryptoAdapter with hmacSha256");
+    }
+    if (!this._listen || this._listen.secret !== secret) {
+      this.unlisten();
+      this._listen = { secret, swarms: /* @__PURE__ */ new Map(), timer: null };
+      debug("listen");
+    }
+    return this._syncListen();
+  }
+  // Deixa de ser encontrável: sai dos endereços (avisando o tracker). As
+  // conexões já abertas continuam.
+  unlisten() {
+    const l = this._listen;
+    if (!l) return;
+    this._listen = null;
+    this._stopListen(l);
+    debug("unlisten");
+  }
+  _stopListen(l) {
+    clearTimeout(l.timer);
+    l.timer = null;
+    for (const swarm of l.swarms.values()) swarm.stop();
+    l.swarms.clear();
+  }
+  // Ajusta os swarms de escuta às épocas atuais e agenda a próxima mudança.
+  // Serializado: uma rotação nunca corre junto com outra.
+  _syncListen() {
+    this._listenSync = this._listenSync.then(() => this._doSyncListen(), () => this._doSyncListen());
+    return this._listenSync;
+  }
+  async _doSyncListen() {
+    const l = this._listen;
+    if (!l || this.destroyed || this.paused) return;
+    clearTimeout(l.timer);
+    l.timer = null;
+    const { addressPeriod: period, addressSkew: skew } = this.opts;
+    const wanted = listenEpochs(Date.now(), period, skew);
+    for (const [epoch, swarm] of l.swarms) {
+      if (!wanted.includes(epoch)) {
+        swarm.stop();
+        l.swarms.delete(epoch);
       }
-      if (delay >= ANNOUNCE_MAX_DELAY) return;
-      this._announceDelay = Math.min(delay * 2, ANNOUNCE_MAX_DELAY);
-      this._scheduleAnnounce();
-    }, delay));
+    }
+    for (const epoch of wanted) {
+      if (l.swarms.has(epoch)) continue;
+      const infoHash = await directInfoHash(this.opts.cryptoAdapter, l.secret, epoch);
+      if (this._listen !== l || this.destroyed || this.paused) return;
+      const swarm = new Swarm(this, { mode: "listen", secret: l.secret });
+      l.swarms.set(epoch, swarm);
+      swarm.start(infoHash);
+    }
+    debug("escutando nas épocas %o", wanted);
+    const now2 = Date.now();
+    l.timer = unrefTimer(setTimeout(() => this._syncListen(), Math.max(0, nextListenChange(now2, period, skew) - now2)));
   }
-  // Chamado pelo PeerHandle quando um peer anunciado é removido.
-  _onPeerRemoved() {
-    if (this.peers.size === 0 && !this.destroyed) this._kickAnnounce();
+  // Sai da sala sem destruir a instância: fecha todas as conexões (os peers
+  // recebem 'peerclose' e transferências em andamento falham com PEER_CLOSED),
+  // avisa o tracker (evento 'stopped') e para os anúncios. Nada é gasto
+  // enquanto pausada: sem ofertas, conexões nem heartbeat. Listeners e opções
+  // são mantidos; resume() (ou start()) volta para a sala.
+  // Enquanto pausada a instância também não é encontrada: quem quiser falar
+  // com ela precisa esperar o resume().
+  pause() {
+    if (this.destroyed || this.paused) return;
+    this.paused = true;
+    debug("pause");
+    this._leave();
   }
-  destroy() {
-    this.destroyed = true;
+  // Volta para a sala depois de pause(). Resolve como start(). Sem efeito
+  // (resolve na hora) se a instância não está pausada.
+  resume() {
+    if (this.destroyed) return Promise.reject(new PeerlinkError("PEER_CLOSED", "Instance destroyed"));
+    if (!this.paused) return Promise.resolve();
+    debug("resume");
+    this.paused = false;
+    const tasks = [];
+    if (this._roomWanted) tasks.push(this.start());
+    if (this._listen) tasks.push(this._syncListen());
+    return Promise.all(tasks).then(() => {
+    });
+  }
+  // Fecha conexões, timers e o cliente do tracker (comum a pause e destroy).
+  _leave() {
     this._finishStart();
-    clearTimeout(this._announceTimer);
-    this._announceTimer = null;
-    const activePeers = Array.from(this.peers.values());
-    for (const peer of activePeers) {
+    const handles = /* @__PURE__ */ new Set([...this._handles, ...this.peers.values()]);
+    for (const peer of handles) {
       try {
         peer.close();
       } catch (e) {
       }
     }
+    this._handles.clear();
     this.peers.clear();
-    if (this.client) {
-      try {
-        this.client.destroy();
-      } catch (e) {
-      }
-      this.client = null;
-    }
+    this._room.stop();
+    if (this._listen) this._stopListen(this._listen);
+  }
+  destroy() {
+    this.destroyed = true;
+    this._leave();
     this.removeAllListeners();
   }
   // Pede mais peers ao tracker agora. Resolve com o mapa de peers quando o
@@ -2171,7 +2614,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
   // continuam chegando depois, via 'peerconnect'.
   requestMorePeers() {
     return new Promise((resolve) => {
-      const client = this.client;
+      const client = this._room.client;
       if (!client || this.destroyed) return resolve(this.peers);
       let timer = null;
       const done = () => {
@@ -2183,11 +2626,11 @@ let Peerlink$1 = class Peerlink extends Emitter {
       client.on("update", done);
       timer = unrefTimer(setTimeout(done, REQUEST_PEERS_TIMEOUT));
       try {
-        client.update();
+        this._room.update({ force: true });
       } catch (e) {
         done();
       }
-      this._kickAnnounce();
+      this._room.kickAnnounce();
     });
   }
   send(peer, msg, opts) {
@@ -2237,16 +2680,26 @@ class Peerlink2 extends Peerlink$1 {
       }
     });
   }
-  async start() {
-    if (!this.opts.wrtc) {
-      try {
-        const wrtcModule = await import("@roamhq/wrtc");
-        this.opts.wrtc = wrtcModule.default || wrtcModule;
-      } catch (e) {
-        throw new PeerlinkError("WRTC_MISSING", "PeerlinkError: WRTC_MISSING - Please npm install @roamhq/wrtc");
-      }
+  static generateSecret() {
+    return crypto.randomBytes(32).toString("hex");
+  }
+  async _loadWrtc() {
+    if (this.opts.wrtc) return;
+    try {
+      const wrtcModule = await import("@roamhq/wrtc");
+      this.opts.wrtc = wrtcModule.default || wrtcModule;
+    } catch (e) {
+      throw new PeerlinkError("WRTC_MISSING", "PeerlinkError: WRTC_MISSING - Please npm install @roamhq/wrtc");
     }
+  }
+  async start() {
+    await this._loadWrtc();
     await super.start();
+  }
+  // Quem escuta também recebe conexões: precisa do wrtc.
+  async listen(opts) {
+    await this._loadWrtc();
+    return super.listen(opts);
   }
 }
 exports.PeerlinkError = PeerlinkError;

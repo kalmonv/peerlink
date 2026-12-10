@@ -51,7 +51,9 @@ describe('heartbeat', () => {
   });
 
   test('keeps a busy-but-healthy peer alive (any frame counts as a sign of life)', async () => {
-    const opts = { heartbeatInterval: 20, heartbeatTimeout: 60 };
+    // 100/300 ms: com 20/60 ms, uma trava do event loop (CPU disputada pela
+    // suíte em paralelo; os dois peers estão no mesmo processo) fechava a conexão.
+    const opts = { heartbeatInterval: 100, heartbeatTimeout: 300 };
     const a = createCore(LOW, opts);
     const b = createCore(HIGH, opts);
     const { handleA } = await connectPair(a, b);
@@ -60,7 +62,7 @@ describe('heartbeat', () => {
     b.on('peerclose', () => { closed = true; });
     for (let i = 0; i < 10; i++) {
       await a.send(handleA, 'x'.repeat(1000));
-      await sleep(15);
+      await sleep(75);
     }
     expect(closed).toBe(false);
     expect(handleA.isAlive()).toBe(true);

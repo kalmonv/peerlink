@@ -4,7 +4,9 @@ import { PeerlinkError } from './errors.js';
 // fluxo fim a fim:
 //   - os chunks recebidos ficam numa fila interna e só são entregues ao
 //     consumidor quando ele lê (highWaterMark 0 → pull só com leitura pendente);
-//   - o CREDIT devolvido ao remetente é exatamente o que foi consumido.
+//   - o CREDIT devolvido ao remetente é exatamente o que foi consumido
+//     (agrupado em flow.grant; depois do fim dos dados, nada é devolvido:
+//     o remetente já terminou de enviar).
 // Assim um consumidor lento faz o remetente pausar e a memória do receptor
 // fica limitada à janela de créditos (flow.initialWindow).
 export function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
@@ -26,12 +28,13 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow } = 
     const chunk = queue.shift();
     queuedBytes -= chunk.length;
     controller.enqueue(chunk);
-    peer.flow.sendCredits(channelId, chunk.length);
+    if (!ended) peer.flow.grant(channelId, chunk.length);
   };
 
   const fail = (err) => {
     if (finished) return;
     finished = true;
+    peer.flow.forget(channelId);
     queue.length = 0;
     queuedBytes = 0;
     try { controller.error(err); } catch (e) {}
@@ -52,6 +55,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow } = 
     cancel(reason) {
       if (finished) return;
       finished = true;
+      peer.flow.forget(channelId);
       queue.length = 0;
       queuedBytes = 0;
       wake();
@@ -83,6 +87,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow } = 
     end() {
       if (finished || ended) return;
       ended = true;
+      peer.flow.forget(channelId);
       if (waiting && queue.length === 0) {
         finished = true;
         controller.close();

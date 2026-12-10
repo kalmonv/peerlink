@@ -13,22 +13,26 @@ const trackerError = (err) => {
   return e;
 };
 
-export function createTrackerClient(core, infoHashHex, peerIdHex) {
+// swarm: o Swarm dono deste cliente (política de ofertas e contagem do swarm).
+export function createTrackerClient(core, infoHashHex, peerIdHex, swarm) {
   const client = new Client({
     infoHash: infoHashHex,
     peerId: peerIdHex,
     announce: core.opts.trackers,
     wrtc: core.opts.wrtc,
     rtcConfig: core.opts.rtcConfig,
-    port: 6881
+    port: 6881,
+    // Lido a cada anúncio (inclusive os do intervalo do tracker): decide
+    // quantas ofertas WebRTC gerar (ver Swarm.offersWanted).
+    getAnnounceOpts: () => swarm.announceOpts()
   });
-  attachTrackerEvents(core, client);
+  attachTrackerEvents(core, client, swarm);
   client.start();
   return client;
 }
 
 // Liga os eventos do cliente do tracker aos eventos do Peerlink.
-export function attachTrackerEvents(core, client) {
+export function attachTrackerEvents(core, client, swarm = core._room) {
   // Erro fatal do cliente: só 'error' (antes saía também como 'trackerwarning').
   client.on('error', err => {
     debug('erro: %s', err && err.message);
@@ -47,6 +51,10 @@ export function attachTrackerEvents(core, client) {
   client.on('update', data => {
     if (!data || !data.announce) return;
     debug('update de %s: %d seeders, %d leechers', data.announce, data.complete, data.incomplete);
+    if (swarm) swarm.recordCount(data.announce, data.complete, data.incomplete);
+    // trackerconnect é da sala (primeira resposta de cada tracker após start());
+    // os swarms do modo direto não o emitem.
+    if (swarm && swarm.mode !== 'room') return;
     if (connected.has(data.announce)) return;
     connected.add(data.announce);
     core.emit('trackerconnect', data.announce);
@@ -63,6 +71,6 @@ export function attachTrackerEvents(core, client) {
       return;
     }
     debug('novo peer %s', shortId(webrtcPeer.id));
-    new core.PeerHandle(core, webrtcPeer);
+    new core.PeerHandle(core, webrtcPeer, swarm);
   });
 }

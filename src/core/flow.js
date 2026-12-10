@@ -1,5 +1,5 @@
 import Emitter from './emitter.js';
-import { TYPES } from './protocol.js';
+import { TYPES, MAX_PAYLOAD } from './protocol.js';
 import { PeerlinkError } from './errors.js';
 
 export default class FlowController extends Emitter {
@@ -7,8 +7,15 @@ export default class FlowController extends Emitter {
     super();
     this.peer = peerHandle;
     this.initialWindow = initialWindow;
-    this.credits = new Map(); // channelId -> bytes
+    this.credits = new Map(); // channelId -> bytes (canais que ENVIAMOS)
     this.localHighWatermark = 256 * 1024;
+    // Créditos de canais que RECEBEMOS, acumulados até creditBatch antes de
+    // virar um frame CREDIT (um por chunk de 16 KiB era desperdício).
+    // Sem deadlock: o crédito retido nunca passa de creditBatch, então com
+    // tudo consumido o remetente ainda tem initialWindow − creditBatch ≥ um
+    // chunk máximo de janela livre.
+    this.creditBatch = Math.min(64 * 1024, initialWindow - MAX_PAYLOAD);
+    this.pendingCredits = new Map(); // channelId -> bytes consumidos e ainda não devolvidos
   }
 
   // Abre a janela de um canal de envio. Deve ser chamado antes do primeiro acquire().
@@ -110,8 +117,28 @@ async waitLocalBuffer() {
     this.peer.sendRaw(TYPES.CREDIT, 0, channelId, 0, buf);
   }
 
+  // Devolve `amount` bytes de crédito de um canal recebido, agrupando: só
+  // envia o CREDIT quando o acumulado chega a creditBatch.
+  grant(channelId, amount) {
+    if (amount <= 0) return;
+    const total = (this.pendingCredits.get(channelId) || 0) + amount;
+    if (total >= this.creditBatch) {
+      this.pendingCredits.delete(channelId);
+      this.sendCredits(channelId, total);
+    } else {
+      this.pendingCredits.set(channelId, total);
+    }
+  }
+
+  // O canal recebido terminou (FIN/END, erro ou cancelamento): o remetente já
+  // não precisa de crédito, então o acumulado é descartado sem enviar.
+  forget(channelId) {
+    this.pendingCredits.delete(channelId);
+  }
+
   destroy() {
     this.credits.clear();
+    this.pendingCredits.clear();
     this.removeAllListeners();
   }
 }

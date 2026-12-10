@@ -28,13 +28,13 @@ You run no server of your own: the tracker only introduces peers, and data goes 
 
 ## ⚙️ How it works
 
-1. **Discovery:** the `identifier` becomes an *info hash* (SHA-1, or an HMAC with `secret`), which is announced to WebTorrent trackers over WebSocket. The tracker relays WebRTC offers (SDP) between peers in the same room.
+1. **Discovery:** the `identifier` becomes an *info hash* (SHA-1, or an HMAC with `secret`), which is announced to WebTorrent trackers over WebSocket. The tracker relays WebRTC offers (SDP) between peers in the same room. Each offer is expensive (an `RTCPeerConnection` that gathers STUN/TURN candidates), so offers are only generated when they are useful: in an empty room, or when every peer in the room is already connected, announces carry no offers, and whoever arrives later makes the offer ([`offersWhenConnected` and `targetPeers`](#new-peerlinkoptions)).
 2. **Connection:** each pair of peers opens a WebRTC DataChannel. A handshake (HELLO) exchanges ids and the protocol version, plus the secret proof when `secret` is set. Duplicate connections to the same peer are dropped deterministically.
 3. **Protocol:** binary frames with a 9-byte header (type, flags, channel, sequence) run over the DataChannel. Every message, file and stream gets its own channel, so many can run at once without mixing.
-4. **Flow control:** each channel has a 512 KiB credit window. The receiver only returns credit when its consumer reads the data, so a slow consumer slows the sender down instead of exhausting memory.
+4. **Flow control:** each channel has a 512 KiB credit window. The receiver only returns credit when its consumer reads the data, so a slow consumer slows the sender down instead of exhausting memory. Credit is returned in 64 KiB batches, and never after the channel ends (a small message only gets the ACK).
 5. **Reliability:**
    - The receiver acknowledges (ACK) messages, files (after checking size and hash) and the end of streams.
-   - A heartbeat measures latency and detects dead peers.
+   - A heartbeat measures latency and detects dead peers. Only one side of each connection (the one with the lower id) sends the periodic PING, and it is skipped while there is traffic in both directions. The other side only pings as a fallback or to measure its own latency (every 30 s).
 
 ---
 
@@ -301,6 +301,7 @@ Full typings are in [`types/index.d.ts`](types/index.d.ts). Events are typed in 
 | Option | Default | Description |
 | --- | --- | --- |
 | `identifier` | — (required) | Room: peers with the same identifier find each other. |
+| `id` | random | Fixed instance id (40 hex): the tracker peerId and the HELLO id. It is declared, not proven. |
 | `trackers` | `openwebtorrent`, `webtorrent.dev` | WebSocket URLs of WebTorrent trackers. |
 | `secret` | — | Shared secret: the room is derived from it and peers must prove it ([Security](#-security)). |
 | `rtcConfig` | public STUN | `RTCPeerConnection` configuration ([STUN and TURN](#-stun-and-turn)). |
@@ -309,7 +310,12 @@ Full typings are in [`types/index.d.ts`](types/index.d.ts). Events are typed in 
 | `messageTimeout` | `30000` | How long (ms) to wait for an acknowledgement or reply. |
 | `maxMessageSize` | 16 MiB | Largest `send`/`reply` message (above it: `TOO_LARGE`). Use files or streams for more. |
 | `heartbeatInterval` | `5000` | PING interval (ms); `0` turns the heartbeat off. |
-| `heartbeatTimeout` | `15000` | If no frame arrives from the peer in this time, the connection is closed. |
+| `heartbeatTimeout` | `15000` | If no frame arrives from the peer in this time, the connection is closed. Below 3× `heartbeatInterval`, both sides ping every interval (without the savings above). |
+| `offersWhenConnected` | `2` | WebRTC offers per announce and per tracker once there are peers (0 to 5; with no peers, up to 5). Never more than the room's peers not yet connected, according to the tracker's count. |
+| `sdpTransform` | — | `(sdp, peer) => sdp` applied to every connection on renegotiations (e.g. media), before those from `peer.addSdpTransform()`. |
+| `targetPeers` | `Infinity` | With this many peers, announces carry no offers (connections are not refused). Use `1` for a one-to-one conversation. |
+| `addressPeriod` | `86400000` (24 h) | Direct mode: how often the secret address used by `listen()` changes. Must be the same on both sides. |
+| `addressSkew` | `900000` (15 min) | Direct mode: near the switch, `listen()` announces on both addresses (clock tolerance). Smaller than half of `addressPeriod`. |
 | `fileOptions.verifyHash` | `true` | Send and verify SHA-256 for files. |
 | `fileOptions.maxFileSize` | `Infinity` | Larger offers are rejected automatically. |
 
@@ -320,9 +326,14 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | Method | Returns | Description |
 | --- | --- | --- |
 | `start()` | `Promise<void>` | Connects to the trackers. While there are no peers, re-announces with backoff (2 to 30 s). |
+| `pause()` | `void` | Leaves the room without destroying the instance: closes the connections (`peerclose`), tells the tracker and stops announcing. While paused it uses no network, but it cannot be found either. Listeners and options are kept. |
+| `resume()` | `Promise<void>` | Undoes `pause()`: rejoins the room (if `start()` was called) and listens again (if `listen()` is active). `paused` tells the state. |
+| `listen({ secret })` | `Promise<void>` | Direct mode: become reachable at the secret address derived from `secret` (it changes every `addressPeriod`). Announces carry no offers; only those who know the secret can connect (`peer.source === 'listen'`). Needs neither `identifier` nor `start()`. |
+| `unlisten()` | `void` | Stop being reachable at the secret address. Open connections stay. `listening` tells the state. |
+| `Peerlink.generateSecret()` | `string` | A new contact secret (32 random bytes, hex). |
 | `destroy()` | `void` | Closes peers and the tracker client; the instance cannot be restarted. |
 | `setIdentifier(id)` | `Promise<void>` | Switches rooms; if started, re-announces in the new one. Existing connections are kept. |
-| `requestMorePeers()` | `Promise<Map>` | Announces now; resolves on the tracker's answer (or after ~2 s). |
+| `requestMorePeers()` | `Promise<Map>` | Announces now with the maximum number of offers (ignores `targetPeers` and the tracker's count); resolves on the tracker's answer (or after ~2 s). |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, reply, msg]>` | Message (string, JSON or `Uint8Array`). |
 | `sendFile(peer, source, opts)` | `FileTransfer` | Options: `name`, `mime`, `size`, `hash`, `sha256` (hash declared in the offer), `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | One-way stream to the peer. |
@@ -331,8 +342,8 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `id` | `string` | Our peerId (random per instance). |
 
 **PeerHandle:**
-- Properties: `id`, `latency` (RTT in ms), `lastSeen`, `protocolVersion`, `authenticated`.
-- Methods: `isAlive()`, `close()`, `respond(data, opts)`.
+- Properties: `id`, `source` (`room`, `listen` or `dial`: how the connection arrived), `latency` (RTT in ms), `lastSeen`, `protocolVersion`, `authenticated`, `connection` (the `RTCPeerConnection`, for advanced tweaks; `null` once closed).
+- Methods: `isAlive()`, `close()`, `respond(data, opts)`, `getFingerprints()` (DTLS of both ends), `getStats()`, `getConnectionInfo()` (route in use: `{ type: 'direct' | 'relay', local, remote, protocol, relayProtocol, rtt }`), `addSdpTransform(fn)` (changes the SDP of the next renegotiations, e.g. Opus parameters; returns a function that removes it).
 - Event: `close`.
 
 **FileTransfer:**
@@ -465,7 +476,8 @@ localStorage.debug = 'peerlink:*';           // Browser (then reload)
 ```
 
 Namespaces:
-- `peerlink:core`: announces;
+- `peerlink:core`: start, pause and resume;
+- `peerlink:swarm`: announces and offers per swarm;
 - `peerlink:tracker`;
 - `peerlink:peer`: connections, handshake and heartbeat.
 
