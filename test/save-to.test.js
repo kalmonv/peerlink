@@ -139,24 +139,78 @@ test('connection drop in the middle of saveTo(WritableStream): abort() with PEER
   a.destroy(); b.destroy();
 });
 
-test('connection drop in the middle of saveTo(path) (Node): rejects; the partial file stays on disk', async () => {
+// Arquivos temporários (.part) que saveTo(path) deixou numa pasta.
+const leftovers = (dir) => fs.readdirSync(dir).filter(n => n.endsWith('.part'));
+
+const dropMidway = async (dest, saveOpts) => {
   const { a, b, handleA, rawA } = await setup();
   const data = crypto.randomBytes(4 * 1024 * 1024);
-  const dest = path.join(tmpDir, 'partial.bin');
   const got = onFile(b, async (offer) => {
     const incoming = await offer.accept();
     incoming.on('progress', ({ received }) => { if (received > 512 * 1024 && !rawA.destroyed) rawA.destroy(); });
-    return incoming.saveTo(dest).then(() => null, e => e);
+    return incoming.saveTo(dest, saveOpts).then(() => null, e => e);
   });
   a.sendFile(handleA, data, { name: 'x' }).promise.catch(() => {});
   const err = await got;
+  a.destroy(); b.destroy();
+  return { err, data };
+};
+
+test('connection drop in the middle of saveTo(path) (Node): rejects; the existing file is untouched, no temp left', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'drop-'));
+  const dest = path.join(dir, 'partial.bin');
+  fs.writeFileSync(dest, 'versão anterior');
+  const { err } = await dropMidway(dest);
   expect(err.code).toBe('PEER_CLOSED');
-  await sleep(50); // o fs.WriteStream destruído fecha o descritor de forma assíncrona
+  expect(fs.readFileSync(dest, 'utf8')).toBe('versão anterior');
+  expect(leftovers(dir)).toEqual([]);
+});
+
+test('connection drop in saveTo(path, { keepPartial }) (Node): the partial goes to the final name, as an exact prefix', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'keep-'));
+  const dest = path.join(dir, 'partial.bin');
+  const { err, data } = await dropMidway(dest, { keepPartial: true });
+  expect(err.code).toBe('PEER_CLOSED');
   const size = fs.statSync(dest).size;
   expect(size).toBeGreaterThan(0);
   expect(size).toBeLessThan(data.length);
   // O que foi gravado é um prefixo exato dos dados (útil para retomada).
   expect(fs.readFileSync(dest).equals(data.subarray(0, size))).toBe(true);
+  expect(leftovers(dir)).toEqual([]);
+});
+
+test('HASH_MISMATCH in saveTo(path) (Node): unverified bytes never reach the destination', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'mismatch-'));
+  const dest = path.join(dir, 'plugin.js');
+  fs.writeFileSync(dest, 'conteúdo bom');
+  const { a, b, handleA } = await setup();
+  const data = crypto.randomBytes(256 * 1024);
+  const got = onFile(b, (offer) => offer.accept(dest, { expectedHash: '0'.repeat(64) }).then(() => null, e => e));
+  await a.sendFile(handleA, data, { name: 'x' }).promise.catch(() => {});
+  expect((await got).code).toBe('HASH_MISMATCH');
+  expect(fs.readFileSync(dest, 'utf8')).toBe('conteúdo bom');
+  expect(leftovers(dir)).toEqual([]);
+  a.destroy(); b.destroy();
+});
+
+test('saveTo(path) (Node): during the transfer the destination keeps its old content; replaced only at the end', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'atomic-'));
+  const dest = path.join(dir, 'f.bin');
+  fs.writeFileSync(dest, 'antigo');
+  const { a, b, handleA } = await setup();
+  const data = crypto.randomBytes(2 * 1024 * 1024);
+  const during = [];
+  const got = onFile(b, async (offer) => {
+    const incoming = await offer.accept({ expectedHash: sha256(data) });
+    incoming.on('progress', () => { if (during.length < 3) during.push(fs.readFileSync(dest, 'utf8')); });
+    await incoming.saveTo(dest);
+  });
+  await a.sendFile(handleA, data, { name: 'x' }).promise;
+  await got;
+  expect(during.length).toBeGreaterThan(0);
+  expect(during.every(c => c === 'antigo')).toBe(true);
+  expect(fs.readFileSync(dest).equals(data)).toBe(true);
+  expect(leftovers(dir)).toEqual([]);
   a.destroy(); b.destroy();
 });
 

@@ -9,13 +9,19 @@ import { PeerlinkError } from './errors.js';
 //     o remetente já terminou de enviar).
 // Assim um consumidor lento faz o remetente pausar e a memória do receptor
 // fica limitada à janela de créditos (flow.initialWindow).
-export function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
+// onFinish: chamado uma vez quando o stream encerra de vez (lido até o fim, erro
+// ou cancelamento), isto é, quando a fila deixa de reter memória.
+export function createInboundStream(peer, channelId, { onCancel, onOverflow, onFinish } = {}) {
   const queue = [];
   let queuedBytes = 0;
   let controller = null;
   let waiting = null; // resolve do pull() aguardando dados
   let ended = false;
   let finished = false; // encerrado de vez (erro, cancelamento ou fechado)
+  const finish = () => {
+    finished = true;
+    if (onFinish) onFinish();
+  };
 
   const wake = () => {
     if (!waiting) return;
@@ -33,7 +39,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow } = 
 
   const fail = (err) => {
     if (finished) return;
-    finished = true;
+    finish();
     peer.flow.forget(channelId);
     queue.length = 0;
     queuedBytes = 0;
@@ -46,7 +52,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow } = 
     pull() {
       if (queue.length > 0) return deliver();
       if (ended) {
-        finished = true;
+        finish();
         controller.close();
         return;
       }
@@ -54,7 +60,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow } = 
     },
     cancel(reason) {
       if (finished) return;
-      finished = true;
+      finish();
       peer.flow.forget(channelId);
       queue.length = 0;
       queuedBytes = 0;
@@ -89,7 +95,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow } = 
       ended = true;
       peer.flow.forget(channelId);
       if (waiting && queue.length === 0) {
-        finished = true;
+        finish();
         controller.close();
         wake();
       }

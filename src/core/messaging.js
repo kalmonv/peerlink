@@ -18,12 +18,18 @@ const settledSafely = (promise) => {
   return promise;
 };
 
+// Mensagens de vários frames em remontagem ao mesmo tempo, por peer.
+export const MAX_INCOMPLETE_MESSAGES = 64;
+// Mensagens recusadas lembradas para ignorar os frames ainda em voo.
+const MAX_DISCARDED = 256;
+
 export class MessagingHandler {
   constructor(peer) {
     this.peer = peer;
     this.inFlight = new Map();   // channelId enviado -> { resolve, reject, to }
     this.recvBuffers = new Map(); // channelId recebido -> { chunks, bytes }
-    this.discarded = new Set();   // mensagens recebidas descartadas por tamanho
+    this.discarded = new Set();   // mensagens recebidas recusadas (até MAX_DISCARDED)
+    this.pendingBytes = 0;        // soma dos bytes em remontagem (recvBuffers)
     this.outgoing = new Map();    // channelId enviando -> { abortReason }
     this.lastReceivedId = null;  // channelId da última mensagem completa recebida
   }
@@ -211,30 +217,65 @@ export class MessagingHandler {
       return;
     }
 
+    // Recusa a mensagem: descarta o que chegou dela, ignora o resto e avisa
+    // o remetente (a entrega dele falha) e o app local.
+    const refuse = (code, reason, localMessage) => {
+      this._dropBuffer(channelId);
+      if (!isFin) this._markDiscarded(channelId);
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason, code));
+      this.peer.core.emit('error', new PeerlinkError(code, localMessage));
+    };
+
     let buf = this.recvBuffers.get(channelId);
-    if (!buf) { buf = { chunks: [], bytes: 0 }; this.recvBuffers.set(channelId, buf); }
+    if (!buf) {
+      // Mensagens de vários frames ficam em remontagem até o FIN: limita
+      // quantas um peer pode deixar abertas ao mesmo tempo.
+      if (!isFin && this.recvBuffers.size >= MAX_INCOMPLETE_MESSAGES) {
+        return refuse('TOO_LARGE', 'Too many incomplete messages',
+          `Peer has more than ${MAX_INCOMPLETE_MESSAGES} incomplete messages`);
+      }
+      // granted: crédito já devolvido (ou agrupado em flow.grant);
+      // deferred: crédito retido porque a remontagem passou do orçamento.
+      buf = { chunks: [], bytes: 0, granted: 0, deferred: 0 };
+      this.recvBuffers.set(channelId, buf);
+    }
+    const len = frame.payload.length;
     buf.chunks.push(frame.payload);
-    buf.bytes += frame.payload.length;
+    buf.bytes += len;
+    this.pendingBytes += len;
 
     // Limite de memória por mensagem (+5 bytes de cabeçalho: replyTo + subtipo).
     const max = this.peer.core.opts.maxMessageSize + 5;
     if (buf.bytes > max) {
-      this.recvBuffers.delete(channelId);
-      this.peer.flow.forget(channelId);
-      if (!isFin) this.discarded.add(channelId);
-      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason('Message exceeds maxMessageSize', 'TOO_LARGE'));
-      this.peer.core.emit('error', new PeerlinkError('TOO_LARGE', `Incoming message exceeds maxMessageSize (${max - 5} bytes)`));
-      return;
+      return refuse('TOO_LARGE', 'Message exceeds maxMessageSize',
+        `Incoming message exceeds maxMessageSize (${max - 5} bytes)`);
     }
 
-    // Mensagens são remontadas em memória (limitadas acima): crédito devolvido
-    // na hora (agrupado). No último frame, não: o remetente já terminou e
-    // liberou a janela, e o ACK é a confirmação que ele espera.
-    if (!isFin) this.peer.flow.grant(channelId, frame.payload.length);
+    // O remetente só pode ter initialWindow bytes além do crédito devolvido.
+    if (buf.bytes - buf.granted > this.peer.flow.initialWindow) {
+      return refuse('PROTOCOL', 'Flow control violation',
+        `Flow control violation on message channel ${channelId}`);
+    }
+
+    // Mensagens são remontadas em memória: crédito devolvido na hora
+    // (agrupado), enquanto o total em remontagem neste peer cabe no orçamento.
+    // Acima dele, o crédito fica retido (o remetente pausa), exceto para a
+    // mensagem mais antiga, que sempre avança: ela termina (ou estoura o
+    // maxMessageSize), sai da remontagem e libera a vez das outras.
+    // No último frame, não: o remetente já terminou e liberou a janela, e o
+    // ACK é a confirmação que ele espera.
+    if (!isFin) {
+      const oldest = this.recvBuffers.keys().next().value === channelId;
+      if (oldest || this.pendingBytes <= this._budget()) {
+        this._grant(channelId, buf, buf.deferred + len);
+        buf.deferred = 0;
+      } else {
+        buf.deferred += len;
+      }
+    }
 
     if (isFin) {
-      this.recvBuffers.delete(channelId);
-      this.peer.flow.forget(channelId);
+      this._dropBuffer(channelId);
       const full = concatUint8(buf.chunks);
       let ptr = 0, replyTo = null;
 
@@ -285,6 +326,47 @@ export class MessagingHandler {
     }
   }
 
+  // Orçamento de bytes em remontagem por peer (todas as mensagens incompletas).
+  _budget() {
+    return 2 * (this.peer.core.opts.maxMessageSize + 5);
+  }
+
+  _grant(channelId, buf, amount) {
+    if (amount <= 0) return;
+    buf.granted += amount;
+    this.peer.flow.grant(channelId, amount);
+  }
+
+  // Tira uma mensagem da remontagem (completa ou recusada) e, com o espaço
+  // liberado, devolve o crédito retido das outras: a mais antiga sempre, as
+  // demais enquanto o total couber no orçamento.
+  _dropBuffer(channelId) {
+    const buf = this.recvBuffers.get(channelId);
+    if (!buf) return;
+    this.recvBuffers.delete(channelId);
+    this.pendingBytes -= buf.bytes;
+    this.peer.flow.forget(channelId);
+    let first = true;
+    for (const [id, b] of this.recvBuffers) {
+      if (b.deferred > 0 && (first || this.pendingBytes <= this._budget())) {
+        this._grant(id, b, b.deferred);
+        b.deferred = 0;
+      }
+      first = false;
+    }
+  }
+
+  // Lembra uma mensagem recusada para ignorar os frames dela ainda em voo.
+  // Limitado: um peer que nunca manda o FIN não faz o Set crescer sem fim
+  // (a entrada mais antiga sai; frames dela que ainda cheguem contam como
+  // mensagem nova, sujeita aos mesmos limites).
+  _markDiscarded(channelId) {
+    if (this.discarded.size >= MAX_DISCARDED) {
+      this.discarded.delete(this.discarded.values().next().value);
+    }
+    this.discarded.add(channelId);
+  }
+
   destroy() {
     for (const d of this.outgoing.values()) {
       clearTimeout(d.to);
@@ -296,6 +378,7 @@ export class MessagingHandler {
     }
     this.inFlight.clear();
     this.recvBuffers.clear();
+    this.pendingBytes = 0;
     this.discarded.clear();
     this.outgoing.clear();
   }

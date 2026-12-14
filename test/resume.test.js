@@ -154,6 +154,22 @@ describe('resume', () => {
     a.destroy(); b.destroy();
   });
 
+  test('Node path destination shorter than offset: rejects without touching it (no zero padding)', async () => {
+    const { a, b, handleA } = await setup();
+    const dir = fs.mkdtempSync(path.join(tmpDir, 'short-'));
+    const dest = path.join(dir, 'f.bin');
+    fs.writeFileSync(dest, DATA.subarray(0, 10)); // muito menor que OFF
+    const got = onFile(b, (offer) => offer.accept(dest, {
+      expectedHash: HASH, offset: OFF, prefix: new Blob([DATA.subarray(0, OFF)]),
+    }).then(() => null, e => e));
+    a.sendFile(handleA, new Blob([DATA]), { name: 'f.bin' }).promise.catch(() => {});
+    const err = await got;
+    expect(err).toBeInstanceOf(RangeError);
+    expect(fs.readFileSync(dest).equals(DATA.subarray(0, 10))).toBe(true);
+    expect(fs.readdirSync(dir)).toEqual(['f.bin']);
+    a.destroy(); b.destroy();
+  });
+
   test('full flow with OPFS: drop + keepPartial commits the prefix; resume from a path source finishes it', async () => {
     const src = path.join(tmpDir, 'src.bin');
     fs.writeFileSync(src, DATA);

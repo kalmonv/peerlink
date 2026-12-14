@@ -72,6 +72,7 @@ export default class PeerHandle extends Emitter {
     this.onListenerError = core.onListenerError; // listeners do usuário em peer.on(...)
     this.channel = simplePeer._channel || null;
     this.closed = false;
+    this._closeReason = null;   // por que fechou (ver closeReason)
     this.id = simplePeer.id || null;
     this.latency = 0;             // RTT (ms) medido pelo heartbeat
     this.lastSeen = now();        // último frame recebido (qualquer tipo)
@@ -98,7 +99,7 @@ export default class PeerHandle extends Emitter {
     this._handshakeTimer = unrefTimer(setTimeout(() => {
       if (this.ready || this.closed) return;
       debug('handshake não concluído em %d ms, fechando', HANDSHAKE_TIMEOUT);
-      this.close();
+      this._close('timeout');
     }, HANDSHAKE_TIMEOUT));
     
     if (core._handles) core._handles.add(this);
@@ -119,9 +120,9 @@ export default class PeerHandle extends Emitter {
     if (typeof core.opts.sdpTransform === 'function') this.addSdpTransform(core.opts.sdpTransform);
 
     this.peer.on('data', d => this._onData(d));
-    this.peer.on('close', () => this.close());
+    this.peer.on('close', () => this._close('connection'));
     this.peer.on('error', (err) => {
-      this.close();
+      this._close('connection');
     });
 
     this.peer.on('signal', data => {
@@ -180,7 +181,7 @@ export default class PeerHandle extends Emitter {
       this.peer.send(encodeFrame(type, flags, channelId, seq, payload));
       if (type !== TYPES.PING && type !== TYPES.PONG) this._lastTrafficSent = now();
     } catch (e) {
-      this.close();
+      this._close('connection');
     }
   }
 
@@ -204,7 +205,7 @@ export default class PeerHandle extends Emitter {
     if (this._heldFrames) {
       if (this._heldFrames.length >= MAX_HELD_FRAMES) {
         this.core.emit('error', new PeerlinkError('PROTOCOL', 'Too many frames during handshake'));
-        this.close();
+        this._close('protocol');
         return;
       }
       this._heldFrames.push(frame);
@@ -222,7 +223,7 @@ export default class PeerHandle extends Emitter {
       const e = new PeerlinkError('AUTH_FAILED', `Handshake failed: ${err && err.message ? err.message : err}`);
       e.cause = err;
       this.core.emit('error', e);
-      this.close();
+      this._close('auth');
     });
   }
 
@@ -293,7 +294,7 @@ export default class PeerHandle extends Emitter {
       if (!hello || typeof hello !== 'object') throw new Error('not an object');
     } catch (e) {
       this.core.emit('error', new PeerlinkError('PROTOCOL', 'Invalid HELLO payload'));
-      this.close();
+      this._close('protocol');
       return;
     }
 
@@ -303,19 +304,20 @@ export default class PeerHandle extends Emitter {
     if (!Number.isSafeInteger(v) || v < MIN_PROTOCOL_VERSION) {
       this.core.emit('error', new PeerlinkError('PROTOCOL',
         `Incompatible peer protocol version ${v} (this peer speaks ${MIN_PROTOCOL_VERSION}..${PROTOCOL_VERSION})`));
-      this.close();
+      this._close('protocol');
       return;
     }
 
     const remoteId = hello.id;
     if (typeof remoteId !== 'string' || remoteId.length === 0 || remoteId.length > 128) {
       this.core.emit('error', new PeerlinkError('PROTOCOL', 'Invalid HELLO peer id'));
-      this.close();
+      this._close('protocol');
       return;
     }
 
+    // Conectou a si mesmo (o tracker devolveu a própria oferta).
     if (remoteId === this.core.id) {
-      this.close();
+      this._close('protocol');
       return;
     }
 
@@ -324,17 +326,17 @@ export default class PeerHandle extends Emitter {
     if (hello.auth === true) {
       if (!useAuth) {
         this.core.emit('error', new PeerlinkError('AUTH_FAILED', 'Peer requires a secret, but none is configured'));
-        this.close();
+        this._close('auth');
         return;
       }
       if (typeof hello.nonce !== 'string' || !NONCE_RE.test(hello.nonce)) {
         this.core.emit('error', new PeerlinkError('PROTOCOL', 'Invalid HELLO nonce'));
-        this.close();
+        this._close('protocol');
         return;
       }
     } else if (useAuth) {
       this.core.emit('error', new PeerlinkError('AUTH_FAILED', 'Peer did not authenticate with the secret'));
-      this.close();
+      this._close('auth');
       return;
     }
 
@@ -367,6 +369,19 @@ export default class PeerHandle extends Emitter {
   // indisponível). São as mesmas amarradas à prova do `secret`.
   getFingerprints() {
     return this._fingerprints();
+  }
+
+  // Por que a conexão fechou (null enquanto aberta):
+  //   local      close() chamado pelo app
+  //   timeout    handshake não concluído ou heartbeat sem resposta
+  //   connection o WebRTC caiu (close/erro do simple-peer, ICE falhou, envio falhou)
+  //   protocol   frame ou handshake inválido, versão incompatível
+  //   auth       secret ausente/errado, ou id diferente do esperado no dial
+  //   replaced   deduplicação: outra conexão com o mesmo peer ficou no lugar
+  //   paused     pause()
+  //   destroyed  destroy()
+  get closeReason() {
+    return this._closeReason;
   }
 
   // Por onde a conexão chegou: 'room' (sala de start()), 'listen' (alguém
@@ -474,7 +489,7 @@ export default class PeerHandle extends Emitter {
   _onAuth(frame) {
     if (!this._secret() || !this._helloReceived || this.authenticated) {
       this.core.emit('error', new PeerlinkError('PROTOCOL', 'Unexpected AUTH'));
-      this.close();
+      this._close('protocol');
       return;
     }
     let proof;
@@ -483,7 +498,7 @@ export default class PeerHandle extends Emitter {
     } catch (e) {}
     if (typeof proof !== 'string' || !PROOF_RE.test(proof)) {
       this.core.emit('error', new PeerlinkError('PROTOCOL', 'Invalid AUTH payload'));
-      this.close();
+      this._close('protocol');
       return;
     }
     this._holdFrames(this._verifyAuth(proof));
@@ -498,7 +513,7 @@ export default class PeerHandle extends Emitter {
       const err = new PeerlinkError('AUTH_FAILED', 'Peer failed to prove the shared secret');
       err.peerId = this.id;
       this.core.emit('error', err);
-      this.close();
+      this._close('auth');
       return;
     }
     this._onAuthenticated();
@@ -514,11 +529,11 @@ export default class PeerHandle extends Emitter {
     if (existing && existing !== this) {
       if (existing.isAlive()) {
         // Já temos uma conexão viva com este peer: descarta a nova.
-        this.close();
+        this._close('replaced');
         return;
       }
       // Conexão antiga morta mas ainda não detectada: a nova a substitui.
-      existing.close();
+      existing._close('replaced');
     }
 
     this.sendRaw(TYPES.HELLO_ACK, 0, 0, 0);
@@ -533,20 +548,20 @@ export default class PeerHandle extends Emitter {
     // O árbitro escolheu esta conexão. Uma antiga ainda registrada aqui está
     // obsoleta (o árbitro já a descartou): substitui.
     const existing = this.core.peers.get(this.id);
-    if (existing && existing !== this) existing.close();
+    if (existing && existing !== this) existing._close('replaced');
     this._announce();
   }
 
   _announce() {
     // Handshake terminou depois de pause()/destroy(): a conexão não tem mais sala.
     if (this.core.paused || this.core.destroyed) {
-      this.close();
+      this._close(this.core.destroyed ? 'destroyed' : 'paused');
       return;
     }
     // O swarm pode recusar a conexão (dial com expectId diferente do id remoto).
     const swarm = this._swarm;
     if (swarm && typeof swarm.acceptPeer === 'function' && !swarm.acceptPeer(this)) {
-      this.close();
+      this._close('auth');
       return;
     }
     clearTimeout(this._handshakeTimer);
@@ -572,7 +587,7 @@ export default class PeerHandle extends Emitter {
       const silent = now() - this.lastSeen;
       if (silent > timeout) {
         debug('peer %s sem resposta há %d ms, fechando', shortId(this.id), Math.round(silent));
-        this.close();
+        this._close('timeout');
         return;
       }
       if (this._shouldPing(interval, timeout)) this._sendPing();
@@ -682,9 +697,15 @@ export default class PeerHandle extends Emitter {
     }
   }
 
+  // Fecha a conexão a pedido do app.
   close() {
+    this._close('local');
+  }
+
+  _close(reason) {
     if (this.closed) return;
     this.closed = true;
+    this._closeReason = reason;
     clearInterval(this._heartbeatTimer);
     this._heartbeatTimer = null;
     clearTimeout(this._handshakeTimer);
@@ -710,7 +731,7 @@ export default class PeerHandle extends Emitter {
     this.emit('close');
     // Só emite peerclose para quem recebeu peerconnect (conexões duplicadas
     // descartadas ou que falharam no handshake nunca foram anunciadas).
-    if (this.ready) this.core.emit('peerclose', this);
+    if (this.ready) this.core.emit('peerclose', this, reason);
     // Ficou sem peers: volta a procurar com mais frequência.
     if (removed && typeof this.core._onPeerRemoved === 'function') this.core._onPeerRemoved(this);
     // Autenticada mas descartada pela deduplicação: já havia conexão viva com

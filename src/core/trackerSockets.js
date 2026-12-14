@@ -1,0 +1,318 @@
+import { unrefTimer } from './utils.js';
+import { createDebug } from './debug.js';
+
+const debug = createDebug('tracker');
+
+// Reconexão dos WebSockets com os trackers.
+//
+// O bittorrent-tracker reconecta sozinho, mas com espera de
+// random(0..5 min) + min(2^tentativas × 10 s, 1 h): numa queda de 5 s a volta
+// pode levar minutos, e depois de uma queda longa, até uma hora. Enquanto
+// reconecta, announce() não faz nada, então o backoff de anúncios do swarm
+// também fica parado.
+//
+// Em vez de mudar o protótipo do WebSocketTracker (que no Node é o mesmo do
+// WebTorrent ou de qualquer outro uso do bittorrent-tracker no processo), cada
+// tracker WebSocket criado pelo Peerlink recebe, na própria instância:
+//   - _startReconnectTimer: backoff curto (trackerReconnect.min..max);
+//   - _onSocketConnect: depois de uma queda, religa na hora os outros trackers
+//     da mesma URL (o socket é compartilhado) e reinicia o backoff de anúncios;
+//   - _onSocketClose/_onSocketError: avisa a queda ('trackerdisconnect');
+//   - _send/_onSocketData: anúncio sem resposta em trackerReconnect.timeout =
+//     socket zumbi (a rede caiu sem o TCP perceber); o socket é fechado e
+//     entra no fluxo normal de reconexão;
+//   - _openSocket: ao reaproveitar um socket do pool que ainda está conectando,
+//     o original nunca chama _onSocketConnect (o tracker ficaria em
+//     "reconectando" para sempre, sem anunciar); aqui ele é chamado no connect.
+// Se os internos mudarem numa versão nova do bittorrent-tracker, o tracker
+// fica como está (reconexão original) e o debug avisa.
+
+export const DEFAULT_TRACKER_RECONNECT = Object.freeze({ min: 1000, max: 30000, timeout: 15000 });
+
+// Espera antes da tentativa `retries` (0 = primeira): o backoff começa em min,
+// dobra a cada falha até max, e a espera sorteada fica entre metade e o valor
+// inteiro (espalha as reconexões quando o próprio tracker reinicia).
+export function reconnectDelay(retries, min, max, rand = Math.random) {
+  const base = Math.min(max, min * 2 ** Math.min(retries, 30));
+  return Math.max(1, Math.round(base * (0.5 + rand() * 0.5)));
+}
+
+const REQUIRED = ['_startReconnectTimer', '_openSocket', '_onSocketConnect', '_onSocketClose',
+  '_onSocketError', '_onSocketData', '_send', 'destroy'];
+
+const isWebSocketTracker = (t) =>
+  !!t && typeof t.announceUrl === 'string' && /^wss?:/i.test(t.announceUrl);
+
+const hasInternals = (t) => REQUIRED.every((k) => typeof t[k] === 'function') && 'reconnecting' in t;
+
+// Sem rede segundo o browser (false é confiável; true não garante internet).
+const isOffline = () => typeof navigator !== 'undefined' && !!navigator && navigator.onLine === false;
+
+// Caído e esperando o timer de reconexão (não ligado a nenhum socket).
+const isWaiting = (t) => t.reconnecting && t.destroyed && !t._peerlink.released;
+
+// Trackers ligados de todos os Peerlinks do processo, por URL: o pool de
+// sockets do bittorrent-tracker também é por processo.
+const byUrl = new Map();
+
+// Religa um tracker caído agora: zera o backoff e abre (ou reaproveita) o socket.
+function reopen(t) {
+  clearTimeout(t.reconnectTimer);
+  t.reconnectTimer = null;
+  t.retries = 0;
+  t._openSocket();
+}
+
+function clearProbe(state) {
+  clearTimeout(state.probe);
+  state.probe = null;
+}
+
+function unwatch(state) {
+  if (state.watched) {
+    try { state.watched.removeListener('connect', state.onWatchedConnect); } catch (e) {}
+  }
+  state.watched = null;
+  state.onWatchedConnect = null;
+}
+
+export default class TrackerSockets {
+  constructor(core) {
+    this.core = core;
+    this.trackers = new Set();
+    this._listening = false;
+    this._onOnline = () => this._wake('online');
+    this._onVisibility = () => {
+      if (globalThis.document && globalThis.document.visibilityState === 'visible') this._wake('visible');
+    };
+  }
+
+  get config() {
+    return this.core.opts.trackerReconnect || DEFAULT_TRACKER_RECONNECT;
+  }
+
+  // Liga os trackers WebSocket de um cliente recém-criado (antes de start()).
+  attach(client, swarm) {
+    const list = client && Array.isArray(client._trackers) ? client._trackers : [];
+    for (const t of list) {
+      if (!isWebSocketTracker(t) || t._peerlink) continue;
+      if (!hasInternals(t)) {
+        debug('internos do bittorrent-tracker mudaram: %s fica com a reconexão original', t.announceUrl);
+        continue;
+      }
+      this._patch(t, client, swarm);
+    }
+    this._syncListeners();
+  }
+
+  // O cliente foi destruído: desliga os trackers dele. Também corrige o
+  // destroy() do bittorrent-tracker, que não limpa o timer de reconexão de um
+  // tracker caído (ele reabriria o socket de um swarm que já saiu).
+  release(client) {
+    for (const t of [...this.trackers]) {
+      const state = t._peerlink;
+      if (state.client !== client) continue;
+      state.released = true;
+      clearTimeout(t.reconnectTimer);
+      t.reconnectTimer = null;
+      clearProbe(state);
+      unwatch(state);
+      this.trackers.delete(t);
+      const set = byUrl.get(t.announceUrl);
+      if (set) {
+        set.delete(t);
+        if (set.size === 0) byUrl.delete(t.announceUrl);
+      }
+    }
+    this._syncListeners();
+  }
+
+  releaseAll() {
+    for (const t of [...this.trackers]) this.release(t._peerlink.client);
+    this._syncListeners();
+  }
+
+  // Reconecta agora os trackers caídos (zerando o backoff) e anuncia nos
+  // swarms. Os conectados não são tocados; o anúncio serve de sonda para eles
+  // (sem resposta em trackerReconnect.timeout, o socket é reciclado).
+  reconnect() {
+    const core = this.core;
+    if (core.destroyed || core.paused) return;
+    const swarms = new Set();
+    let reopened = 0;
+    for (const t of [...this.trackers]) {
+      const state = t._peerlink;
+      if (state.released) continue;
+      if (state.swarm) swarms.add(state.swarm);
+      if (isWaiting(t)) {
+        reopen(t);
+        reopened++;
+      }
+    }
+    debug('reconnect(): %d tracker(s) caído(s) religado(s)', reopened);
+    for (const swarm of swarms) {
+      if (typeof swarm._active === 'function' && !swarm._active()) continue;
+      // Os caídos anunciam sozinhos ao conectar (ver _onSocketConnect); aqui o
+      // anúncio vai só para os conectados que não falam conosco há um tempo.
+      if (this._hasSilentTracker(swarm)) {
+        try { swarm.client.update(); } catch (e) {}
+      }
+      if (typeof swarm.kickAnnounce === 'function') swarm.kickAnnounce();
+    }
+  }
+
+  _hasSilentTracker(swarm) {
+    const { timeout } = this.config;
+    const now = Date.now();
+    for (const t of this.trackers) {
+      const state = t._peerlink;
+      if (state.swarm !== swarm || t.destroyed || t.reconnecting || !t.socket || !t.socket.connected) continue;
+      if (!timeout || now - state.lastData > timeout) return true;
+    }
+    return false;
+  }
+
+  _wake(why) {
+    if (this.core.destroyed || this.core.paused) return;
+    debug('%s: reconectando trackers', why);
+    this.reconnect();
+  }
+
+  // online/visibilitychange só enquanto há trackers ligados: pausada ou
+  // destruída a instância não tem nenhum, e os listeners saem.
+  _syncListeners() {
+    const want = this.trackers.size > 0 && !this.core.destroyed && !this.core.paused;
+    if (want === this._listening) return;
+    const g = globalThis;
+    const doc = g.document;
+    if (want) {
+      if (typeof g.addEventListener === 'function') g.addEventListener('online', this._onOnline);
+      if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', this._onVisibility);
+    } else {
+      if (typeof g.removeEventListener === 'function') g.removeEventListener('online', this._onOnline);
+      if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', this._onVisibility);
+    }
+    this._listening = want;
+  }
+
+  _patch(t, client, swarm) {
+    const self = this;
+    const url = t.announceUrl;
+    const state = {
+      client,
+      swarm: swarm || null,
+      released: false,
+      probe: null,          // timer: anúncio enviado e ainda sem resposta
+      lastData: Date.now(), // última mensagem recebida do tracker
+      connectedSocket: null, // socket em que _onSocketConnect já rodou
+      watched: null,        // socket do pool reaproveitado ainda conectando
+      onWatchedConnect: null
+    };
+    t._peerlink = state;
+    this.trackers.add(t);
+    if (!byUrl.has(url)) byUrl.set(url, new Set());
+    byUrl.get(url).add(t);
+
+    const orig = {
+      open: t._openSocket,
+      connect: t._onSocketConnect,
+      close: t._onSocketClose,
+      error: t._onSocketError,
+      data: t._onSocketData,
+      send: t._send
+    };
+
+    t._startReconnectTimer = function () {
+      this.reconnecting = true;
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      if (state.released) return;
+      const { min, max } = self.config;
+      const delay = reconnectDelay(this.retries, min, max);
+      debug('reconectando a %s em %d ms (tentativa %d)', url, delay, this.retries + 1);
+      this.reconnectTimer = unrefTimer(setTimeout(() => {
+        this.reconnectTimer = null;
+        if (state.released || !isWaiting(this)) return;
+        this.retries++;
+        // Sem rede: nem tenta; o evento 'online' religa na hora.
+        if (isOffline()) {
+          this._startReconnectTimer();
+          return;
+        }
+        this._openSocket();
+      }, delay));
+    };
+
+    t._openSocket = function () {
+      unwatch(state);
+      orig.open.call(this);
+      const s = this.socket;
+      if (!s || s.connected || state.released) return;
+      // Socket do pool ainda conectando (talvez aberto por outro tracker da
+      // mesma URL): garante o _onSocketConnect quando ele conectar.
+      state.watched = s;
+      state.onWatchedConnect = () => {
+        state.watched = null;
+        state.onWatchedConnect = null;
+        if (!this.destroyed && this.socket === s && state.connectedSocket !== s) this._onSocketConnect();
+      };
+      s.once('connect', state.onWatchedConnect);
+    };
+
+    t._onSocketConnect = function () {
+      if (this.destroyed || state.connectedSocket === this.socket) return;
+      state.connectedSocket = this.socket;
+      state.lastData = Date.now();
+      const wasDown = this.reconnecting;
+      // O original zera retries e anuncia na hora.
+      orig.connect.call(this);
+      if (!wasDown || state.released) return;
+      debug('reconectado a %s', url);
+      // Os outros trackers da mesma URL (outros swarms, outros Peerlinks) que
+      // ainda esperam o timer entram agora no socket que acabou de conectar.
+      for (const other of [...(byUrl.get(url) || [])]) {
+        if (other !== this && isWaiting(other)) reopen(other);
+      }
+      // Sem peers, volta a anunciar com frequência (2 s, 4 s...).
+      if (state.swarm && typeof state.swarm.kickAnnounce === 'function') state.swarm.kickAnnounce();
+    };
+
+    const down = (fn) => function (...args) {
+      const wasUp = !this.destroyed && !state.released;
+      clearProbe(state);
+      unwatch(state);
+      state.connectedSocket = null;
+      const r = fn.apply(this, args);
+      // Depois do original: o tracker já está esperando a reconexão, e um
+      // listener que chame reconnect() na hora encontra-o caído.
+      if (wasUp) client.emit('trackerdisconnect', url);
+      return r;
+    };
+    t._onSocketClose = down(orig.close);
+    t._onSocketError = down(orig.error);
+
+    t._onSocketData = function (data) {
+      clearProbe(state);
+      state.lastData = Date.now();
+      return orig.data.call(this, data);
+    };
+
+    t._send = function (params) {
+      orig.send.call(this, params);
+      const { timeout } = self.config;
+      // Só anúncios comuns têm resposta (answer e 'stopped' podem não ter).
+      if (!timeout || this.destroyed || state.released || state.probe || !params ||
+          params.action !== 'announce' || params.answer || params.event === 'stopped' ||
+          params.event === 'completed') return;
+      const s = this.socket;
+      state.probe = unrefTimer(setTimeout(() => {
+        state.probe = null;
+        if (state.released || this.destroyed || this.socket !== s || !s) return;
+        debug('%s não respondeu ao anúncio em %d ms: fechando o socket', url, timeout);
+        client.emit('warning', new Error(`Tracker did not respond in ${timeout} ms: ${url}`));
+        // Fecha para todos que usam o socket: cada um entra na reconexão.
+        try { s.destroy(); } catch (e) {}
+      }, timeout));
+    };
+  }
+}

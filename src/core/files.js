@@ -374,20 +374,37 @@ export class FileHandler {
       hash: null,
       // Retomada: o stream entrega só os bytes a partir deste offset.
       offset: 0,
+      // Junta tudo na memória, até fileOptions.maxBlobSize. Tamanho declarado
+      // acima do limite: lança antes de ler (a recepção continua utilizável, ex.
+      // com saveTo). Sem tamanho declarado: cancela a recepção ao passar do limite.
       blob: async () => {
+        const maxBlob = fileOpts.maxBlobSize;
+        if (offer.size !== null && offer.size - incoming.offset > maxBlob) {
+          throw new PeerlinkError('TOO_LARGE', `File exceeds maxBlobSize (${maxBlob} bytes): use saveTo() or read incoming.stream`);
+        }
         const chunks = [];
+        let bytes = 0;
         const reader = incoming.stream.getReader();
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          bytes += value.length;
+          if (bytes > maxBlob) {
+            const err = new PeerlinkError('TOO_LARGE', `File exceeds maxBlobSize (${maxBlob} bytes): use saveTo() or read incoming.stream`);
+            reader.releaseLock();
+            fail(err);
+            throw err;
+          }
           chunks.push(value);
         }
         return new Blob(chunks, { type: offer.mime });
       },
       // Grava em partes, com backpressure (pipeTo só lê quando o destino aceita
       // mais dados; o remetente só envia o que foi lido). O destino só é
-      // fechado (close: commit, no caso do FileSystemWritableFileStream) depois
-      // de tamanho e hash conferidos; em qualquer falha recebe abort().
+      // fechado (close: commit, no caso do FileSystemWritableFileStream e do
+      // caminho no Node, que grava num temporário e renomeia) depois de tamanho
+      // e hash conferidos; em qualquer falha recebe abort(). WritableStream e
+      // Writable genéricos recebem os bytes antes da verificação.
       saveTo: async (dest, { keepPartial = false } = {}) => {
         const fs = this.peer.core.opts.fsAdapter;
         const kind = destinationKind(dest);

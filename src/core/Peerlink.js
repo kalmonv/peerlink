@@ -7,6 +7,7 @@ import { DEFAULT_ADDRESS_PERIOD, DEFAULT_ADDRESS_SKEW, directInfoHash, listenEpo
 import { PeerlinkError } from './errors.js';
 import { MAX_PAYLOAD } from './protocol.js';
 import { createDebug } from './debug.js';
+import TrackerSockets, { DEFAULT_TRACKER_RECONNECT } from './trackerSockets.js';
 
 export { PeerlinkError };
 
@@ -30,6 +31,10 @@ function validateOptions(o) {
   const max = o.fileOptions.maxFileSize;
   if (max !== Infinity && !posInt(max)) {
     throw new RangeError('fileOptions.maxFileSize must be a positive integer or Infinity');
+  }
+  const maxBlob = o.fileOptions.maxBlobSize;
+  if (maxBlob !== Infinity && !posInt(maxBlob)) {
+    throw new RangeError('fileOptions.maxBlobSize must be a positive integer or Infinity');
   }
   if (typeof o.fileOptions.verifyHash !== 'boolean') {
     throw new TypeError('fileOptions.verifyHash must be a boolean');
@@ -58,6 +63,16 @@ function validateOptions(o) {
   if (o.sdpTransform != null && typeof o.sdpTransform !== 'function') {
     throw new TypeError('sdpTransform must be a function (sdp, peer) => sdp');
   }
+  const tr = o.trackerReconnect;
+  if (!tr || typeof tr !== 'object') {
+    throw new TypeError('trackerReconnect must be an object { min, max, timeout }');
+  }
+  if (!posInt(tr.min) || !posInt(tr.max) || tr.max < tr.min) {
+    throw new RangeError('trackerReconnect.min and .max must be positive integers (ms), with max >= min');
+  }
+  if (tr.timeout !== 0 && !posInt(tr.timeout)) {
+    throw new RangeError('trackerReconnect.timeout must be a positive integer (ms) or 0 to disable');
+  }
   if (o.secret !== undefined && o.secret !== null) {
     if (typeof o.secret !== 'string' || o.secret.length === 0) {
       throw new TypeError('secret must be a non-empty string');
@@ -85,7 +100,14 @@ export default class Peerlink extends Emitter {
       fileOptions: {
         verifyHash: true,       // padrão de sendFile({ hash }) e verificação no receptor
         maxFileSize: Infinity,  // ofertas maiores são rejeitadas automaticamente
+        maxBlobSize: 512 * 1024 * 1024, // incoming.blob() acima disso: TOO_LARGE (use saveTo)
         ...opts.fileOptions
+      },
+      // Reconexão do WebSocket com os trackers: espera começa em min e dobra
+      // até max (ms); anúncio sem resposta em timeout = socket morto (0 desliga).
+      trackerReconnect: {
+        ...DEFAULT_TRACKER_RECONNECT,
+        ...opts.trackerReconnect
       }
     };
     validateOptions(this.opts);
@@ -113,6 +135,9 @@ export default class Peerlink extends Emitter {
     this._handles = new Set();
     this.paused = false;
     this.destroyed = false;
+    // Sockets dos trackers: backoff de reconexão, eventos online/visibilitychange
+    // e reconnect() (ver trackerSockets.js).
+    this._trackerSockets = new TrackerSockets(this);
 
     // Exceções em listeners do usuário (ou handlers async rejeitados) viram
     // 'error' com código LISTENER, em vez de derrubar a conexão que emitiu o evento.
@@ -366,8 +391,12 @@ export default class Peerlink extends Emitter {
 
     // Inclui conexões ainda no handshake, que não estão em `peers`.
     const handles = new Set([...this._handles, ...this.peers.values()]);
+    const closeReason = this.destroyed ? 'destroyed' : 'paused';
     for (const peer of handles) {
-      try { peer.close(); } catch (e) {}
+      try {
+        if (typeof peer._close === 'function') peer._close(closeReason);
+        else peer.close();
+      } catch (e) {}
     }
     this._handles.clear();
     this.peers.clear();
@@ -380,7 +409,19 @@ export default class Peerlink extends Emitter {
   destroy() {
     this.destroyed = true;
     this._leave();
+    this._trackerSockets.releaseAll();
     this.removeAllListeners();
+  }
+
+  // Reconecta agora os trackers caídos, zerando o backoff deles, e anuncia
+  // (sem peers, reinicia o backoff de anúncios). Os trackers conectados não
+  // são tocados; os que estão calados há mais de trackerReconnect.timeout
+  // recebem um anúncio, e sem resposta o socket é reciclado. No browser roda
+  // sozinho nos eventos 'online' e 'visibilitychange' (visível). Sem efeito
+  // pausada ou destruída.
+  reconnect() {
+    if (this.destroyed || this.paused) return;
+    this._trackerSockets.reconnect();
   }
 
   // Pede mais peers ao tracker agora. Resolve com o mapa de peers quando o

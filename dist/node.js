@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import crypto from "node:crypto";
 import Client from "bittorrent-tracker";
@@ -332,12 +334,15 @@ const settledSafely = (promise) => {
   });
   return promise;
 };
+const MAX_INCOMPLETE_MESSAGES = 64;
+const MAX_DISCARDED = 256;
 class MessagingHandler {
   constructor(peer) {
     this.peer = peer;
     this.inFlight = /* @__PURE__ */ new Map();
     this.recvBuffers = /* @__PURE__ */ new Map();
     this.discarded = /* @__PURE__ */ new Set();
+    this.pendingBytes = 0;
     this.outgoing = /* @__PURE__ */ new Map();
     this.lastReceivedId = null;
   }
@@ -500,26 +505,54 @@ class MessagingHandler {
       if (isFin) this.discarded.delete(channelId);
       return;
     }
+    const refuse = (code, reason, localMessage) => {
+      this._dropBuffer(channelId);
+      if (!isFin) this._markDiscarded(channelId);
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason, code));
+      this.peer.core.emit("error", new PeerlinkError(code, localMessage));
+    };
     let buf = this.recvBuffers.get(channelId);
     if (!buf) {
-      buf = { chunks: [], bytes: 0 };
+      if (!isFin && this.recvBuffers.size >= MAX_INCOMPLETE_MESSAGES) {
+        return refuse(
+          "TOO_LARGE",
+          "Too many incomplete messages",
+          `Peer has more than ${MAX_INCOMPLETE_MESSAGES} incomplete messages`
+        );
+      }
+      buf = { chunks: [], bytes: 0, granted: 0, deferred: 0 };
       this.recvBuffers.set(channelId, buf);
     }
+    const len = frame.payload.length;
     buf.chunks.push(frame.payload);
-    buf.bytes += frame.payload.length;
+    buf.bytes += len;
+    this.pendingBytes += len;
     const max = this.peer.core.opts.maxMessageSize + 5;
     if (buf.bytes > max) {
-      this.recvBuffers.delete(channelId);
-      this.peer.flow.forget(channelId);
-      if (!isFin) this.discarded.add(channelId);
-      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason("Message exceeds maxMessageSize", "TOO_LARGE"));
-      this.peer.core.emit("error", new PeerlinkError("TOO_LARGE", `Incoming message exceeds maxMessageSize (${max - 5} bytes)`));
-      return;
+      return refuse(
+        "TOO_LARGE",
+        "Message exceeds maxMessageSize",
+        `Incoming message exceeds maxMessageSize (${max - 5} bytes)`
+      );
     }
-    if (!isFin) this.peer.flow.grant(channelId, frame.payload.length);
+    if (buf.bytes - buf.granted > this.peer.flow.initialWindow) {
+      return refuse(
+        "PROTOCOL",
+        "Flow control violation",
+        `Flow control violation on message channel ${channelId}`
+      );
+    }
+    if (!isFin) {
+      const oldest = this.recvBuffers.keys().next().value === channelId;
+      if (oldest || this.pendingBytes <= this._budget()) {
+        this._grant(channelId, buf, buf.deferred + len);
+        buf.deferred = 0;
+      } else {
+        buf.deferred += len;
+      }
+    }
     if (isFin) {
-      this.recvBuffers.delete(channelId);
-      this.peer.flow.forget(channelId);
+      this._dropBuffer(channelId);
       const full = concatUint8(buf.chunks);
       let ptr = 0, replyTo = null;
       const reject = (reason) => {
@@ -557,6 +590,43 @@ class MessagingHandler {
       }
     }
   }
+  // Orçamento de bytes em remontagem por peer (todas as mensagens incompletas).
+  _budget() {
+    return 2 * (this.peer.core.opts.maxMessageSize + 5);
+  }
+  _grant(channelId, buf, amount) {
+    if (amount <= 0) return;
+    buf.granted += amount;
+    this.peer.flow.grant(channelId, amount);
+  }
+  // Tira uma mensagem da remontagem (completa ou recusada) e, com o espaço
+  // liberado, devolve o crédito retido das outras: a mais antiga sempre, as
+  // demais enquanto o total couber no orçamento.
+  _dropBuffer(channelId) {
+    const buf = this.recvBuffers.get(channelId);
+    if (!buf) return;
+    this.recvBuffers.delete(channelId);
+    this.pendingBytes -= buf.bytes;
+    this.peer.flow.forget(channelId);
+    let first = true;
+    for (const [id, b] of this.recvBuffers) {
+      if (b.deferred > 0 && (first || this.pendingBytes <= this._budget())) {
+        this._grant(id, b, b.deferred);
+        b.deferred = 0;
+      }
+      first = false;
+    }
+  }
+  // Lembra uma mensagem recusada para ignorar os frames dela ainda em voo.
+  // Limitado: um peer que nunca manda o FIN não faz o Set crescer sem fim
+  // (a entrada mais antiga sai; frames dela que ainda cheguem contam como
+  // mensagem nova, sujeita aos mesmos limites).
+  _markDiscarded(channelId) {
+    if (this.discarded.size >= MAX_DISCARDED) {
+      this.discarded.delete(this.discarded.values().next().value);
+    }
+    this.discarded.add(channelId);
+  }
   destroy() {
     for (const d of this.outgoing.values()) {
       clearTimeout(d.to);
@@ -568,17 +638,22 @@ class MessagingHandler {
     }
     this.inFlight.clear();
     this.recvBuffers.clear();
+    this.pendingBytes = 0;
     this.discarded.clear();
     this.outgoing.clear();
   }
 }
-function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
+function createInboundStream(peer, channelId, { onCancel, onOverflow, onFinish } = {}) {
   const queue = [];
   let queuedBytes = 0;
   let controller = null;
   let waiting = null;
   let ended = false;
   let finished = false;
+  const finish = () => {
+    finished = true;
+    if (onFinish) onFinish();
+  };
   const wake = () => {
     if (!waiting) return;
     const resolve = waiting;
@@ -593,7 +668,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
   };
   const fail = (err) => {
     if (finished) return;
-    finished = true;
+    finish();
     peer.flow.forget(channelId);
     queue.length = 0;
     queuedBytes = 0;
@@ -610,7 +685,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
     pull() {
       if (queue.length > 0) return deliver();
       if (ended) {
-        finished = true;
+        finish();
         controller.close();
         return;
       }
@@ -620,7 +695,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
     },
     cancel(reason) {
       if (finished) return;
-      finished = true;
+      finish();
       peer.flow.forget(channelId);
       queue.length = 0;
       queuedBytes = 0;
@@ -651,7 +726,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow } = {}) {
       ended = true;
       peer.flow.forget(channelId);
       if (waiting && queue.length === 0) {
-        finished = true;
+        finish();
         controller.close();
         wake();
       }
@@ -968,20 +1043,37 @@ class FileHandler {
       hash: null,
       // Retomada: o stream entrega só os bytes a partir deste offset.
       offset: 0,
+      // Junta tudo na memória, até fileOptions.maxBlobSize. Tamanho declarado
+      // acima do limite: lança antes de ler (a recepção continua utilizável, ex.
+      // com saveTo). Sem tamanho declarado: cancela a recepção ao passar do limite.
       blob: async () => {
+        const maxBlob = fileOpts.maxBlobSize;
+        if (offer.size !== null && offer.size - incoming.offset > maxBlob) {
+          throw new PeerlinkError("TOO_LARGE", `File exceeds maxBlobSize (${maxBlob} bytes): use saveTo() or read incoming.stream`);
+        }
         const chunks = [];
+        let bytes = 0;
         const reader = incoming.stream.getReader();
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          bytes += value.length;
+          if (bytes > maxBlob) {
+            const err = new PeerlinkError("TOO_LARGE", `File exceeds maxBlobSize (${maxBlob} bytes): use saveTo() or read incoming.stream`);
+            reader.releaseLock();
+            fail(err);
+            throw err;
+          }
           chunks.push(value);
         }
         return new Blob(chunks, { type: offer.mime });
       },
       // Grava em partes, com backpressure (pipeTo só lê quando o destino aceita
       // mais dados; o remetente só envia o que foi lido). O destino só é
-      // fechado (close: commit, no caso do FileSystemWritableFileStream) depois
-      // de tamanho e hash conferidos; em qualquer falha recebe abort().
+      // fechado (close: commit, no caso do FileSystemWritableFileStream e do
+      // caminho no Node, que grava num temporário e renomeia) depois de tamanho
+      // e hash conferidos; em qualquer falha recebe abort(). WritableStream e
+      // Writable genéricos recebem os bytes antes da verificação.
       saveTo: async (dest, { keepPartial = false } = {}) => {
         const fs2 = this.peer.core.opts.fsAdapter;
         const kind = destinationKind(dest);
@@ -1219,12 +1311,14 @@ class FileHandler {
     this.transfers.clear();
   }
 }
+const MAX_INCOMING_STREAMS = 64;
 class StreamsHandler {
   constructor(peer) {
     this.peer = peer;
     this.streams = /* @__PURE__ */ new Map();
     this.writers = /* @__PURE__ */ new Map();
     this.closing = /* @__PURE__ */ new Map();
+    this.live = /* @__PURE__ */ new Set();
   }
   async createStream(meta = {}) {
     if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
@@ -1275,6 +1369,21 @@ class StreamsHandler {
     const sendAbort = (reason) => {
       this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || "ABORTED"));
     };
+    if (this.streams.has(channelId)) {
+      this.peer.core.emit("error", new PeerlinkError("PROTOCOL", `Duplicate STREAM_OPEN on channel ${channelId}`));
+      return;
+    }
+    if (this.live.size >= MAX_INCOMING_STREAMS) {
+      this.peer.sendRaw(
+        TYPES.ABORT,
+        0,
+        channelId,
+        0,
+        encodeReason(`Too many open streams (max ${MAX_INCOMING_STREAMS})`, "TOO_LARGE")
+      );
+      this.peer.core.emit("error", new PeerlinkError("TOO_LARGE", `Peer opened more than ${MAX_INCOMING_STREAMS} simultaneous streams`));
+      return;
+    }
     let meta;
     try {
       meta = decodeMeta(frame.payload);
@@ -1296,9 +1405,13 @@ class StreamsHandler {
         this.streams.delete(channelId);
         this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(err.message, err.code));
         this.peer.core.emit("error", err);
+      },
+      onFinish: () => {
+        this.live.delete(inbound);
       }
     });
     this.streams.set(channelId, inbound);
+    this.live.add(inbound);
     this.peer.core.emit("stream", this.peer, inbound.readable, meta);
   }
   handleData(frame) {
@@ -1345,6 +1458,7 @@ class StreamsHandler {
       c.reject(new PeerlinkError("PEER_CLOSED", "Peer closed"));
     }
     this.streams.clear();
+    this.live.clear();
     this.writers.clear();
     this.closing.clear();
   }
@@ -1474,7 +1588,7 @@ const createDebug = (ns) => {
   };
 };
 const shortId = (id) => typeof id === "string" ? id.slice(0, 8) : String(id);
-const debug$4 = createDebug("peer");
+const debug$5 = createDebug("peer");
 const PING_PAYLOAD_SIZE = 8;
 const LATENCY_REFRESH = 3e4;
 const HANDSHAKE_TIMEOUT = 15e3;
@@ -1524,6 +1638,7 @@ class PeerHandle extends Emitter {
     this.onListenerError = core.onListenerError;
     this.channel = simplePeer._channel || null;
     this.closed = false;
+    this._closeReason = null;
     this.id = simplePeer.id || null;
     this.latency = 0;
     this.lastSeen = now();
@@ -1543,8 +1658,8 @@ class PeerHandle extends Emitter {
     this._heldFrames = null;
     this._handshakeTimer = unrefTimer(setTimeout(() => {
       if (this.ready || this.closed) return;
-      debug$4("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
-      this.close();
+      debug$5("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
+      this._close("timeout");
     }, HANDSHAKE_TIMEOUT));
     if (core._handles) core._handles.add(this);
     this.flow = new FlowController(this);
@@ -1557,9 +1672,9 @@ class PeerHandle extends Emitter {
     this.peer.sdpTransform = (sdp) => this._applySdpTransforms(base(sdp));
     if (typeof core.opts.sdpTransform === "function") this.addSdpTransform(core.opts.sdpTransform);
     this.peer.on("data", (d) => this._onData(d));
-    this.peer.on("close", () => this.close());
+    this.peer.on("close", () => this._close("connection"));
     this.peer.on("error", (err) => {
-      this.close();
+      this._close("connection");
     });
     this.peer.on("signal", (data) => {
       if (this.peer.connected && !this.closed) {
@@ -1609,7 +1724,7 @@ class PeerHandle extends Emitter {
       this.peer.send(encodeFrame(type, flags, channelId, seq, payload));
       if (type !== TYPES.PING && type !== TYPES.PONG) this._lastTrafficSent = now();
     } catch (e) {
-      this.close();
+      this._close("connection");
     }
   }
   _onData(data) {
@@ -1629,7 +1744,7 @@ class PeerHandle extends Emitter {
     if (this._heldFrames) {
       if (this._heldFrames.length >= MAX_HELD_FRAMES) {
         this.core.emit("error", new PeerlinkError("PROTOCOL", "Too many frames during handshake"));
-        this.close();
+        this._close("protocol");
         return;
       }
       this._heldFrames.push(frame);
@@ -1646,7 +1761,7 @@ class PeerHandle extends Emitter {
       const e = new PeerlinkError("AUTH_FAILED", `Handshake failed: ${err && err.message ? err.message : err}`);
       e.cause = err;
       this.core.emit("error", e);
-      this.close();
+      this._close("auth");
     });
   }
   // Processa, em ordem, os frames guardados por _holdFrames / antes do 'connect'.
@@ -1704,7 +1819,7 @@ class PeerHandle extends Emitter {
       if (!hello || typeof hello !== "object") throw new Error("not an object");
     } catch (e) {
       this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid HELLO payload"));
-      this.close();
+      this._close("protocol");
       return;
     }
     const v = hello.v === void 0 ? 1 : hello.v;
@@ -1713,34 +1828,34 @@ class PeerHandle extends Emitter {
         "PROTOCOL",
         `Incompatible peer protocol version ${v} (this peer speaks ${MIN_PROTOCOL_VERSION}..${PROTOCOL_VERSION})`
       ));
-      this.close();
+      this._close("protocol");
       return;
     }
     const remoteId = hello.id;
     if (typeof remoteId !== "string" || remoteId.length === 0 || remoteId.length > 128) {
       this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid HELLO peer id"));
-      this.close();
+      this._close("protocol");
       return;
     }
     if (remoteId === this.core.id) {
-      this.close();
+      this._close("protocol");
       return;
     }
     const useAuth = !!this._secret();
     if (hello.auth === true) {
       if (!useAuth) {
         this.core.emit("error", new PeerlinkError("AUTH_FAILED", "Peer requires a secret, but none is configured"));
-        this.close();
+        this._close("auth");
         return;
       }
       if (typeof hello.nonce !== "string" || !NONCE_RE.test(hello.nonce)) {
         this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid HELLO nonce"));
-        this.close();
+        this._close("protocol");
         return;
       }
     } else if (useAuth) {
       this.core.emit("error", new PeerlinkError("AUTH_FAILED", "Peer did not authenticate with the secret"));
-      this.close();
+      this._close("auth");
       return;
     }
     this._helloReceived = true;
@@ -1767,6 +1882,18 @@ class PeerHandle extends Emitter {
   // indisponível). São as mesmas amarradas à prova do `secret`.
   getFingerprints() {
     return this._fingerprints();
+  }
+  // Por que a conexão fechou (null enquanto aberta):
+  //   local      close() chamado pelo app
+  //   timeout    handshake não concluído ou heartbeat sem resposta
+  //   connection o WebRTC caiu (close/erro do simple-peer, ICE falhou, envio falhou)
+  //   protocol   frame ou handshake inválido, versão incompatível
+  //   auth       secret ausente/errado, ou id diferente do esperado no dial
+  //   replaced   deduplicação: outra conexão com o mesmo peer ficou no lugar
+  //   paused     pause()
+  //   destroyed  destroy()
+  get closeReason() {
+    return this._closeReason;
   }
   // Por onde a conexão chegou: 'room' (sala de start()), 'listen' (alguém
   // discou para nós) ou 'dial' (nós discamos).
@@ -1867,7 +1994,7 @@ class PeerHandle extends Emitter {
   _onAuth(frame) {
     if (!this._secret() || !this._helloReceived || this.authenticated) {
       this.core.emit("error", new PeerlinkError("PROTOCOL", "Unexpected AUTH"));
-      this.close();
+      this._close("protocol");
       return;
     }
     let proof;
@@ -1877,7 +2004,7 @@ class PeerHandle extends Emitter {
     }
     if (typeof proof !== "string" || !PROOF_RE.test(proof)) {
       this.core.emit("error", new PeerlinkError("PROTOCOL", "Invalid AUTH payload"));
-      this.close();
+      this._close("protocol");
       return;
     }
     this._holdFrames(this._verifyAuth(proof));
@@ -1887,11 +2014,11 @@ class PeerHandle extends Emitter {
     const expected = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(remote, local));
     if (this.closed) return;
     if (!safeEqual(proof, expected)) {
-      debug$4("peer %s falhou na autenticação", shortId(this.id));
+      debug$5("peer %s falhou na autenticação", shortId(this.id));
       const err = new PeerlinkError("AUTH_FAILED", "Peer failed to prove the shared secret");
       err.peerId = this.id;
       this.core.emit("error", err);
-      this.close();
+      this._close("auth");
       return;
     }
     this._onAuthenticated();
@@ -1904,10 +2031,10 @@ class PeerHandle extends Emitter {
     const existing = this.core.peers.get(remoteId);
     if (existing && existing !== this) {
       if (existing.isAlive()) {
-        this.close();
+        this._close("replaced");
         return;
       }
-      existing.close();
+      existing._close("replaced");
     }
     this.sendRaw(TYPES.HELLO_ACK, 0, 0, 0);
     this._announce();
@@ -1918,24 +2045,24 @@ class PeerHandle extends Emitter {
       return;
     }
     const existing = this.core.peers.get(this.id);
-    if (existing && existing !== this) existing.close();
+    if (existing && existing !== this) existing._close("replaced");
     this._announce();
   }
   _announce() {
     if (this.core.paused || this.core.destroyed) {
-      this.close();
+      this._close(this.core.destroyed ? "destroyed" : "paused");
       return;
     }
     const swarm = this._swarm;
     if (swarm && typeof swarm.acceptPeer === "function" && !swarm.acceptPeer(this)) {
-      this.close();
+      this._close("auth");
       return;
     }
     clearTimeout(this._handshakeTimer);
     this._handshakeTimer = null;
     this.ready = true;
     this.core.peers.set(this.id, this);
-    debug$4("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
+    debug$5("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
     this._startHeartbeat();
     this.core.emit("peerconnect", this);
     if (swarm && typeof swarm.onPeerConnect === "function") swarm.onPeerConnect(this);
@@ -1952,8 +2079,8 @@ class PeerHandle extends Emitter {
       if (this.closed) return;
       const silent = now() - this.lastSeen;
       if (silent > timeout) {
-        debug$4("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
-        this.close();
+        debug$5("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
+        this._close("timeout");
         return;
       }
       if (this._shouldPing(interval, timeout)) this._sendPing();
@@ -2053,9 +2180,14 @@ class PeerHandle extends Emitter {
       this.core.emit("error", new PeerlinkError("PROTOCOL", `Unknown frame type: ${frame.type}`));
     }
   }
+  // Fecha a conexão a pedido do app.
   close() {
+    this._close("local");
+  }
+  _close(reason) {
     if (this.closed) return;
     this.closed = true;
+    this._closeReason = reason;
     clearInterval(this._heartbeatTimer);
     this._heartbeatTimer = null;
     clearTimeout(this._handshakeTimer);
@@ -2067,7 +2199,7 @@ class PeerHandle extends Emitter {
       this.core.peers.delete(this.id);
       removed = true;
     }
-    if (this.ready) debug$4("peer %s fechado", shortId(this.id));
+    if (this.ready) debug$5("peer %s fechado", shortId(this.id));
     this.flow.destroy();
     this.msg.destroy();
     this.files.destroy();
@@ -2078,7 +2210,7 @@ class PeerHandle extends Emitter {
     } catch (e) {
     }
     this.emit("close");
-    if (this.ready) this.core.emit("peerclose", this);
+    if (this.ready) this.core.emit("peerclose", this, reason);
     if (removed && typeof this.core._onPeerRemoved === "function") this.core._onPeerRemoved(this);
     if (!this.ready && this.authenticated && this._swarm && typeof this._swarm.onDuplicate === "function") {
       const existing = this.id && this.core.peers.get(this.id);
@@ -2086,7 +2218,7 @@ class PeerHandle extends Emitter {
     }
   }
 }
-const debug$3 = createDebug("tracker");
+const debug$4 = createDebug("tracker");
 const trackerError = (err) => {
   if (err instanceof PeerlinkError) return err;
   const e = new PeerlinkError("TRACKER_FAILED", err && err.message ? err.message : String(err));
@@ -2105,48 +2237,73 @@ function createTrackerClient(core, infoHashHex, peerIdHex, swarm) {
     // quantas ofertas WebRTC gerar (ver Swarm.offersWanted).
     getAnnounceOpts: () => swarm.announceOpts()
   });
+  const sockets = core._trackerSockets;
+  if (sockets) sockets.attach(client, swarm);
   attachTrackerEvents(core, client, swarm);
+  const destroy = client.destroy;
+  client.destroy = function(...args) {
+    try {
+      return destroy.apply(this, args);
+    } finally {
+      if (sockets) sockets.release(client);
+    }
+  };
   client.start();
   return client;
 }
 function attachTrackerEvents(core, client, swarm = core._room) {
   client.on("error", (err) => {
-    debug$3("erro: %s", err && err.message);
+    debug$4("erro: %s", err && err.message);
     core.emit("error", trackerError(err));
   });
   client.on("warning", (err) => {
-    debug$3("aviso: %s", err && err.message);
+    debug$4("aviso: %s", err && err.message);
     core.emit("trackerwarning", trackerError(err));
   });
   const connected = /* @__PURE__ */ new Set();
+  const isRoom = !swarm || swarm.mode === "room";
   client.on("update", (data) => {
     if (!data || !data.announce) return;
-    debug$3("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
+    debug$4("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
     if (swarm) swarm.recordCount(data.announce, data.complete, data.incomplete);
-    if (swarm && swarm.mode !== "room") return;
+    if (!isRoom) return;
     if (connected.has(data.announce)) return;
     connected.add(data.announce);
     core.emit("trackerconnect", data.announce);
   });
+  client.on("trackerdisconnect", (url) => {
+    if (!connected.delete(url)) return;
+    debug$4("desconectado de %s", url);
+    core.emit("trackerdisconnect", url);
+  });
+  if (isRoom && typeof client.destroy === "function") {
+    const destroy = client.destroy;
+    client.destroy = function(...args) {
+      const urls = [...connected];
+      connected.clear();
+      for (const url of urls) core.emit("trackerdisconnect", url);
+      return destroy.apply(this, args);
+    };
+  }
   client.on("peer", (webrtcPeer) => {
     const dialing = !!swarm && swarm.mode === "dial";
     if (dialing && !webrtcPeer.initiator) {
-      debug$3("oferta de %s no endereço discado, descartando", shortId(webrtcPeer.id));
+      debug$4("oferta de %s no endereço discado, descartando", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
     const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
     if (existing && existing.isAlive() && !dialing) {
       if (swarm && existing._swarm !== swarm) swarm.noteMember(webrtcPeer.id);
-      debug$3("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
+      debug$4("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
-    debug$3("novo peer %s", shortId(webrtcPeer.id));
+    debug$4("novo peer %s", shortId(webrtcPeer.id));
     new core.PeerHandle(core, webrtcPeer, swarm);
   });
 }
-const debug$2 = createDebug("swarm");
+const debug$3 = createDebug("swarm");
 const ANNOUNCE_MIN_DELAY = 2e3;
 const ANNOUNCE_MAX_DELAY = 3e4;
 const MAX_OFFERS = 5;
@@ -2193,7 +2350,7 @@ class Swarm {
     this.stop();
     this.infoHash = infoHash;
     this._offeredAt = -Infinity;
-    debug$2("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
+    debug$3("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
     this.client = createTrackerClient(this.core, infoHash, this.core.id, this);
     this.kickAnnounce();
     return this.client;
@@ -2237,7 +2394,7 @@ class Swarm {
     this.announceTimer = unrefTimer(setTimeout(() => {
       this.announceTimer = null;
       if (!this._active() || this.connectedCount() > 0) return;
-      debug$2("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
+      debug$3("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
       try {
         this.client.update();
       } catch (e) {
@@ -2260,7 +2417,7 @@ class Swarm {
     this.reannounceTimer = unrefTimer(setTimeout(() => {
       this.reannounceTimer = null;
       if (!this._active()) return;
-      debug$2("peer perdido, re-anunciando");
+      debug$3("peer perdido, re-anunciando");
       try {
         this.client.update();
       } catch (e) {
@@ -2330,7 +2487,7 @@ class Swarm {
   }
   announceOpts() {
     const numwant = this.offersWanted();
-    debug$2("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
+    debug$3("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
     return { numwant };
   }
   // Anuncia agora. force: com o máximo de ofertas, ignorando targetPeers e a
@@ -2365,7 +2522,7 @@ function nextListenChange(timeMs, period, skew) {
   return Math.min(...candidates.filter((t) => t > timeMs));
 }
 const generateSecret = (randomBytes = null) => randomHex(32, randomBytes);
-const debug$1 = createDebug("dial");
+const debug$2 = createDebug("dial");
 const DEFAULT_DIAL_TIMEOUT = 3e4;
 class DialAttempt {
   constructor(core, { secret, expectId = null, onEnd = null }) {
@@ -2399,7 +2556,7 @@ class DialAttempt {
       if (this._matches(peer)) this._finish(peer);
     };
     this.swarm = swarm;
-    debug$1("discando (época %d)%s", epoch, this.expectId ? " para " + shortId(this.expectId) : "");
+    debug$2("discando (época %d)%s", epoch, this.expectId ? " para " + shortId(this.expectId) : "");
     swarm.start(infoHash);
     this._rotateTimer = unrefTimer(setTimeout(
       () => this._join().catch((err) => this.fail(err)),
@@ -2414,12 +2571,12 @@ class DialAttempt {
   // conhece o segredo) é descartado e a tentativa continua.
   _accept(peer) {
     if (this._matches(peer)) return true;
-    debug$1("respondeu %s, esperado %s: descartando", shortId(peer.id), shortId(this.expectId));
+    debug$2("respondeu %s, esperado %s: descartando", shortId(peer.id), shortId(this.expectId));
     return false;
   }
   _finish(peer) {
     if (this.done) return;
-    debug$1("conectado a %s", shortId(peer.id));
+    debug$2("conectado a %s", shortId(peer.id));
     this._settle((w) => w.resolve(peer));
   }
   fail(err) {
@@ -2468,6 +2625,266 @@ class DialAttempt {
     if (this._onEnd) this._onEnd(this);
   }
 }
+const debug$1 = createDebug("tracker");
+const DEFAULT_TRACKER_RECONNECT = Object.freeze({ min: 1e3, max: 3e4, timeout: 15e3 });
+function reconnectDelay(retries, min, max, rand = Math.random) {
+  const base = Math.min(max, min * 2 ** Math.min(retries, 30));
+  return Math.max(1, Math.round(base * (0.5 + rand() * 0.5)));
+}
+const REQUIRED = [
+  "_startReconnectTimer",
+  "_openSocket",
+  "_onSocketConnect",
+  "_onSocketClose",
+  "_onSocketError",
+  "_onSocketData",
+  "_send",
+  "destroy"
+];
+const isWebSocketTracker = (t) => !!t && typeof t.announceUrl === "string" && /^wss?:/i.test(t.announceUrl);
+const hasInternals = (t) => REQUIRED.every((k) => typeof t[k] === "function") && "reconnecting" in t;
+const isOffline = () => typeof navigator !== "undefined" && !!navigator && navigator.onLine === false;
+const isWaiting = (t) => t.reconnecting && t.destroyed && !t._peerlink.released;
+const byUrl = /* @__PURE__ */ new Map();
+function reopen(t) {
+  clearTimeout(t.reconnectTimer);
+  t.reconnectTimer = null;
+  t.retries = 0;
+  t._openSocket();
+}
+function clearProbe(state) {
+  clearTimeout(state.probe);
+  state.probe = null;
+}
+function unwatch(state) {
+  if (state.watched) {
+    try {
+      state.watched.removeListener("connect", state.onWatchedConnect);
+    } catch (e) {
+    }
+  }
+  state.watched = null;
+  state.onWatchedConnect = null;
+}
+class TrackerSockets {
+  constructor(core) {
+    this.core = core;
+    this.trackers = /* @__PURE__ */ new Set();
+    this._listening = false;
+    this._onOnline = () => this._wake("online");
+    this._onVisibility = () => {
+      if (globalThis.document && globalThis.document.visibilityState === "visible") this._wake("visible");
+    };
+  }
+  get config() {
+    return this.core.opts.trackerReconnect || DEFAULT_TRACKER_RECONNECT;
+  }
+  // Liga os trackers WebSocket de um cliente recém-criado (antes de start()).
+  attach(client, swarm) {
+    const list = client && Array.isArray(client._trackers) ? client._trackers : [];
+    for (const t of list) {
+      if (!isWebSocketTracker(t) || t._peerlink) continue;
+      if (!hasInternals(t)) {
+        debug$1("internos do bittorrent-tracker mudaram: %s fica com a reconexão original", t.announceUrl);
+        continue;
+      }
+      this._patch(t, client, swarm);
+    }
+    this._syncListeners();
+  }
+  // O cliente foi destruído: desliga os trackers dele. Também corrige o
+  // destroy() do bittorrent-tracker, que não limpa o timer de reconexão de um
+  // tracker caído (ele reabriria o socket de um swarm que já saiu).
+  release(client) {
+    for (const t of [...this.trackers]) {
+      const state = t._peerlink;
+      if (state.client !== client) continue;
+      state.released = true;
+      clearTimeout(t.reconnectTimer);
+      t.reconnectTimer = null;
+      clearProbe(state);
+      unwatch(state);
+      this.trackers.delete(t);
+      const set = byUrl.get(t.announceUrl);
+      if (set) {
+        set.delete(t);
+        if (set.size === 0) byUrl.delete(t.announceUrl);
+      }
+    }
+    this._syncListeners();
+  }
+  releaseAll() {
+    for (const t of [...this.trackers]) this.release(t._peerlink.client);
+    this._syncListeners();
+  }
+  // Reconecta agora os trackers caídos (zerando o backoff) e anuncia nos
+  // swarms. Os conectados não são tocados; o anúncio serve de sonda para eles
+  // (sem resposta em trackerReconnect.timeout, o socket é reciclado).
+  reconnect() {
+    const core = this.core;
+    if (core.destroyed || core.paused) return;
+    const swarms = /* @__PURE__ */ new Set();
+    let reopened = 0;
+    for (const t of [...this.trackers]) {
+      const state = t._peerlink;
+      if (state.released) continue;
+      if (state.swarm) swarms.add(state.swarm);
+      if (isWaiting(t)) {
+        reopen(t);
+        reopened++;
+      }
+    }
+    debug$1("reconnect(): %d tracker(s) caído(s) religado(s)", reopened);
+    for (const swarm of swarms) {
+      if (typeof swarm._active === "function" && !swarm._active()) continue;
+      if (this._hasSilentTracker(swarm)) {
+        try {
+          swarm.client.update();
+        } catch (e) {
+        }
+      }
+      if (typeof swarm.kickAnnounce === "function") swarm.kickAnnounce();
+    }
+  }
+  _hasSilentTracker(swarm) {
+    const { timeout } = this.config;
+    const now2 = Date.now();
+    for (const t of this.trackers) {
+      const state = t._peerlink;
+      if (state.swarm !== swarm || t.destroyed || t.reconnecting || !t.socket || !t.socket.connected) continue;
+      if (!timeout || now2 - state.lastData > timeout) return true;
+    }
+    return false;
+  }
+  _wake(why) {
+    if (this.core.destroyed || this.core.paused) return;
+    debug$1("%s: reconectando trackers", why);
+    this.reconnect();
+  }
+  // online/visibilitychange só enquanto há trackers ligados: pausada ou
+  // destruída a instância não tem nenhum, e os listeners saem.
+  _syncListeners() {
+    const want = this.trackers.size > 0 && !this.core.destroyed && !this.core.paused;
+    if (want === this._listening) return;
+    const g = globalThis;
+    const doc = g.document;
+    if (want) {
+      if (typeof g.addEventListener === "function") g.addEventListener("online", this._onOnline);
+      if (doc && typeof doc.addEventListener === "function") doc.addEventListener("visibilitychange", this._onVisibility);
+    } else {
+      if (typeof g.removeEventListener === "function") g.removeEventListener("online", this._onOnline);
+      if (doc && typeof doc.removeEventListener === "function") doc.removeEventListener("visibilitychange", this._onVisibility);
+    }
+    this._listening = want;
+  }
+  _patch(t, client, swarm) {
+    const self = this;
+    const url = t.announceUrl;
+    const state = {
+      client,
+      swarm: swarm || null,
+      released: false,
+      probe: null,
+      // timer: anúncio enviado e ainda sem resposta
+      lastData: Date.now(),
+      // última mensagem recebida do tracker
+      connectedSocket: null,
+      // socket em que _onSocketConnect já rodou
+      watched: null,
+      // socket do pool reaproveitado ainda conectando
+      onWatchedConnect: null
+    };
+    t._peerlink = state;
+    this.trackers.add(t);
+    if (!byUrl.has(url)) byUrl.set(url, /* @__PURE__ */ new Set());
+    byUrl.get(url).add(t);
+    const orig = {
+      open: t._openSocket,
+      connect: t._onSocketConnect,
+      close: t._onSocketClose,
+      error: t._onSocketError,
+      data: t._onSocketData,
+      send: t._send
+    };
+    t._startReconnectTimer = function() {
+      this.reconnecting = true;
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      if (state.released) return;
+      const { min, max } = self.config;
+      const delay = reconnectDelay(this.retries, min, max);
+      debug$1("reconectando a %s em %d ms (tentativa %d)", url, delay, this.retries + 1);
+      this.reconnectTimer = unrefTimer(setTimeout(() => {
+        this.reconnectTimer = null;
+        if (state.released || !isWaiting(this)) return;
+        this.retries++;
+        if (isOffline()) {
+          this._startReconnectTimer();
+          return;
+        }
+        this._openSocket();
+      }, delay));
+    };
+    t._openSocket = function() {
+      unwatch(state);
+      orig.open.call(this);
+      const s = this.socket;
+      if (!s || s.connected || state.released) return;
+      state.watched = s;
+      state.onWatchedConnect = () => {
+        state.watched = null;
+        state.onWatchedConnect = null;
+        if (!this.destroyed && this.socket === s && state.connectedSocket !== s) this._onSocketConnect();
+      };
+      s.once("connect", state.onWatchedConnect);
+    };
+    t._onSocketConnect = function() {
+      if (this.destroyed || state.connectedSocket === this.socket) return;
+      state.connectedSocket = this.socket;
+      state.lastData = Date.now();
+      const wasDown = this.reconnecting;
+      orig.connect.call(this);
+      if (!wasDown || state.released) return;
+      debug$1("reconectado a %s", url);
+      for (const other of [...byUrl.get(url) || []]) {
+        if (other !== this && isWaiting(other)) reopen(other);
+      }
+      if (state.swarm && typeof state.swarm.kickAnnounce === "function") state.swarm.kickAnnounce();
+    };
+    const down = (fn) => function(...args) {
+      const wasUp = !this.destroyed && !state.released;
+      clearProbe(state);
+      unwatch(state);
+      state.connectedSocket = null;
+      const r = fn.apply(this, args);
+      if (wasUp) client.emit("trackerdisconnect", url);
+      return r;
+    };
+    t._onSocketClose = down(orig.close);
+    t._onSocketError = down(orig.error);
+    t._onSocketData = function(data) {
+      clearProbe(state);
+      state.lastData = Date.now();
+      return orig.data.call(this, data);
+    };
+    t._send = function(params) {
+      orig.send.call(this, params);
+      const { timeout } = self.config;
+      if (!timeout || this.destroyed || state.released || state.probe || !params || params.action !== "announce" || params.answer || params.event === "stopped" || params.event === "completed") return;
+      const s = this.socket;
+      state.probe = unrefTimer(setTimeout(() => {
+        state.probe = null;
+        if (state.released || this.destroyed || this.socket !== s || !s) return;
+        debug$1("%s não respondeu ao anúncio em %d ms: fechando o socket", url, timeout);
+        client.emit("warning", new Error(`Tracker did not respond in ${timeout} ms: ${url}`));
+        try {
+          s.destroy();
+        } catch (e) {
+        }
+      }, timeout));
+    };
+  }
+}
 const debug = createDebug("core");
 const MIN_CHUNK_SIZE = 1024;
 const ID_RE = /^[0-9a-f]{40}$/i;
@@ -2483,6 +2900,10 @@ function validateOptions(o) {
   const max = o.fileOptions.maxFileSize;
   if (max !== Infinity && !posInt(max)) {
     throw new RangeError("fileOptions.maxFileSize must be a positive integer or Infinity");
+  }
+  const maxBlob = o.fileOptions.maxBlobSize;
+  if (maxBlob !== Infinity && !posInt(maxBlob)) {
+    throw new RangeError("fileOptions.maxBlobSize must be a positive integer or Infinity");
   }
   if (typeof o.fileOptions.verifyHash !== "boolean") {
     throw new TypeError("fileOptions.verifyHash must be a boolean");
@@ -2510,6 +2931,16 @@ function validateOptions(o) {
   }
   if (o.sdpTransform != null && typeof o.sdpTransform !== "function") {
     throw new TypeError("sdpTransform must be a function (sdp, peer) => sdp");
+  }
+  const tr = o.trackerReconnect;
+  if (!tr || typeof tr !== "object") {
+    throw new TypeError("trackerReconnect must be an object { min, max, timeout }");
+  }
+  if (!posInt(tr.min) || !posInt(tr.max) || tr.max < tr.min) {
+    throw new RangeError("trackerReconnect.min and .max must be positive integers (ms), with max >= min");
+  }
+  if (tr.timeout !== 0 && !posInt(tr.timeout)) {
+    throw new RangeError("trackerReconnect.timeout must be a positive integer (ms) or 0 to disable");
   }
   if (o.secret !== void 0 && o.secret !== null) {
     if (typeof o.secret !== "string" || o.secret.length === 0) {
@@ -2545,7 +2976,15 @@ let Peerlink$1 = class Peerlink extends Emitter {
         // padrão de sendFile({ hash }) e verificação no receptor
         maxFileSize: Infinity,
         // ofertas maiores são rejeitadas automaticamente
+        maxBlobSize: 512 * 1024 * 1024,
+        // incoming.blob() acima disso: TOO_LARGE (use saveTo)
         ...opts.fileOptions
+      },
+      // Reconexão do WebSocket com os trackers: espera começa em min e dobra
+      // até max (ms); anúncio sem resposta em timeout = socket morto (0 desliga).
+      trackerReconnect: {
+        ...DEFAULT_TRACKER_RECONNECT,
+        ...opts.trackerReconnect
       }
     };
     validateOptions(this.opts);
@@ -2562,6 +3001,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this._handles = /* @__PURE__ */ new Set();
     this.paused = false;
     this.destroyed = false;
+    this._trackerSockets = new TrackerSockets(this);
     this.onListenerError = (err, evt) => this._reportListenerError(err, evt);
   }
   // Hex aleatório criptográfico (peerId, nonces do handshake).
@@ -2785,9 +3225,11 @@ let Peerlink$1 = class Peerlink extends Emitter {
     for (const attempt of [...this._dials.values()]) attempt.fail(new PeerlinkError("PEER_CLOSED", reason));
     this._dials.clear();
     const handles = /* @__PURE__ */ new Set([...this._handles, ...this.peers.values()]);
+    const closeReason = this.destroyed ? "destroyed" : "paused";
     for (const peer of handles) {
       try {
-        peer.close();
+        if (typeof peer._close === "function") peer._close(closeReason);
+        else peer.close();
       } catch (e) {
       }
     }
@@ -2799,7 +3241,18 @@ let Peerlink$1 = class Peerlink extends Emitter {
   destroy() {
     this.destroyed = true;
     this._leave();
+    this._trackerSockets.releaseAll();
     this.removeAllListeners();
+  }
+  // Reconecta agora os trackers caídos, zerando o backoff deles, e anuncia
+  // (sem peers, reinicia o backoff de anúncios). Os trackers conectados não
+  // são tocados; os que estão calados há mais de trackerReconnect.timeout
+  // recebem um anúncio, e sem resposta o socket é reciclado. No browser roda
+  // sozinho nos eventos 'online' e 'visibilitychange' (visível). Sem efeito
+  // pausada ou destruída.
+  reconnect() {
+    if (this.destroyed || this.paused) return;
+    this._trackerSockets.reconnect();
   }
   // Pede mais peers ao tracker agora. Resolve com o mapa de peers quando o
   // tracker responder (ou após REQUEST_PEERS_TIMEOUT). As conexões novas
@@ -2839,6 +3292,49 @@ let Peerlink$1 = class Peerlink extends Emitter {
     return peer.media.sendMedia(stream, meta);
   }
 };
+const waitClosed = (ws) => ws.closed ? Promise.resolve() : new Promise((resolve) => ws.once("close", resolve));
+function atomicFileWriter(p, start) {
+  const tmp = path.join(path.dirname(p), `.${path.basename(p)}.${crypto.randomBytes(6).toString("hex")}.part`);
+  if (start > 0) {
+    const size = fs.statSync(p).size;
+    if (size < start) {
+      throw new RangeError(`Cannot resume: ${p} has ${size} bytes, fewer than the offset ${start}`);
+    }
+    fs.copyFileSync(p, tmp);
+    fs.truncateSync(tmp, start);
+  }
+  const ws = fs.createWriteStream(tmp, start > 0 ? { flags: "r+", start } : { flags: "wx" });
+  let failure = null;
+  ws.on("error", (e) => {
+    failure = failure || e;
+  });
+  const discard = async () => {
+    ws.destroy();
+    await waitClosed(ws);
+    await fsp.rm(tmp, { force: true }).catch(() => {
+    });
+  };
+  return new WritableStream({
+    write: (chunk) => new Promise((resolve, reject) => {
+      if (failure) return reject(failure);
+      ws.write(chunk, (err) => err ? reject(err) : resolve());
+    }),
+    close: async () => {
+      try {
+        await new Promise((resolve, reject) => {
+          if (failure) return reject(failure);
+          ws.end((err) => err ? reject(err) : resolve());
+        });
+        await waitClosed(ws);
+        await fsp.rename(tmp, p);
+      } catch (e) {
+        await discard();
+        throw e;
+      }
+    },
+    abort: discard
+  });
+}
 const toNodeReadable = (webStream) => Readable.fromWeb(webStream);
 const fromNodeReadable = (nodeStream) => Readable.toWeb(nodeStream);
 class Peerlink2 extends Peerlink$1 {
@@ -2849,15 +3345,12 @@ class Peerlink2 extends Peerlink$1 {
       fsAdapter: {
         // start: retomada (o remetente lê a partir do offset pedido pelo receptor).
         createReadStream: (p, start = 0) => Readable.toWeb(fs.createReadStream(p, start > 0 ? { start } : void 0)),
-        // start > 0: retomada. O arquivo é cortado em `start` (descarta bytes além
-        // do prefixo já conferido) e a gravação continua dali, sem truncar o início.
-        createWriteStream: (p, start = 0) => {
-          if (start > 0) {
-            fs.truncateSync(p, start);
-            return Writable.toWeb(fs.createWriteStream(p, { flags: "r+", start }));
-          }
-          return Writable.toWeb(fs.createWriteStream(p));
-        },
+        // Gravação atômica: os dados vão para um temporário na mesma pasta, e só
+        // o close() (chamado depois de tamanho e hash conferidos) o renomeia para
+        // `p`. Em abort() o temporário é apagado e `p` fica como estava.
+        // start > 0: retomada. O temporário começa como cópia de `p` cortada em
+        // `start` (descarta bytes além do prefixo já conferido).
+        createWriteStream: (p, start = 0) => atomicFileWriter(p, start),
         // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
         fromNodeWritable: (w) => Writable.toWeb(w),
         fromNodeReadable: (s) => Readable.toWeb(s),

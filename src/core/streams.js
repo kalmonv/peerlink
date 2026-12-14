@@ -3,12 +3,19 @@ import { encodeMeta, decodeMeta, encodeReason, decodeAbort } from './utils.js';
 import { PeerlinkError } from './errors.js';
 import { createInboundStream } from './inbound.js';
 
+// Streams recebidos abertos ao mesmo tempo, por peer. Cada um pode reter até a
+// janela de crédito (512 KiB) sem ser lido; sem teto, um peer abriria milhares.
+export const MAX_INCOMING_STREAMS = 64;
+
 export class StreamsHandler {
   constructor(peer) {
     this.peer = peer;
     this.streams = new Map(); // channelId recebido -> inbound (ver inbound.js)
     this.writers = new Map(); // channelId enviado -> WritableStream
     this.closing = new Map(); // channelId enviado -> { resolve, reject, to } (END aguardando ACK)
+    // Streams recebidos que ainda retêm memória (não lidos até o fim, nem
+    // cancelados), inclusive os que já receberam END: base do MAX_INCOMING_STREAMS.
+    this.live = new Set();
   }
 
   async createStream(meta = {}) {
@@ -65,6 +72,18 @@ export class StreamsHandler {
       this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || 'ABORTED'));
     };
 
+    // Canal já em uso (STREAM_OPEN repetido) ou streams demais abertos: recusa.
+    if (this.streams.has(channelId)) {
+      this.peer.core.emit('error', new PeerlinkError('PROTOCOL', `Duplicate STREAM_OPEN on channel ${channelId}`));
+      return;
+    }
+    if (this.live.size >= MAX_INCOMING_STREAMS) {
+      this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0,
+        encodeReason(`Too many open streams (max ${MAX_INCOMING_STREAMS})`, 'TOO_LARGE'));
+      this.peer.core.emit('error', new PeerlinkError('TOO_LARGE', `Peer opened more than ${MAX_INCOMING_STREAMS} simultaneous streams`));
+      return;
+    }
+
     let meta;
     try {
       meta = decodeMeta(frame.payload);
@@ -90,10 +109,12 @@ export class StreamsHandler {
         this.streams.delete(channelId);
         this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(err.message, err.code));
         this.peer.core.emit('error', err);
-      }
+      },
+      onFinish: () => { this.live.delete(inbound); }
     });
 
     this.streams.set(channelId, inbound);
+    this.live.add(inbound);
     this.peer.core.emit('stream', this.peer, inbound.readable, meta);
   }
 
@@ -147,6 +168,7 @@ export class StreamsHandler {
       c.reject(new PeerlinkError('PEER_CLOSED', 'Peer closed'));
     }
     this.streams.clear();
+    this.live.clear();
     this.writers.clear();
     this.closing.clear();
   }

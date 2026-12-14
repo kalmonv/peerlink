@@ -53,7 +53,7 @@ describe('options validation', () => {
     const p = new PeerlinkCore({ identifier: 'x', fileOptions: { maxFileSize: 10 } });
     expect(p.opts.chunkSize).toBe(16 * 1024);
     expect(p.opts.maxMessageSize).toBe(16 * 1024 * 1024);
-    expect(p.opts.fileOptions).toEqual({ verifyHash: true, maxFileSize: 10 });
+    expect(p.opts.fileOptions).toEqual({ verifyHash: true, maxFileSize: 10, maxBlobSize: 512 * 1024 * 1024 });
   });
 });
 

@@ -161,13 +161,13 @@ p.sendFile(peer, blob, { sha256: hashDoArquivo });
 
 #### Gravar direto no destino (arquivos grandes)
 
-`blob()` junta o arquivo inteiro na memória. Para arquivos grandes, use `saveTo(destino)` (ou `accept(destino, opções)`), que grava em partes, respeitando backpressure: o remetente só envia o que o destino já aceitou, então a memória fica limitada à janela de controle de fluxo (512 KiB) mais os buffers do destino. Num teste com 200 MB gravados em disco no Node, a memória retida ficou entre 5 e 25 MiB.
+`blob()` junta o arquivo inteiro na memória, até `fileOptions.maxBlobSize` (512 MiB por padrão). Acima disso, ele rejeita com `TOO_LARGE`: se o tamanho foi declarado, antes de ler qualquer byte, e a recepção continua utilizável com `saveTo()` ou `stream`; se o tamanho é desconhecido, a recepção é cancelada ao passar do limite. Para arquivos grandes, use `saveTo(destino)` (ou `accept(destino, opções)`), que grava em partes, respeitando backpressure: o remetente só envia o que o destino já aceitou, então a memória fica limitada à janela de controle de fluxo (512 KiB) mais os buffers do destino. Num teste com 200 MB gravados em disco no Node, a memória retida ficou entre 5 e 25 MiB.
 
 | Destino | Onde | Em caso de falha |
 | --- | --- | --- |
-| caminho (`string`) | Node | O stream de arquivo é destruído; **o arquivo parcial fica no disco** (um prefixo exato dos dados). |
-| `Writable` do Node | Node | O `Writable` é destruído com o erro. |
-| `WritableStream` | Node e browser | `abort(erro)` é chamado; `close()` nunca. |
+| caminho (`string`) | Node | Os dados vão para um temporário oculto na mesma pasta (`.nome.<aleatório>.part`), renomeado para o nome final só depois de tamanho e hash conferidos. Em falha, o temporário é apagado e **o arquivo de destino fica como estava** (ou continua não existindo). |
+| `Writable` do Node | Node | O `Writable` é destruído com o erro. Ele recebe os bytes antes da verificação do hash. |
+| `WritableStream` | Node e browser | `abort(erro)` é chamado; `close()` nunca. Ele recebe os bytes antes da verificação do hash. |
 | `FileSystemFileHandle` (OPFS) | browser | Gravado via `createWritable()`; em falha, `abort()` descarta tudo o que foi escrito e o arquivo fica como estava antes. |
 
 ```javascript
@@ -183,9 +183,10 @@ p.on('file', async (peer, offer) => {
 });
 ```
 
-- O destino só é fechado (`close()`, que é o commit no `FileSystemWritableFileStream`) depois de tamanho e hash conferidos. Em qualquer falha (queda, cancelamento, `HASH_MISMATCH`, erro de escrita) ele recebe `abort()` e `saveTo()` rejeita.
+- O destino só é fechado (`close()`, que é o commit no `FileSystemWritableFileStream` e o rename no caminho do Node) depois de tamanho e hash conferidos. Em qualquer falha (queda, cancelamento, `HASH_MISMATCH`, erro de escrita) ele recebe `abort()` e `saveTo()` rejeita.
 - Se o destino falhar ao gravar (disco cheio, permissão), a transferência é cancelada e o remetente recebe `ABORTED`.
-- No Node, o arquivo parcial de um caminho continua no disco com o nome final. Para não confundir um parcial com um arquivo válido, grave em `nome.part` e renomeie depois que `saveTo()` resolver.
+- No Node, um caminho nunca recebe conteúdo não verificado: enquanto a transferência corre, quem ler o destino vê o conteúdo anterior. A exceção é `keepPartial` (veja Retomada).
+- `WritableStream` e `Writable` genéricos recebem os dados conforme chegam, antes da verificação: se o destino for usado por outra parte do app, grave num lugar temporário e só o use depois que `saveTo()` resolver.
 - No browser, um caminho (`string`) passado a `accept()` é ignorado, como antes; `saveTo(caminho)` lança `UNSUPPORTED`.
 
 **Suporte a `createWritable()`:** Chrome/Edge 86+, Firefox 111+ e Safari 26+ (macOS e iOS). No Safari/iOS anterior ao 26, o OPFS só grava com `createSyncAccessHandle()`, que existe apenas dentro de um Worker. A alternativa é criar no Worker um `WritableStream` próprio que grava com o handle síncrono e passá-lo a `saveTo()` (um `WritableStream` pode ser transferido para a página com `postMessage`, ou a recepção inteira pode rodar no Worker):
@@ -237,8 +238,8 @@ await offer.accept(parcial, tenho > 0 && offer.resumable && tenho < offer.size
 - **Quem envia não muda nada:** `sendFile` marca a oferta como `offer.resumable` quando o tamanho é conhecido e a origem permite começar do meio (`File`/`Blob`, `Uint8Array`, ou caminho no Node). Streams não são retomáveis. O remetente lê só a partir do `offset`, e `tx.offset` informa de onde começou.
 - **Regras do `accept({ offset })`:** exige `offer.resumable` (senão `UNSUPPORTED`), `0 < offset < size` (senão `RangeError`), `expectedHash` e `prefix`. Essas falhas não consomem a oferta: dá para chamar `accept()` de novo, por exemplo do zero.
 - **`prefix`:** são os primeiros `offset` bytes, exatamente. Pode ser um `Blob`/`File` (no OPFS, `await handle.getFile()`), um `Uint8Array`, um `ReadableStream` ou, no Node, um caminho ou `Readable`. Ele é lido em partes (memória constante) para recalcular o hash do arquivo inteiro antes de pedir o resto. O estado do SHA-256 não é salvo entre sessões, porque nem o `@noble/hashes` nem o `crypto` do Node têm um formato estável para isso; o custo é reler o trecho localmente, uns 3 a 10 s por GB no browser.
-- **Destino:** com caminho ou `FileSystemFileHandle`, o arquivo é cortado em `offset` e a gravação continua dali, mantendo o início. Com `WritableStream` ou `Writable`, posicionar o destino é responsabilidade da aplicação. O `stream` (e o `blob()`) entrega só os bytes a partir do `offset`.
-- **`keepPartial: true`:** numa interrupção (`PEER_CLOSED`, `ABORTED`, `TIMEOUT`), o destino é fechado em vez de abortado, e o que chegou fica gravado. No OPFS isso é necessário, porque `abort()` descarta a sessão inteira. Com conteúdo inválido (`HASH_MISMATCH`) o destino continua sendo abortado. Use um nome temporário (`.part`): o parcial não foi verificado.
+- **Destino:** com caminho ou `FileSystemFileHandle`, o arquivo é cortado em `offset` e a gravação continua dali, mantendo o início. No Node, o caminho precisa ter pelo menos `offset` bytes (senão `RangeError`, sem tocar nele), e a continuação é gravada numa cópia temporária: o destino só muda quando o arquivo inteiro for conferido. Com `WritableStream` ou `Writable`, posicionar o destino é responsabilidade da aplicação. O `stream` (e o `blob()`) entrega só os bytes a partir do `offset`.
+- **`keepPartial: true`:** numa interrupção (`PEER_CLOSED`, `ABORTED`, `TIMEOUT`), o destino é fechado em vez de abortado, e o que chegou fica gravado. No OPFS isso é necessário, porque `abort()` descarta a sessão inteira. Com conteúdo inválido (`HASH_MISMATCH`) o destino continua sendo abortado. Num caminho do Node, é só nesse caso que o parcial vai para o nome final. Use um nome temporário (`.part`): o parcial não foi verificado.
 - `progress` (dos dois lados) mostra valores absolutos: `received`/`sent` já incluem o `offset`.
 - **Um trecho inicial corrompido só é detectado no fim**, com `HASH_MISMATCH`, depois de baixar o resto. Nesse caso, descarte o parcial e recomece do zero. Com OPFS e `keepPartial`, o parcial antigo continua no arquivo (o `abort()` só descarta a sessão atual): apague-o.
 - **Numa retomada, um `HASH_MISMATCH` não identifica qual peer mandou o conteúdo ruim.** O trecho inicial pode ter vindo de outro peer, numa tentativa anterior. Descarte o parcial e decida, na aplicação, se vale evitar algum dos peers envolvidos. Detectar o bloco ruim (e o peer) exigiria hashes por bloco, o que está fora do escopo.
@@ -347,6 +348,10 @@ Os tipos completos estão em [`types/index.d.ts`](types/index.d.ts). Os eventos 
 | `addressSkew` | `900000` (15 min) | Modo direto: perto da virada, `listen()` anuncia nos dois endereços (tolerância de relógio). Menor que metade de `addressPeriod`. |
 | `fileOptions.verifyHash` | `true` | Envia e confere SHA-256 dos arquivos. |
 | `fileOptions.maxFileSize` | `Infinity` | Ofertas maiores são recusadas automaticamente. |
+| `fileOptions.maxBlobSize` | `536870912` (512 MiB) | Maior arquivo que `incoming.blob()` junta na memória (acima: `TOO_LARGE`). `Infinity` desliga. |
+| `trackerReconnect.min` | `1000` | Espera (ms) antes de reconectar a um tracker que caiu. Dobra a cada falha; a espera sorteada fica entre metade e o valor inteiro. |
+| `trackerReconnect.max` | `30000` | Teto da espera entre tentativas, mesmo numa queda longa. |
+| `trackerReconnect.timeout` | `15000` | Anúncio sem resposta por esse tempo: o socket é dado como morto (a rede caiu sem o TCP perceber), fechado e reconectado. `0` desliga. |
 
 Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 
@@ -364,6 +369,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `destroy()` | `void` | Fecha peers e tracker; a instância não pode ser reiniciada. |
 | `setIdentifier(id)` | `Promise<void>` | Troca de sala; se iniciado, re-anuncia na nova. As conexões existentes são mantidas. |
 | `requestMorePeers()` | `Promise<Map>` | Anuncia agora com o máximo de ofertas (ignora `targetPeers` e a contagem do tracker); resolve na resposta do tracker (ou ~2 s). |
+| `reconnect()` | `void` | Reconecta agora os trackers caídos, zerando o backoff, e anuncia. Os conectados não são tocados (os calados há mais de `trackerReconnect.timeout` recebem um anúncio; sem resposta, o socket é reciclado). No browser já roda sozinho nos eventos `online` e `visibilitychange`; no Node, chame quando a rede voltar. Sem efeito pausada. |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, resposta, msg]>` | Mensagem (string, JSON ou `Uint8Array`). |
 | `sendFile(peer, origem, opts)` | `FileTransfer` | Opções `name`, `mime`, `size`, `hash`, `sha256` (hash declarado na oferta) e `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | Stream unidirecional para o peer. |
@@ -372,7 +378,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `id` | `string` | Nosso peerId (aleatório a cada instância). |
 
 **PeerHandle:**
-- Propriedades: `id`, `source` (`room`, `listen` ou `dial`: por onde a conexão chegou), `latency` (RTT em ms), `lastSeen`, `protocolVersion`, `authenticated`, `connection` (o `RTCPeerConnection`, para ajustes avançados; `null` depois de fechada).
+- Propriedades: `id`, `source` (`room`, `listen` ou `dial`: por onde a conexão chegou), `closeReason` (por que fechou; `null` enquanto aberta), `latency` (RTT em ms), `lastSeen`, `protocolVersion`, `authenticated`, `connection` (o `RTCPeerConnection`, para ajustes avançados; `null` depois de fechada).
 - Métodos: `isAlive()`, `close()`, `respond(data, opts)`, `getFingerprints()` (DTLS das duas pontas), `getStats()`, `getConnectionInfo()` (rota em uso: `{ type: 'direct' | 'relay', local, remote, protocol, relayProtocol, rtt }`), `addSdpTransform(fn)` (altera o SDP das próximas renegociações, ex.: parâmetros do Opus; retorna a função que a remove).
 - Evento: `close`.
 
@@ -385,7 +391,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 - Métodos: `accept(destino?, opções)` (ou `accept(opções)`), com as opções `expectedHash`, `offset`, `prefix` e `keepPartial`; e `reject(motivo)`.
 
 **IncomingFile:**
-- Propriedades e métodos: `stream`, `hash` (SHA-256 calculado, preenchido no fim), `offset` (0, ou o ponto de retomada), `blob()` (carrega tudo na memória), `saveTo(destino, { keepPartial })` (caminho no Node, `WritableStream`, `FileSystemFileHandle` ou `Writable` do Node), `cancel()`.
+- Propriedades e métodos: `stream`, `hash` (SHA-256 calculado, preenchido no fim), `offset` (0, ou o ponto de retomada), `blob()` (carrega tudo na memória, até `maxBlobSize`), `saveTo(destino, { keepPartial })` (caminho no Node, `WritableStream`, `FileSystemFileHandle` ou `Writable` do Node), `cancel()`.
 - Eventos: `progress {received, total}`, `done`, `error`.
 
 ### Eventos
@@ -393,12 +399,13 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | Evento | Argumentos | Quando |
 | --- | --- | --- |
 | `peerconnect` | `peer` | Handshake concluído com um peer (`peer.source` diz se veio da sala, de `listen()` ou de `dial()`). |
-| `peerclose` | `peer` | Peer desconectado, sem resposta no heartbeat ou fechado. |
+| `peerclose` | `peer, reason` | Peer desconectado, sem resposta no heartbeat ou fechado. `reason` (o mesmo que `peer.closeReason`): `'local'` (`close()`), `'timeout'` (handshake ou heartbeat), `'connection'` (o WebRTC caiu), `'protocol'`, `'auth'`, `'replaced'` (deduplicação), `'paused'` ou `'destroyed'`. |
 | `msg` | `peer, msg` | Mensagem recebida: `msg.data`, `msg.reply()`, `msg.replyTo`. |
 | `file` | `peer, offer` | Oferta de arquivo (sem listener, é recusada automaticamente). |
 | `stream` | `peer, readable, meta` | Stream aberto pelo peer (sem listener, é recusado). |
 | `media` | `peer, mediaStream, meta` | Áudio/vídeo recebido (browser). |
-| `trackerconnect` | `url` | Primeira resposta de cada tracker após `start()`. |
+| `trackerconnect` | `url` | Primeira resposta de cada tracker após `start()`, e de novo na primeira depois de uma queda. |
+| `trackerdisconnect` | `url` | Par do `trackerconnect`: o socket do tracker fechou, deu erro ou parou de responder (uma vez por queda; a reconexão é automática), ou a instância saiu da sala (`pause()`, `destroy()`, troca de sala). |
 | `trackerwarning` | `err` | Falha recuperável de tracker (`TRACKER_FAILED`); o cliente tenta de novo. |
 | `error` | `err` | `PeerlinkError` com `err.code` (veja abaixo). |
 
@@ -445,7 +452,7 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
 ## ⚠️ Limitações
 
 - **NAT simétrico exige TURN.** Sem ele, alguns pares de peers simplesmente não conectam.
-- **Trackers públicos podem cair ou limitar anúncios.** Para produção, configure mais de um ou rode o seu (`npm run tracker` sobe um local com o `bittorrent-tracker`).
+- **Trackers públicos podem cair ou limitar anúncios.** Para produção, configure mais de um ou rode o seu (`npm run tracker` sobe um local com o `bittorrent-tracker`). Quando um tracker cai, a reconexão é automática, com espera de 1 s a 30 s (`trackerReconnect`).
 - **Sem autenticação de peers por padrão.** Quem conhece o `identifier` entra na sala, e o `peer.id` é declarado pelo próprio peer. Use `secret` para restringir a sala ([Segurança](#-segurança)).
 - **Malha completa:**
   - Cada peer conecta a todos os outros da sala, então salas muito grandes consomem muitas conexões.
@@ -490,6 +497,7 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
 - **Dados recebidos:**
   - O tamanho declarado dos arquivos e o `maxFileSize` são validados, e `offer.name` chega sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows).
   - Mensagens e metadados têm limite de tamanho.
+  - A memória que um peer consegue ocupar é limitada: no máximo 64 mensagens incompletas e 64 streams recebidos não lidos por peer. Acima de 2 × `maxMessageSize` em remontagem, o crédito das outras mensagens fica retido até a mais antiga terminar, e um remetente que não respeita o controle de fluxo tem a mensagem recusada com `PROTOCOL`.
 
 ---
 

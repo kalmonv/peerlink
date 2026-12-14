@@ -2,6 +2,7 @@ import Peerlink, { toNodeReadable, fromNodeReadable, PeerlinkError } from 'peerl
 import { createReadStream, createWriteStream } from 'node:fs';
 
 const p = new Peerlink({ identifier: 'sala', trackers: ['ws://localhost:8000'] });
+p.reconnect(); // no Node não há evento online: o app chama quando a rede volta
 p.on('file', async (_peer, offer) => {
   const incoming = await offer.accept('./recebido.bin');
   toNodeReadable(incoming.stream).pipe(process.stdout);

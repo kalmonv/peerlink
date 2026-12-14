@@ -1,5 +1,5 @@
 // Verificado com tsc (npm run test:types): deve compilar sem erros.
-import Peerlink, { PeerlinkError, type PeerHandle, type MessageData } from 'peerlink';
+import Peerlink, { PeerlinkError, type PeerHandle, type MessageData, type PeerCloseReason } from 'peerlink';
 
 const p = new Peerlink({
   identifier: 'sala',
@@ -68,6 +68,20 @@ p.on('media', (_peer, stream) => { const s: MediaStream = stream; void s; });
 const handler = () => {};
 p.once('peerclose', handler);
 p.off('peerclose', handler);
+p.on('peerclose', (peer, reason) => {
+  const r: PeerCloseReason = reason;
+  const same: PeerCloseReason | null = peer.closeReason;
+  void r; void same;
+  // @ts-expect-error motivo desconhecido
+  const bad: PeerCloseReason = 'gone';
+  void bad;
+});
+p.on('trackerdisconnect', (url) => { const u: string = url; void u; });
+p.reconnect();
+const fast = new Peerlink({ trackerReconnect: { min: 500, max: 10_000, timeout: 0 } });
+void fast;
+// @ts-expect-error min é número
+void new Peerlink({ trackerReconnect: { min: '1s' } });
 
 async function sendAll(peer: PeerHandle) {
   const tx = p.sendFile(peer, new File(['x'], 'a.txt'), { hash: true, sha256: 'ab'.repeat(32), signal: AbortSignal.timeout(1000) });

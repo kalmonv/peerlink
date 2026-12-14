@@ -117,8 +117,49 @@ export interface PeerlinkOptions {
     verifyHash?: boolean;
     /** Ofertas maiores são rejeitadas automaticamente. Padrão Infinity. */
     maxFileSize?: number;
+    /**
+     * Maior arquivo que `incoming.blob()` junta na memória; acima, `TOO_LARGE`.
+     * Padrão 512 MiB (536870912). `Infinity` desliga.
+     */
+    maxBlobSize?: number;
   };
+  /** Reconexão do WebSocket com os trackers (ver reconnect() e 'trackerdisconnect'). */
+  trackerReconnect?: TrackerReconnectOptions;
 }
+
+export interface TrackerReconnectOptions {
+  /**
+   * Espera (ms) antes da primeira tentativa depois de uma queda; dobra a cada falha
+   * até `max`. A espera sorteada fica entre metade e o valor inteiro. Padrão 1000.
+   */
+  min?: number;
+  /** Teto da espera entre tentativas (ms), mesmo numa queda longa. Padrão 30000. */
+  max?: number;
+  /**
+   * Anúncio sem resposta do tracker por este tempo (ms): o socket é dado como morto
+   * (a rede caiu sem o TCP perceber), fechado e reconectado. Padrão 15000; 0 desliga.
+   */
+  timeout?: number;
+}
+
+/** Por que uma conexão fechou (peer.closeReason e 2º argumento de 'peerclose'). */
+export type PeerCloseReason =
+  /** close() chamado pelo app. */
+  | 'local'
+  /** Handshake não concluído ou heartbeat sem resposta. */
+  | 'timeout'
+  /** O WebRTC caiu: close/erro do simple-peer, ICE falhou, envio falhou. */
+  | 'connection'
+  /** Frame ou handshake inválido, versão incompatível. */
+  | 'protocol'
+  /** secret ausente ou errado, ou id diferente do expectId no dial. */
+  | 'auth'
+  /** Deduplicação: outra conexão com o mesmo peer ficou no lugar. */
+  | 'replaced'
+  /** pause(). */
+  | 'paused'
+  /** destroy(). */
+  | 'destroyed';
 
 export declare class PeerlinkError extends Error {
   name: 'PeerlinkError';
@@ -177,6 +218,8 @@ export interface PeerHandle extends TypedEmitter<PeerHandleEvents> {
   /** peerId declarado pelo peer (autenticado só com `secret`). */
   readonly id: string;
   readonly closed: boolean;
+  /** Por que a conexão fechou; null enquanto aberta. */
+  readonly closeReason: PeerCloseReason | null;
   /** Versão do protocolo negociada no HELLO. */
   readonly protocolVersion: number;
   /** true quando o handshake terminou (com secret: o peer provou o segredo). */
@@ -236,20 +279,27 @@ export interface IncomingFile extends TypedEmitter<IncomingFileEvents> {
   /**
    * Junta o arquivo inteiro num Blob: **carrega tudo na memória**. Para arquivos grandes,
    * use `saveTo()` ou leia o `stream` em partes.
+   *
+   * Limitado a `fileOptions.maxBlobSize`: com tamanho declarado acima dele, rejeita com
+   * `TOO_LARGE` antes de ler (a recepção continua utilizável); com tamanho desconhecido,
+   * cancela a recepção ao passar do limite.
    */
   blob(): Promise<Blob>;
   /**
    * Grava em partes, com backpressure, sem juntar o arquivo na memória. Resolve depois de
    * gravado e fechado. O destino só é fechado (`close()`, o commit no
-   * `FileSystemWritableFileStream`) com tamanho e hash conferidos; em qualquer falha
-   * (queda, cancelamento, `HASH_MISMATCH`) recebe `abort()` e a Promise rejeita.
-   * - caminho (só Node): o arquivo parcial fica no disco em caso de falha;
-   * - `WritableStream`: qualquer um;
+   * `FileSystemWritableFileStream` e o rename no caminho do Node) com tamanho e hash
+   * conferidos; em qualquer falha (queda, cancelamento, `HASH_MISMATCH`) recebe `abort()`
+   * e a Promise rejeita.
+   * - caminho (só Node): grava num temporário na mesma pasta e renomeia no fim; em falha,
+   *   o temporário é apagado e o destino fica como estava (exceto com `keepPartial`);
+   * - `WritableStream`: qualquer um; recebe os bytes antes da verificação;
    * - `FileSystemFileHandle` (OPFS): via `createWritable()`; em falha, nada é gravado;
-   * - `Writable` do Node: destruído em caso de falha.
+   * - `Writable` do Node: destruído em caso de falha; recebe os bytes antes da verificação.
    *
    * Numa retomada, caminho e `FileSystemFileHandle` continuam a partir de `offset` (o
-   * arquivo é cortado em `offset` e o início é mantido); num `WritableStream` ou
+   * arquivo é cortado em `offset` e o início é mantido; no Node, o caminho precisa ter
+   * pelo menos `offset` bytes, senão `RangeError`); num `WritableStream` ou
    * `Writable`, posicionar o destino é responsabilidade da aplicação.
    */
   saveTo(dest: SaveDestination, options?: SaveOptions): Promise<void>;
@@ -391,12 +441,17 @@ export interface MediaSession {
 }
 
 export interface PeerlinkEvents {
-  /** Primeira resposta de cada tracker após start(). */
+  /** Primeira resposta de cada tracker após start(), e de novo na primeira depois de uma queda. */
   trackerconnect: [trackerUrl: string];
+  /**
+   * Par do trackerconnect: o socket do tracker fechou, deu erro ou parou de responder
+   * (uma vez por queda), ou a instância saiu da sala (pause, destroy, troca de sala).
+   */
+  trackerdisconnect: [trackerUrl: string];
   /** Falha recuperável de tracker (o cliente tenta de novo sozinho). code 'TRACKER_FAILED', erro original em cause. */
   trackerwarning: [err: PeerlinkError];
   peerconnect: [peer: PeerHandle];
-  peerclose: [peer: PeerHandle];
+  peerclose: [peer: PeerHandle, reason: PeerCloseReason];
   msg: [peer: PeerHandle, msg: MessageData];
   file: [peer: PeerHandle, offer: FileOffer];
   /** Stream unidirecional aberto pelo peer com createStream(). */
@@ -469,6 +524,13 @@ declare class Peerlink {
   setIdentifier(id: string): Promise<void>;
   /** Re-anuncia agora; resolve quando o tracker responde (ou após ~2 s). Novos peers chegam via 'peerconnect'. */
   requestMorePeers(): Promise<Map<string, PeerHandle>>;
+  /**
+   * Reconecta agora os trackers caídos, zerando o backoff, e anuncia. Trackers
+   * conectados não são tocados (os calados há mais de trackerReconnect.timeout recebem
+   * um anúncio; sem resposta, o socket é reciclado). No browser roda sozinho nos
+   * eventos 'online' e 'visibilitychange'. Sem efeito pausada ou destruída.
+   */
+  reconnect(): void;
 
   send<R = any>(peer: PeerHandle, msg: MessagePayload, opts?: SendOptions): Promise<ReplyResult<R>>;
   sendFile(peer: PeerHandle, source: FileSource, opts?: SendFileOptions): FileTransfer;
