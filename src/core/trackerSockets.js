@@ -155,6 +155,19 @@ function probeUrl(url, now) {
   return true;
 }
 
+// Outro tracker conectado no mesmo socket (outro swarm, talvez de outra
+// instância), de uma instância ativa: usado para confirmar se o socket vive.
+function otherOnSocket(t, socket) {
+  for (const o of byUrl.get(t.announceUrl) || []) {
+    const st = o._peerlink;
+    if (o === t || st.released || o.destroyed || o.reconnecting || o.socket !== socket) continue;
+    if (!st.owner || st.owner.core.destroyed || st.owner.core.paused) continue;
+    if (typeof o.announce !== 'function' || !o.client || typeof o.client._defaultAnnounceOpts !== 'function') continue;
+    return o;
+  }
+  return null;
+}
+
 function wakeAll(why) {
   const now = Date.now();
   if (why !== 'online' && now - lastWake < WAKE_MIN_INTERVAL) {
@@ -406,13 +419,30 @@ export default class TrackerSockets {
           params.action !== 'announce' || params.answer || params.event === 'stopped' ||
           params.event === 'completed') return;
       const s = this.socket;
-      state.probe = unrefTimer(setTimeout(() => {
-        state.probe = null;
-        if (state.released || this.destroyed || this.socket !== s || !s) return;
-        debug('%s não respondeu ao anúncio em %d ms: fechando o socket', url, timeout);
+      const gone = () => state.released || this.destroyed || this.socket !== s || !s;
+      const kill = () => {
+        debug('%s não respondeu em %d ms: fechando o socket', url, timeout);
         client.emit('warning', new Error(`Tracker did not respond in ${timeout} ms: ${url}`));
         // Fecha para todos que usam o socket: cada um entra na reconexão.
         try { s.destroy(); } catch (e) {}
+      };
+      state.probe = unrefTimer(setTimeout(() => {
+        state.probe = null;
+        if (gone()) return;
+        // O socket é de todos os swarms desta URL. Antes de derrubá-lo, um
+        // anúncio sem ofertas de outro swarm separa "o tracker não respondeu a
+        // este swarm" (o socket está vivo: qualquer resposta limpa state.probe)
+        // de "o socket morreu" (nada chega de novo em timeout: fecha).
+        const other = otherOnSocket(this, s);
+        if (!other) return kill();
+        debug('%s não respondeu a este swarm em %d ms: confirmando o socket por outro swarm', url, timeout);
+        state.probe = unrefTimer(setTimeout(() => {
+          state.probe = null;
+          if (!gone()) kill();
+        }, timeout));
+        try {
+          other.announce({ ...other.client._defaultAnnounceOpts(), numwant: 0 });
+        } catch (e) {}
       }, timeout));
     };
   }

@@ -391,7 +391,7 @@ function watchAnnounces(server) {
     if (params && params.action === 'announce' && !params.answer && params.event !== 'stopped') {
       seen.push({ numwant: params.numwant, offers: (params.offers || []).length });
     }
-    if (!server.silent) handle(socket, opts, raw);
+    if (!server.silent && !(server.ignore && server.ignore(params))) handle(socket, opts, raw);
   };
   return seen;
 }
@@ -421,9 +421,9 @@ const silenceAll = (list, ms) => {
   for (const p of list) for (const t of p.client._trackers) if (t._peerlink) t._peerlink.lastData = Date.now() - ms;
 };
 
-async function connectedInstances(server, n) {
+async function connectedInstances(server, n, opts = {}) {
   const list = Array.from({ length: n }, () => {
-    const p = make([urlOf(server)]);
+    const p = make([urlOf(server)], opts);
     p._room.connectedCount = () => 1; // com peers: sem o backoff de anúncios do swarm
     return p;
   });
@@ -472,15 +472,41 @@ test('tab back with a zombie socket: the probe gets no answer, the socket is rec
   await withFakeDocument(async ({ backToTab }) => {
     const server = await tracker();
     const seen = watchAnnounces(server);
-    const list = await connectedInstances(server, 3);
+    const list = await connectedInstances(server, 3, { trackerReconnect: { min: 100, max: 400, timeout: 300 } });
     server.silent = true;
     silenceAll(list, TRACKER_ANNOUNCE_INTERVAL + 5000);
     backToTab();
-    await waitFor(() => list.every(p => count(p, 'disconnect') === 1), 4000, 'zombie socket closed');
+    // Sonda sem resposta + confirmação por outro swarm sem resposta: ~2 × timeout.
+    await waitFor(() => list.every(p => count(p, 'disconnect') === 1), 3000, 'zombie socket closed');
     server.silent = false;
-    await waitFor(() => list.every(p => count(p, 'connect') === 2), 4000, 'back after the zombie');
+    await waitFor(() => list.every(p => count(p, 'connect') === 2), 3000, 'back after the zombie');
     expect(seen.length).toBeGreaterThan(1);
   });
+});
+
+test('the tracker ignores one swarm only: the shared socket stays up for the others (confirmed by a probe from another swarm)', async () => {
+  const server = await tracker();
+  const seen = watchAnnounces(server);
+  const opts = { trackerReconnect: { min: 100, max: 400, timeout: 300 } };
+  const list = [make([urlOf(server)], opts), make([urlOf(server)], opts), make([urlOf(server)], opts)];
+  for (const p of list) p._room.connectedCount = () => 1;
+  await Promise.all(list.map(p => p.start()));
+  await waitFor(() => list.every(p => count(p, 'connect') === 1), 5000, 'all connected');
+  expect(server.ws.clients.size).toBe(1);
+
+  const ignored = Buffer.from(list[0]._room.infoHash, 'hex').toString('binary');
+  server.ignore = (params) => !!params && params.info_hash === ignored;
+  seen.length = 0;
+  list[0]._room.update();
+  await sleep(300 * 2 + 300);
+  expect(list.map(p => count(p, 'disconnect'))).toEqual([0, 0, 0]);
+  // O anúncio sem resposta e um só de confirmação, de outro swarm.
+  expect(seen).toHaveLength(2);
+
+  // Com o socket realmente morto, a confirmação também não volta: fecha.
+  server.silent = true;
+  list[0]._room.update();
+  await waitFor(() => list.every(p => count(p, 'disconnect') === 1), 3000, 'dead socket closed');
 });
 
 test('invalid trackerReconnect options are rejected', () => {

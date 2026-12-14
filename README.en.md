@@ -353,7 +353,7 @@ Full typings are in [`types/index.d.ts`](types/index.d.ts). Events are typed in 
 | `fileOptions.maxBlobSize` | `536870912` (512 MiB) | Largest file `incoming.blob()` gathers in memory (above: `TOO_LARGE`). `Infinity` disables it. |
 | `trackerReconnect.min` | `1000` | Wait (ms) before reconnecting to a tracker that went down. Doubles on each failure; the actual wait is drawn between half and the full value. |
 | `trackerReconnect.max` | `30000` | Cap on the wait between attempts, even during a long outage. |
-| `trackerReconnect.timeout` | `15000` | An announce with no answer for this long means the socket is dead (the network dropped without TCP noticing): it is closed and reconnected. `0` disables it. |
+| `trackerReconnect.timeout` | `15000` | An announce with no answer for this long means the socket is dead (the network dropped without TCP noticing): it is closed and reconnected. If another room (in this or another instance) uses the same tracker, it first sends a confirmation announce, without offers: if that one gets an answer, the socket stays (the tracker only ignored that room). `0` disables it. |
 
 Metadata (for streams, offers and media) is limited to 64 KiB.
 
@@ -499,7 +499,7 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
 - **Incoming data:**
   - Declared file sizes and `maxFileSize` are validated, and `offer.name` arrives sanitized (no path, no forbidden characters, no reserved Windows names).
   - Messages and metadata have size limits.
-  - The memory a peer can take up is bounded: at most 64 incomplete messages and 64 unread incoming streams per peer. Above 2 × `maxMessageSize` being reassembled, credit for the other messages is withheld until the oldest one finishes, and a sender that ignores flow control has its message refused with `PROTOCOL`.
+  - The memory a peer can take up is bounded: at most 64 incomplete messages and 64 unread incoming streams per peer. Above 2 × `maxMessageSize` being reassembled, credit for the other messages is withheld until the oldest one finishes, and a sender that ignores flow control has its message refused with `PROTOCOL`. Legitimate use does not hit these limits: the sender keeps at most 32 large messages in progress per peer (the rest wait their turn), and an incoming stream frees its slot as soon as all its data has been read or it was canceled. An app that keeps streams to read later can reach the limit: the 65th is refused with `TOO_LARGE`, and the error messages on both sides say there are unread streams.
 
 ---
 

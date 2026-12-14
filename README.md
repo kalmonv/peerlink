@@ -353,7 +353,7 @@ Os tipos completos estão em [`types/index.d.ts`](types/index.d.ts). Os eventos 
 | `fileOptions.maxBlobSize` | `536870912` (512 MiB) | Maior arquivo que `incoming.blob()` junta na memória (acima: `TOO_LARGE`). `Infinity` desliga. |
 | `trackerReconnect.min` | `1000` | Espera (ms) antes de reconectar a um tracker que caiu. Dobra a cada falha; a espera sorteada fica entre metade e o valor inteiro. |
 | `trackerReconnect.max` | `30000` | Teto da espera entre tentativas, mesmo numa queda longa. |
-| `trackerReconnect.timeout` | `15000` | Anúncio sem resposta por esse tempo: o socket é dado como morto (a rede caiu sem o TCP perceber), fechado e reconectado. `0` desliga. |
+| `trackerReconnect.timeout` | `15000` | Anúncio sem resposta por esse tempo: o socket é dado como morto (a rede caiu sem o TCP perceber), fechado e reconectado. Se outra sala (desta ou de outra instância) usa o mesmo tracker, ela manda antes um anúncio de confirmação, sem ofertas: se ele tiver resposta, o socket fica (o tracker só ignorou aquela sala). `0` desliga. |
 
 Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 
@@ -499,7 +499,7 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
 - **Dados recebidos:**
   - O tamanho declarado dos arquivos e o `maxFileSize` são validados, e `offer.name` chega sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows).
   - Mensagens e metadados têm limite de tamanho.
-  - A memória que um peer consegue ocupar é limitada: no máximo 64 mensagens incompletas e 64 streams recebidos não lidos por peer. Acima de 2 × `maxMessageSize` em remontagem, o crédito das outras mensagens fica retido até a mais antiga terminar, e um remetente que não respeita o controle de fluxo tem a mensagem recusada com `PROTOCOL`.
+  - A memória que um peer consegue ocupar é limitada: no máximo 64 mensagens incompletas e 64 streams recebidos não lidos por peer. Acima de 2 × `maxMessageSize` em remontagem, o crédito das outras mensagens fica retido até a mais antiga terminar, e um remetente que não respeita o controle de fluxo tem a mensagem recusada com `PROTOCOL`. O uso legítimo não esbarra nesses limites: quem envia mantém no máximo 32 mensagens grandes em andamento por peer (as demais esperam a vez), e um stream recebido libera a vaga assim que todos os dados dele foram lidos ou ele foi cancelado. Um app que guarda streams para ler depois pode chegar ao limite: o 65º é recusado com `TOO_LARGE`, e as mensagens de erro dos dois lados dizem que há streams não lidos.
 
 ---
 

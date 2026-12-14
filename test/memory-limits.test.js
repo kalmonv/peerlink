@@ -164,6 +164,33 @@ describe('message reassembly limits', () => {
 describe('incoming stream limits', () => {
   const openFrame = (ch) => encodeFrame(TYPES.STREAM_OPEN, 0, ch, 0, encodeJSON({}));
 
+  test('a stream refused by the limit fails write() and close() with the real reason, not a generic error or a TIMEOUT', async () => {
+    const { a, b, errB, handleA } = await setup({ messageTimeout: 60000 });
+    b.on('stream', () => {}); // guarda nada e não lê
+    for (let i = 0; i < MAX_INCOMING_STREAMS; i++) {
+      const w = (await a.createStream(handleA, { i })).getWriter();
+      await w.write(new Uint8Array(10));
+      await w.close();
+    }
+    // Escrita maior que a janela de crédito: espera crédito que nunca vem.
+    const big = (await a.createStream(handleA, {})).getWriter();
+    const errBig = await big.write(new Uint8Array(1024 * 1024)).then(() => null, e => e);
+    expect(errBig.code).toBe('TOO_LARGE');
+    expect(errBig.message).toMatch(/unread streams/);
+
+    // Escrita pequena seguida de close(): o close() falha logo, sem esperar o TIMEOUT.
+    const small = (await a.createStream(handleA, {})).getWriter();
+    await small.write(new Uint8Array(10)).catch(() => {});
+    await sleep(20);
+    const t0 = Date.now();
+    const errClose = await small.close().then(() => null, e => e);
+    expect(errClose.code).toBe('TOO_LARGE');
+    expect(Date.now() - t0).toBeLessThan(1000);
+
+    expect(errB.every(e => e.code === 'TOO_LARGE' && /still unread/.test(e.message))).toBe(true);
+    a.destroy(); b.destroy();
+  });
+
   test(`at most ${MAX_INCOMING_STREAMS} unread streams; streams that already ended still count until read or canceled`, async () => {
     const { a, b, errB, rawA, handleA, handleB } = await setup();
     const aborts = spyAborts(handleA);

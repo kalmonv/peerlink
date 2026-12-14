@@ -136,7 +136,9 @@ export interface TrackerReconnectOptions {
   max?: number;
   /**
    * Anúncio sem resposta do tracker por este tempo (ms): o socket é dado como morto
-   * (a rede caiu sem o TCP perceber), fechado e reconectado. Padrão 15000; 0 desliga.
+   * (a rede caiu sem o TCP perceber), fechado e reconectado. Se outra sala usa o mesmo
+   * tracker, um anúncio de confirmação dela (sem ofertas) decide antes: com resposta, o
+   * socket fica. Padrão 15000; 0 desliga.
    */
   timeout?: number;
 }

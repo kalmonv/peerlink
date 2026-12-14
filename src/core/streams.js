@@ -28,8 +28,14 @@ export class StreamsHandler {
     this.peer.flow.open(channelId);
     this.peer.sendRaw(TYPES.STREAM_OPEN, 0, channelId, 0, metaPayload);
 
+    // remoteAbort: o ABORT do receptor (ex.: limite de streams não lidos).
+    // write() e close() falham com ele, e não com um "canal fechado" genérico
+    // ou com o TIMEOUT de um END que o receptor nunca vai confirmar.
+    const state = { remoteAbort: null };
+
     const writable = new WritableStream({
       write: async (chunk) => {
+        if (state.remoteAbort) throw state.remoteAbort;
         if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
         let u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
         let offset = 0;
@@ -37,7 +43,11 @@ export class StreamsHandler {
         while (offset < u8.length) {
           if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
           const slice = u8.subarray(offset, offset + cs);
-          await this.peer.flow.acquire(channelId, slice.length);
+          try {
+            await this.peer.flow.acquire(channelId, slice.length);
+          } catch (e) {
+            throw state.remoteAbort || e;
+          }
           this.peer.sendRaw(TYPES.STREAM_DATA, 0, channelId, seq++, slice);
           offset += slice.length;
         }
@@ -46,6 +56,7 @@ export class StreamsHandler {
       close: () => {
         this.writers.delete(channelId);
         this.peer.flow.release(channelId);
+        if (state.remoteAbort) throw state.remoteAbort;
         if (this.peer.closed) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
         return new Promise((resolve, reject) => {
           const to = setTimeout(() => {
@@ -63,7 +74,7 @@ export class StreamsHandler {
       }
     });
 
-    this.writers.set(channelId, writable);
+    this.writers.set(channelId, state);
     return writable;
   }
 
@@ -78,10 +89,14 @@ export class StreamsHandler {
       this.peer.core.emit('error', new PeerlinkError('PROTOCOL', `Duplicate STREAM_OPEN on channel ${channelId}`));
       return;
     }
+    // A conta inclui streams já encerrados pelo remetente cujos dados o app
+    // ainda não leu: as mensagens dizem isso, para o app achar a causa.
     if (this.live.size >= MAX_INCOMING_STREAMS) {
       this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0,
-        encodeReason(`Too many open streams (max ${MAX_INCOMING_STREAMS})`, 'TOO_LARGE'));
-      this.peer.core.emit('error', new PeerlinkError('TOO_LARGE', `Peer opened more than ${MAX_INCOMING_STREAMS} simultaneous streams`));
+        encodeReason(`Receiver has too many unread streams from this peer (max ${MAX_INCOMING_STREAMS})`, 'TOO_LARGE'));
+      this.peer.core.emit('error', new PeerlinkError('TOO_LARGE',
+        `Stream refused: ${MAX_INCOMING_STREAMS} incoming streams from this peer are still unread ` +
+        '(read each one to the end or cancel it to free a slot)'));
       return;
     }
 
@@ -149,8 +164,14 @@ export class StreamsHandler {
       s.error(new PeerlinkError(code, reason));
       this.streams.delete(channelId);
     }
-    // Receptor cancelou nosso stream: libera a janela, e um write() pendente falha com ABORTED.
-    if (this.writers.delete(channelId)) this.peer.flow.release(channelId);
+    // Receptor cancelou ou recusou nosso stream: guarda o motivo e libera a
+    // janela; um write() pendente (e os seguintes, e o close()) falha com ele.
+    const writer = this.writers.get(channelId);
+    if (writer) {
+      writer.remoteAbort = new PeerlinkError(code, reason);
+      this.writers.delete(channelId);
+      this.peer.flow.release(channelId);
+    }
     // ...ou recusou o fim (close() aguardando ACK)
     const c = this.closing.get(channelId);
     if (c) {

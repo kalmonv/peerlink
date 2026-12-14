@@ -1407,8 +1407,10 @@ class StreamsHandler {
     let seq = 0;
     this.peer.flow.open(channelId);
     this.peer.sendRaw(TYPES.STREAM_OPEN, 0, channelId, 0, metaPayload);
+    const state = { remoteAbort: null };
     const writable = new WritableStream({
       write: async (chunk) => {
+        if (state.remoteAbort) throw state.remoteAbort;
         if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
         let u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
         let offset = 0;
@@ -1416,7 +1418,11 @@ class StreamsHandler {
         while (offset < u8.length) {
           if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
           const slice = u8.subarray(offset, offset + cs);
-          await this.peer.flow.acquire(channelId, slice.length);
+          try {
+            await this.peer.flow.acquire(channelId, slice.length);
+          } catch (e) {
+            throw state.remoteAbort || e;
+          }
           this.peer.sendRaw(TYPES.STREAM_DATA, 0, channelId, seq++, slice);
           offset += slice.length;
         }
@@ -1425,6 +1431,7 @@ class StreamsHandler {
       close: () => {
         this.writers.delete(channelId);
         this.peer.flow.release(channelId);
+        if (state.remoteAbort) throw state.remoteAbort;
         if (this.peer.closed) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
         return new Promise((resolve, reject) => {
           const to = setTimeout(() => {
@@ -1441,7 +1448,7 @@ class StreamsHandler {
         this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || "ABORTED"));
       }
     });
-    this.writers.set(channelId, writable);
+    this.writers.set(channelId, state);
     return writable;
   }
   handleOpen(frame) {
@@ -1459,9 +1466,12 @@ class StreamsHandler {
         0,
         channelId,
         0,
-        encodeReason(`Too many open streams (max ${MAX_INCOMING_STREAMS})`, "TOO_LARGE")
+        encodeReason(`Receiver has too many unread streams from this peer (max ${MAX_INCOMING_STREAMS})`, "TOO_LARGE")
       );
-      this.peer.core.emit("error", new PeerlinkError("TOO_LARGE", `Peer opened more than ${MAX_INCOMING_STREAMS} simultaneous streams`));
+      this.peer.core.emit("error", new PeerlinkError(
+        "TOO_LARGE",
+        `Stream refused: ${MAX_INCOMING_STREAMS} incoming streams from this peer are still unread (read each one to the end or cancel it to free a slot)`
+      ));
       return;
     }
     let meta;
@@ -1521,7 +1531,12 @@ class StreamsHandler {
       s.error(new PeerlinkError(code, reason));
       this.streams.delete(channelId);
     }
-    if (this.writers.delete(channelId)) this.peer.flow.release(channelId);
+    const writer = this.writers.get(channelId);
+    if (writer) {
+      writer.remoteAbort = new PeerlinkError(code, reason);
+      this.writers.delete(channelId);
+      this.peer.flow.release(channelId);
+    }
     const c = this.closing.get(channelId);
     if (c) {
       clearTimeout(c.to);
@@ -2793,6 +2808,16 @@ function probeUrl(url, now2) {
   }
   return true;
 }
+function otherOnSocket(t, socket) {
+  for (const o of byUrl.get(t.announceUrl) || []) {
+    const st = o._peerlink;
+    if (o === t || st.released || o.destroyed || o.reconnecting || o.socket !== socket) continue;
+    if (!st.owner || st.owner.core.destroyed || st.owner.core.paused) continue;
+    if (typeof o.announce !== "function" || !o.client || typeof o.client._defaultAnnounceOpts !== "function") continue;
+    return o;
+  }
+  return null;
+}
 function wakeAll(why) {
   const now2 = Date.now();
   if (why !== "online" && now2 - lastWake < WAKE_MIN_INTERVAL) {
@@ -3011,13 +3036,27 @@ class TrackerSockets {
       const { timeout } = self.config;
       if (!timeout || this.destroyed || state.released || state.probe || !params || params.action !== "announce" || params.answer || params.event === "stopped" || params.event === "completed") return;
       const s = this.socket;
-      state.probe = unrefTimer(setTimeout(() => {
-        state.probe = null;
-        if (state.released || this.destroyed || this.socket !== s || !s) return;
-        debug$1("%s não respondeu ao anúncio em %d ms: fechando o socket", url, timeout);
+      const gone = () => state.released || this.destroyed || this.socket !== s || !s;
+      const kill = () => {
+        debug$1("%s não respondeu em %d ms: fechando o socket", url, timeout);
         client.emit("warning", new Error(`Tracker did not respond in ${timeout} ms: ${url}`));
         try {
           s.destroy();
+        } catch (e) {
+        }
+      };
+      state.probe = unrefTimer(setTimeout(() => {
+        state.probe = null;
+        if (gone()) return;
+        const other = otherOnSocket(this, s);
+        if (!other) return kill();
+        debug$1("%s não respondeu a este swarm em %d ms: confirmando o socket por outro swarm", url, timeout);
+        state.probe = unrefTimer(setTimeout(() => {
+          state.probe = null;
+          if (!gone()) kill();
+        }, timeout));
+        try {
+          other.announce({ ...other.client._defaultAnnounceOpts(), numwant: 0 });
         } catch (e) {
         }
       }, timeout));
