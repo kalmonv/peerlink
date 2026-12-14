@@ -1,5 +1,5 @@
 import { TYPES, FLAGS } from './protocol.js';
-import { concatUint8, encodeJSON, encodeReason, decodeAbort } from './utils.js';
+import { concatUint8, encodeJSON, encodeReason, decodeAbort, unrefTimer } from './utils.js';
 import { PeerlinkError } from './errors.js';
 
 // Conversas encadeadas (modelo do P2PT):
@@ -27,13 +27,25 @@ export const MAX_OUTGOING_MULTIFRAME = MAX_INCOMPLETE_MESSAGES / 2;
 // Mensagens recusadas lembradas para ignorar os frames ainda em voo.
 const MAX_DISCARDED = 256;
 
+// Remontagem somada de todos os peers do processo (o orçamento por peer, sozinho,
+// cresce com o número de peers e de instâncias). Acima de
+// GLOBAL_BUDGET_FACTOR × maxMessageSize, o crédito de uma mensagem só é devolvido
+// se ela é a mais antiga do peer dela (sem isso, um peer poderia ficar parado
+// para sempre). Os handlers com bytes em remontagem ficam em `reassembling`,
+// para o crédito retido voltar quando sobrar espaço em qualquer um deles.
+export const GLOBAL_BUDGET_FACTOR = 4;
+let globalPendingBytes = 0;
+const reassembling = new Set();
+export const _globalPendingBytes = () => globalPendingBytes;
+
 export class MessagingHandler {
   constructor(peer) {
     this.peer = peer;
     this.inFlight = new Map();   // channelId enviado -> { resolve, reject, to }
-    this.recvBuffers = new Map(); // channelId recebido -> { chunks, bytes }
+    this.recvBuffers = new Map(); // channelId recebido -> { chunks, bytes, lastAt... }
     this.discarded = new Set();   // mensagens recebidas recusadas (até MAX_DISCARDED)
     this.pendingBytes = 0;        // soma dos bytes em remontagem (recvBuffers)
+    this.staleTimer = null;       // varredura das mensagens paradas (ver _sweepStale)
     this.outgoing = new Map();    // channelId enviando -> { abortReason }
     this.lastReceivedId = null;  // channelId da última mensagem completa recebida
     this.multiActive = 0;         // envios de vários frames em andamento
@@ -264,14 +276,19 @@ export class MessagingHandler {
           `Peer has more than ${MAX_INCOMPLETE_MESSAGES} incomplete messages`);
       }
       // granted: crédito já devolvido (ou agrupado em flow.grant);
-      // deferred: crédito retido porque a remontagem passou do orçamento.
-      buf = { chunks: [], bytes: 0, granted: 0, deferred: 0 };
+      // deferred: crédito retido porque a remontagem passou do orçamento;
+      // lastAt: último frame recebido ou crédito devolvido (ver _sweepStale).
+      buf = { chunks: [], bytes: 0, granted: 0, deferred: 0, lastAt: Date.now() };
       this.recvBuffers.set(channelId, buf);
+      reassembling.add(this);
+      this._ensureSweep();
     }
     const len = frame.payload.length;
     buf.chunks.push(frame.payload);
     buf.bytes += len;
+    buf.lastAt = Date.now();
     this.pendingBytes += len;
+    globalPendingBytes += len;
 
     // Limite de memória por mensagem (+5 bytes de cabeçalho: replyTo + subtipo).
     const max = this.peer.core.opts.maxMessageSize + 5;
@@ -287,15 +304,16 @@ export class MessagingHandler {
     }
 
     // Mensagens são remontadas em memória: crédito devolvido na hora
-    // (agrupado), enquanto o total em remontagem neste peer cabe no orçamento.
-    // Acima dele, o crédito fica retido (o remetente pausa), exceto para a
-    // mensagem mais antiga, que sempre avança: ela termina (ou estoura o
-    // maxMessageSize), sai da remontagem e libera a vez das outras.
+    // (agrupado), enquanto o total em remontagem neste peer e no processo cabe
+    // no orçamento. Acima dele, o crédito fica retido (o remetente pausa),
+    // exceto para a mensagem mais antiga do peer, que sempre avança: ela
+    // termina (ou estoura o maxMessageSize), sai da remontagem e libera a vez
+    // das outras.
     // No último frame, não: o remetente já terminou e liberou a janela, e o
     // ACK é a confirmação que ele espera.
     if (!isFin) {
       const oldest = this.recvBuffers.keys().next().value === channelId;
-      if (oldest || this.pendingBytes <= this._budget()) {
+      if (oldest || this._hasRoom()) {
         this._grant(channelId, buf, buf.deferred + len);
         buf.deferred = 0;
       } else {
@@ -360,28 +378,82 @@ export class MessagingHandler {
     return 2 * (this.peer.core.opts.maxMessageSize + 5);
   }
 
+  // Orçamento somado de todos os peers do processo (ver GLOBAL_BUDGET_FACTOR).
+  _globalBudget() {
+    return GLOBAL_BUDGET_FACTOR * (this.peer.core.opts.maxMessageSize + 5);
+  }
+
+  _hasRoom() {
+    return this.pendingBytes <= this._budget() && globalPendingBytes <= this._globalBudget();
+  }
+
   _grant(channelId, buf, amount) {
     if (amount <= 0) return;
     buf.granted += amount;
+    buf.lastAt = Date.now(); // o prazo de inatividade conta a partir do crédito
     this.peer.flow.grant(channelId, amount);
   }
 
+  // Devolve o crédito retido: a mensagem mais antiga sempre, as demais
+  // enquanto o total (do peer e do processo) couber no orçamento.
+  _regrant() {
+    let first = true;
+    for (const [id, b] of this.recvBuffers) {
+      if (b.deferred > 0 && (first || this._hasRoom())) {
+        this._grant(id, b, b.deferred);
+        b.deferred = 0;
+      }
+      first = false;
+    }
+  }
+
   // Tira uma mensagem da remontagem (completa ou recusada) e, com o espaço
-  // liberado, devolve o crédito retido das outras: a mais antiga sempre, as
-  // demais enquanto o total couber no orçamento.
+  // liberado, devolve o crédito retido das outras, deste peer e dos demais.
   _dropBuffer(channelId) {
     const buf = this.recvBuffers.get(channelId);
     if (!buf) return;
     this.recvBuffers.delete(channelId);
     this.pendingBytes -= buf.bytes;
+    globalPendingBytes -= buf.bytes;
     this.peer.flow.forget(channelId);
-    let first = true;
-    for (const [id, b] of this.recvBuffers) {
-      if (b.deferred > 0 && (first || this.pendingBytes <= this._budget())) {
-        this._grant(id, b, b.deferred);
-        b.deferred = 0;
-      }
-      first = false;
+    if (this.recvBuffers.size === 0) this._stopReassembling();
+    this._regrant();
+    this._regrantOthers();
+  }
+
+  _regrantOthers() {
+    for (const h of [...reassembling]) if (h !== this) h._regrant();
+  }
+
+  _stopReassembling() {
+    reassembling.delete(this);
+    clearInterval(this.staleTimer);
+    this.staleTimer = null;
+  }
+
+  // Prazo de inatividade das mensagens incompletas: uma que fica
+  // messageTimeout sem receber frame (tendo crédito para enviar) é descartada
+  // com TIMEOUT. Sem isso, um peer seguraria a memória de remontagem (e a vaga
+  // de "mais antiga") para sempre, mantendo a conexão viva só com heartbeats.
+  // As que esperam crédito retido por nós não contam: o relógio delas começa
+  // quando o crédito volta.
+  _ensureSweep() {
+    if (this.staleTimer) return;
+    const timeout = this.peer.core.opts.messageTimeout || 30000;
+    this.staleTimer = unrefTimer(setInterval(() => this._sweepStale(), Math.max(250, timeout / 4)));
+  }
+
+  _sweepStale() {
+    const timeout = this.peer.core.opts.messageTimeout || 30000;
+    const now = Date.now();
+    for (const [id, b] of [...this.recvBuffers]) {
+      if (b.deferred > 0 || now - b.lastAt <= timeout) continue;
+      this._dropBuffer(id);
+      this._markDiscarded(id);
+      // No fio vai ABORTED (TIMEOUT não está entre os códigos aceitos de um peer).
+      this.peer.sendRaw(TYPES.ABORT, 0, id, 0, encodeReason('Message stalled: no data received in time', 'ABORTED'));
+      this.peer.core.emit('error', new PeerlinkError('TIMEOUT',
+        `Incoming message stalled: no data for ${timeout} ms (discarded)`));
     }
   }
 
@@ -409,7 +481,10 @@ export class MessagingHandler {
     // Envios esperando vaga: acordam e falham com PEER_CLOSED (ver _acquireMultiSlot).
     for (const wake of this.multiWaiters.splice(0)) wake(false);
     this.recvBuffers.clear();
+    globalPendingBytes -= this.pendingBytes;
     this.pendingBytes = 0;
+    this._stopReassembling();
+    this._regrantOthers(); // o espaço liberado volta para os outros peers
     this.discarded.clear();
     this.outgoing.clear();
   }

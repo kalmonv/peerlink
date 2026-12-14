@@ -509,6 +509,37 @@ test('the tracker ignores one swarm only: the shared socket stays up for the oth
   await waitFor(() => list.every(p => count(p, 'disconnect') === 1), 3000, 'dead socket closed');
 });
 
+test("'min interval' from the tracker: extra announces wait for it; a new socket announces at once", async () => {
+  const server = await tracker();
+  const seen = watchAnnounces(server);
+  // O tracker passa a pedir no mínimo 60 s entre anúncios.
+  const origAnnounce = server._onAnnounce.bind(server);
+  server._onAnnounce = (params, cb) => origAnnounce(params, (err, res) => {
+    if (res) res['min interval'] = 60;
+    cb(err, res);
+  });
+  const p = make([urlOf(server)]);
+  await p.start();
+  await waitFor(() => count(p, 'connect') === 1);
+  await waitFor(() => roomTracker(p)._peerlink.minInterval === 60000, 3000, 'min interval stored');
+
+  seen.length = 0;
+  p._room.update();
+  p._room.update();
+  await sleep(200);
+  expect(seen).toEqual([]); // dentro do min interval: nada sai
+
+  // Socket novo (o tracker caiu e voltou): anuncia na hora.
+  const port = portOf(server);
+  await stopTracker(server);
+  servers.splice(servers.indexOf(server), 1);
+  await waitFor(() => count(p, 'disconnect') === 1);
+  const back = await tracker(port);
+  const seenBack = watchAnnounces(back);
+  await waitFor(() => count(p, 'connect') === 2, 3000, 'reconnected');
+  expect(seenBack.length).toBeGreaterThanOrEqual(1);
+});
+
 test('invalid trackerReconnect options are rejected', () => {
   const opts = (trackerReconnect) => ({ identifier: 'x', env: 'node', cryptoAdapter: { sha1 }, trackerReconnect });
   expect(() => new PeerlinkCore(opts({ min: 0 }))).toThrow(RangeError);

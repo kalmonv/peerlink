@@ -26,6 +26,18 @@ async function syncDir(dir) {
   }
 }
 
+// Modo que o arquivo final deve ter: o do arquivo que ele substitui, ou o padrão
+// de um arquivo novo neste processo (0o666 menos a umask).
+async function finalMode(p) {
+  try {
+    return (await fsp.stat(p)).mode & 0o7777;
+  } catch (e) {
+    let mask = 0o022;
+    try { mask = process.umask(); } catch (err) {}
+    return 0o666 & ~mask;
+  }
+}
+
 // WritableStream para saveTo(caminho). Dois modos:
 //
 // - Download novo sem keepPartial: grava em `<pasta>/.<nome>.peerlink-tmp` e só
@@ -73,10 +85,18 @@ function fileWriter(p, start, { keepPartial = false } = {}) {
   return new WritableStream({
     async start() {
       try {
-        // r+: mantém o prefixo. w: cria ou esvazia (inclusive um temporário
-        // deixado por um processo que caiu).
-        fh = await fsp.open(target, start > 0 ? 'r+' : 'w');
-        if (start > 0) await fh.truncate(start);
+        if (inPlace) {
+          // r+: mantém o prefixo. w: cria ou esvazia.
+          fh = await fsp.open(target, start > 0 ? 'r+' : 'w');
+          if (start > 0) await fh.truncate(start);
+        } else {
+          // Temporário: apaga o resto de um processo que caiu e cria com wx
+          // (O_EXCL: não segue um symlink plantado no lugar; se alguém recriar
+          // o nome nesse meio tempo, falha em vez de gravar onde não devia) e
+          // 0o600 (ninguém mais lê o conteúdo ainda não verificado).
+          await fsp.rm(target, { force: true });
+          fh = await fsp.open(target, 'wx', 0o600);
+        }
       } catch (e) {
         await closeHandle();
         release();
@@ -93,6 +113,9 @@ function fileWriter(p, start, { keepPartial = false } = {}) {
     },
     async close() {
       try {
+        // Conferido: o arquivo final fica com as permissões do destino antigo
+        // (ou as padrão do processo), não com as 0o600 do temporário.
+        if (!inPlace) await fh.chmod(await finalMode(p)).catch(() => {});
         await fh.sync(); // os dados estão no disco antes do ACK ao remetente
         await closeHandle();
         if (!inPlace) {

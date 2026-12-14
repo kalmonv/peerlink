@@ -500,6 +500,9 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
   - Declared file sizes and `maxFileSize` are validated, and `offer.name` arrives sanitized (no path, no forbidden characters, no reserved Windows names).
   - Messages and metadata have size limits.
   - The memory a peer can take up is bounded: at most 64 incomplete messages and 64 unread incoming streams per peer. Above 2 × `maxMessageSize` being reassembled, credit for the other messages is withheld until the oldest one finishes, and a sender that ignores flow control has its message refused with `PROTOCOL`. Legitimate use does not hit these limits: the sender keeps at most 32 large messages in progress per peer (the rest wait their turn), and an incoming stream frees its slot as soon as all its data has been read or it was canceled. An app that keeps streams to read later can reach the limit: the 65th is refused with `TOO_LARGE`, and the error messages on both sides say there are unread streams.
+  - An incomplete message that goes `messageTimeout` (30 s) without receiving data, while it has credit to send, is discarded: the receiver emits `TIMEOUT` and the sender gets `ABORTED` ("Message stalled"). Besides the per-peer budget, reassembly summed over all peers in the process is capped at 4 × `maxMessageSize`: above it, only the oldest message of each peer gets credit.
+  - In Node, the temporary file of `saveTo(path)` is created with mode `0600` and without following symlinks; the final file keeps the permissions of the file it replaces (or the process defaults).
+  - If the tracker sends `min interval`, Peerlink's extra announces (backoff with no peers, probe, `requestMorePeers`) respect that minimum. The first announce on each new connection does not wait.
 
 ---
 

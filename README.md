@@ -500,6 +500,9 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
   - O tamanho declarado dos arquivos e o `maxFileSize` são validados, e `offer.name` chega sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows).
   - Mensagens e metadados têm limite de tamanho.
   - A memória que um peer consegue ocupar é limitada: no máximo 64 mensagens incompletas e 64 streams recebidos não lidos por peer. Acima de 2 × `maxMessageSize` em remontagem, o crédito das outras mensagens fica retido até a mais antiga terminar, e um remetente que não respeita o controle de fluxo tem a mensagem recusada com `PROTOCOL`. O uso legítimo não esbarra nesses limites: quem envia mantém no máximo 32 mensagens grandes em andamento por peer (as demais esperam a vez), e um stream recebido libera a vaga assim que todos os dados dele foram lidos ou ele foi cancelado. Um app que guarda streams para ler depois pode chegar ao limite: o 65º é recusado com `TOO_LARGE`, e as mensagens de erro dos dois lados dizem que há streams não lidos.
+  - Uma mensagem incompleta que fica `messageTimeout` (30 s) sem receber dados, tendo crédito para enviar, é descartada: o receptor emite `TIMEOUT` e o remetente recebe `ABORTED` ("Message stalled"). Além do orçamento por peer, a remontagem somada de todos os peers do processo tem um teto de 4 × `maxMessageSize`: acima dele, só a mensagem mais antiga de cada peer recebe crédito.
+  - No Node, o temporário de `saveTo(caminho)` é criado com permissão `0600` e sem seguir symlinks; o arquivo final fica com as permissões do arquivo que ele substitui (ou as padrão do processo).
+  - Se o tracker informar `min interval`, os anúncios extras do Peerlink (backoff sem peers, sonda, `requestMorePeers`) respeitam esse mínimo. O primeiro anúncio de cada conexão nova não espera.
 
 ---
 

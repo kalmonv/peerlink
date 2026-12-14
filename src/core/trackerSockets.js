@@ -311,6 +311,9 @@ export default class TrackerSockets {
       probe: null,          // timer: anúncio enviado e ainda sem resposta
       lastData: Date.now(), // última mensagem recebida do tracker
       connectedSocket: null, // socket em que _onSocketConnect já rodou
+      minInterval: 0,       // 'min interval' do tracker (ms), se ele mandou
+      lastAnnounce: 0,      // último anúncio comum enviado...
+      announcedOn: null,    // ...e em que socket
       watched: null,        // socket do pool reaproveitado ainda conectando
       onWatchedConnect: null
     };
@@ -364,6 +367,40 @@ export default class TrackerSockets {
       };
       s.once('connect', state.onWatchedConnect);
     };
+
+    // 'min interval' da resposta do tracker: os anúncios que o Peerlink pede a
+    // mais (backoff do swarm sem peers, sonda, requestMorePeers) respeitam esse
+    // mínimo. O periódico do cliente já segue o 'interval'. Exceções: o primeiro
+    // anúncio em cada socket novo (o tracker não conhece este socket ainda) e
+    // os eventos stopped/completed.
+    if (typeof t.announce === 'function' && typeof t._onAnnounceResponse === 'function') {
+      const origAnnounce = t.announce;
+      const origResponse = t._onAnnounceResponse;
+      t._onAnnounceResponse = function (data) {
+        const mi = data && data['min interval'];
+        if (typeof mi === 'number' && mi > 0 && this.client && data.info_hash === this.client._infoHashBinary) {
+          state.minInterval = Math.min(mi * 1000, 3600000);
+        }
+        return origResponse.call(this, data);
+      };
+      t.announce = function (opts) {
+        // Socket ainda conectando: o original só agenda o anúncio para o
+        // connect (e chama announce() de novo); conta só o que sai de fato.
+        const special = (opts && (opts.event === 'stopped' || opts.event === 'completed')) ||
+          !this.socket || !this.socket.connected;
+        const now = Date.now();
+        if (!special && state.minInterval && state.announcedOn === this.socket &&
+            now - state.lastAnnounce < state.minInterval) {
+          debug('%s: anúncio adiado (min interval de %d ms)', url, state.minInterval);
+          return;
+        }
+        if (!special) {
+          state.lastAnnounce = now;
+          state.announcedOn = this.socket;
+        }
+        return origAnnounce.call(this, opts);
+      };
+    }
 
     t._onSocketConnect = function () {
       if (this.destroyed || state.connectedSocket === this.socket) return;

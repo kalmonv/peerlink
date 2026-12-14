@@ -174,7 +174,14 @@
           a.download = offer.name;
           a.click();
         } catch (err) {
-          // já reportado pelo evento 'error'
+          // Erros da transferência já chegam pelo evento 'error'. Mas blob()
+          // também recusa sozinho um arquivo acima de maxBlobSize (512 MiB),
+          // sem encerrar a recepção: avisa e cancela, senão o remetente fica
+          // esperando. Para arquivos grandes, use saveTo() (ex.: OPFS).
+          if (err && err.code === 'TOO_LARGE') {
+            log(`Arquivo grande demais para a memória: ${err.message}`);
+            incoming.cancel('Arquivo grande demais para este exemplo');
+          }
         }
       } else {
         offer.reject('Rejeitado pelo usuário');

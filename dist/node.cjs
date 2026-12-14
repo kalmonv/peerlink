@@ -361,6 +361,9 @@ const settledSafely = (promise) => {
 const MAX_INCOMPLETE_MESSAGES = 64;
 const MAX_OUTGOING_MULTIFRAME = MAX_INCOMPLETE_MESSAGES / 2;
 const MAX_DISCARDED = 256;
+const GLOBAL_BUDGET_FACTOR = 4;
+let globalPendingBytes = 0;
+const reassembling = /* @__PURE__ */ new Set();
 class MessagingHandler {
   constructor(peer) {
     this.peer = peer;
@@ -368,6 +371,7 @@ class MessagingHandler {
     this.recvBuffers = /* @__PURE__ */ new Map();
     this.discarded = /* @__PURE__ */ new Set();
     this.pendingBytes = 0;
+    this.staleTimer = null;
     this.outgoing = /* @__PURE__ */ new Map();
     this.lastReceivedId = null;
     this.multiActive = 0;
@@ -565,13 +569,17 @@ class MessagingHandler {
           `Peer has more than ${MAX_INCOMPLETE_MESSAGES} incomplete messages`
         );
       }
-      buf = { chunks: [], bytes: 0, granted: 0, deferred: 0 };
+      buf = { chunks: [], bytes: 0, granted: 0, deferred: 0, lastAt: Date.now() };
       this.recvBuffers.set(channelId, buf);
+      reassembling.add(this);
+      this._ensureSweep();
     }
     const len = frame.payload.length;
     buf.chunks.push(frame.payload);
     buf.bytes += len;
+    buf.lastAt = Date.now();
     this.pendingBytes += len;
+    globalPendingBytes += len;
     const max = this.peer.core.opts.maxMessageSize + 5;
     if (buf.bytes > max) {
       return refuse(
@@ -589,7 +597,7 @@ class MessagingHandler {
     }
     if (!isFin) {
       const oldest = this.recvBuffers.keys().next().value === channelId;
-      if (oldest || this.pendingBytes <= this._budget()) {
+      if (oldest || this._hasRoom()) {
         this._grant(channelId, buf, buf.deferred + len);
         buf.deferred = 0;
       } else {
@@ -639,27 +647,75 @@ class MessagingHandler {
   _budget() {
     return 2 * (this.peer.core.opts.maxMessageSize + 5);
   }
+  // Orçamento somado de todos os peers do processo (ver GLOBAL_BUDGET_FACTOR).
+  _globalBudget() {
+    return GLOBAL_BUDGET_FACTOR * (this.peer.core.opts.maxMessageSize + 5);
+  }
+  _hasRoom() {
+    return this.pendingBytes <= this._budget() && globalPendingBytes <= this._globalBudget();
+  }
   _grant(channelId, buf, amount) {
     if (amount <= 0) return;
     buf.granted += amount;
+    buf.lastAt = Date.now();
     this.peer.flow.grant(channelId, amount);
   }
+  // Devolve o crédito retido: a mensagem mais antiga sempre, as demais
+  // enquanto o total (do peer e do processo) couber no orçamento.
+  _regrant() {
+    let first = true;
+    for (const [id, b] of this.recvBuffers) {
+      if (b.deferred > 0 && (first || this._hasRoom())) {
+        this._grant(id, b, b.deferred);
+        b.deferred = 0;
+      }
+      first = false;
+    }
+  }
   // Tira uma mensagem da remontagem (completa ou recusada) e, com o espaço
-  // liberado, devolve o crédito retido das outras: a mais antiga sempre, as
-  // demais enquanto o total couber no orçamento.
+  // liberado, devolve o crédito retido das outras, deste peer e dos demais.
   _dropBuffer(channelId) {
     const buf = this.recvBuffers.get(channelId);
     if (!buf) return;
     this.recvBuffers.delete(channelId);
     this.pendingBytes -= buf.bytes;
+    globalPendingBytes -= buf.bytes;
     this.peer.flow.forget(channelId);
-    let first = true;
-    for (const [id, b] of this.recvBuffers) {
-      if (b.deferred > 0 && (first || this.pendingBytes <= this._budget())) {
-        this._grant(id, b, b.deferred);
-        b.deferred = 0;
-      }
-      first = false;
+    if (this.recvBuffers.size === 0) this._stopReassembling();
+    this._regrant();
+    this._regrantOthers();
+  }
+  _regrantOthers() {
+    for (const h of [...reassembling]) if (h !== this) h._regrant();
+  }
+  _stopReassembling() {
+    reassembling.delete(this);
+    clearInterval(this.staleTimer);
+    this.staleTimer = null;
+  }
+  // Prazo de inatividade das mensagens incompletas: uma que fica
+  // messageTimeout sem receber frame (tendo crédito para enviar) é descartada
+  // com TIMEOUT. Sem isso, um peer seguraria a memória de remontagem (e a vaga
+  // de "mais antiga") para sempre, mantendo a conexão viva só com heartbeats.
+  // As que esperam crédito retido por nós não contam: o relógio delas começa
+  // quando o crédito volta.
+  _ensureSweep() {
+    if (this.staleTimer) return;
+    const timeout = this.peer.core.opts.messageTimeout || 3e4;
+    this.staleTimer = unrefTimer(setInterval(() => this._sweepStale(), Math.max(250, timeout / 4)));
+  }
+  _sweepStale() {
+    const timeout = this.peer.core.opts.messageTimeout || 3e4;
+    const now2 = Date.now();
+    for (const [id, b] of [...this.recvBuffers]) {
+      if (b.deferred > 0 || now2 - b.lastAt <= timeout) continue;
+      this._dropBuffer(id);
+      this._markDiscarded(id);
+      this.peer.sendRaw(TYPES.ABORT, 0, id, 0, encodeReason("Message stalled: no data received in time", "ABORTED"));
+      this.peer.core.emit("error", new PeerlinkError(
+        "TIMEOUT",
+        `Incoming message stalled: no data for ${timeout} ms (discarded)`
+      ));
     }
   }
   // Lembra uma mensagem recusada para ignorar os frames dela ainda em voo.
@@ -684,7 +740,10 @@ class MessagingHandler {
     this.inFlight.clear();
     for (const wake of this.multiWaiters.splice(0)) wake(false);
     this.recvBuffers.clear();
+    globalPendingBytes -= this.pendingBytes;
     this.pendingBytes = 0;
+    this._stopReassembling();
+    this._regrantOthers();
     this.discarded.clear();
     this.outgoing.clear();
   }
@@ -2951,6 +3010,12 @@ class TrackerSockets {
       // última mensagem recebida do tracker
       connectedSocket: null,
       // socket em que _onSocketConnect já rodou
+      minInterval: 0,
+      // 'min interval' do tracker (ms), se ele mandou
+      lastAnnounce: 0,
+      // último anúncio comum enviado...
+      announcedOn: null,
+      // ...e em que socket
       watched: null,
       // socket do pool reaproveitado ainda conectando
       onWatchedConnect: null
@@ -2999,6 +3064,30 @@ class TrackerSockets {
       };
       s.once("connect", state.onWatchedConnect);
     };
+    if (typeof t.announce === "function" && typeof t._onAnnounceResponse === "function") {
+      const origAnnounce = t.announce;
+      const origResponse = t._onAnnounceResponse;
+      t._onAnnounceResponse = function(data) {
+        const mi = data && data["min interval"];
+        if (typeof mi === "number" && mi > 0 && this.client && data.info_hash === this.client._infoHashBinary) {
+          state.minInterval = Math.min(mi * 1e3, 36e5);
+        }
+        return origResponse.call(this, data);
+      };
+      t.announce = function(opts) {
+        const special = opts && (opts.event === "stopped" || opts.event === "completed") || !this.socket || !this.socket.connected;
+        const now2 = Date.now();
+        if (!special && state.minInterval && state.announcedOn === this.socket && now2 - state.lastAnnounce < state.minInterval) {
+          debug$1("%s: anúncio adiado (min interval de %d ms)", url, state.minInterval);
+          return;
+        }
+        if (!special) {
+          state.lastAnnounce = now2;
+          state.announcedOn = this.socket;
+        }
+        return origAnnounce.call(this, opts);
+      };
+    }
     t._onSocketConnect = function() {
       if (this.destroyed || state.connectedSocket === this.socket) return;
       state.connectedSocket = this.socket;
@@ -3483,6 +3572,18 @@ async function syncDir(dir) {
     });
   }
 }
+async function finalMode(p) {
+  try {
+    return (await fsp.stat(p)).mode & 4095;
+  } catch (e) {
+    let mask = 18;
+    try {
+      mask = process.umask();
+    } catch (err) {
+    }
+    return 438 & ~mask;
+  }
+}
 function fileWriter(p, start, { keepPartial = false } = {}) {
   const key = path.resolve(p);
   if (activePaths.has(key)) throw new Error(`Another transfer is already saving to ${p}`);
@@ -3515,8 +3616,13 @@ function fileWriter(p, start, { keepPartial = false } = {}) {
   return new WritableStream({
     async start() {
       try {
-        fh = await fsp.open(target, start > 0 ? "r+" : "w");
-        if (start > 0) await fh.truncate(start);
+        if (inPlace) {
+          fh = await fsp.open(target, start > 0 ? "r+" : "w");
+          if (start > 0) await fh.truncate(start);
+        } else {
+          await fsp.rm(target, { force: true });
+          fh = await fsp.open(target, "wx", 384);
+        }
       } catch (e) {
         await closeHandle();
         release();
@@ -3533,6 +3639,8 @@ function fileWriter(p, start, { keepPartial = false } = {}) {
     },
     async close() {
       try {
+        if (!inPlace) await fh.chmod(await finalMode(p)).catch(() => {
+        });
         await fh.sync();
         await closeHandle();
         if (!inPlace) {

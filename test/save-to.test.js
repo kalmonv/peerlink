@@ -300,6 +300,58 @@ test('saveTo(path) resuming in place: nothing is copied, no temp file; a crash k
   a.destroy(); b.destroy();
 });
 
+test('a temp file left by a crashed process is replaced, not appended to, and does not survive', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'stale-'));
+  const dest = path.join(dir, 'f.bin');
+  fs.writeFileSync(path.join(dir, '.f.bin.peerlink-tmp'), 'resto de uma queda anterior');
+  const { a, b, handleA } = await setup();
+  const data = crypto.randomBytes(300 * 1024);
+  const got = onFile(b, (offer) => offer.accept(dest, { expectedHash: sha256(data) }));
+  await a.sendFile(handleA, data, { name: 'x' }).promise;
+  await got;
+  expect(fs.readFileSync(dest).equals(data)).toBe(true);
+  expect(fs.readdirSync(dir)).toEqual(['f.bin']);
+  a.destroy(); b.destroy();
+});
+
+test.skipIf(process.platform === 'win32')('POSIX: the temp file is private (0600) while receiving; the final file keeps the old mode', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'mode-'));
+  const dest = path.join(dir, 'f.bin');
+  fs.writeFileSync(dest, 'antigo');
+  fs.chmodSync(dest, 0o640);
+  const { a, b, handleA } = await setup();
+  const data = crypto.randomBytes(2 * 1024 * 1024);
+  const modes = [];
+  const got = onFile(b, async (offer) => {
+    const incoming = await offer.accept({ expectedHash: sha256(data) });
+    incoming.on('progress', () => {
+      const tmp = path.join(dir, '.f.bin.peerlink-tmp');
+      if (modes.length === 0 && fs.existsSync(tmp)) modes.push(fs.statSync(tmp).mode & 0o777);
+    });
+    await incoming.saveTo(dest);
+  });
+  await a.sendFile(handleA, data, { name: 'x' }).promise;
+  await got;
+  expect(modes).toEqual([0o600]);
+  expect(fs.statSync(dest).mode & 0o777).toBe(0o640);
+  a.destroy(); b.destroy();
+});
+
+test.skipIf(process.platform === 'win32')('POSIX: a symlink planted at the temp name is not followed', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'symlink-'));
+  const victim = path.join(tmpDir, `victim-${Date.now()}.txt`);
+  fs.writeFileSync(victim, 'não mexa');
+  fs.symlinkSync(victim, path.join(dir, '.f.bin.peerlink-tmp'));
+  const { a, b, handleA } = await setup();
+  const data = crypto.randomBytes(100 * 1024);
+  const got = onFile(b, (offer) => offer.accept(path.join(dir, 'f.bin'), { expectedHash: sha256(data) }));
+  await a.sendFile(handleA, data, { name: 'x' }).promise;
+  await got;
+  expect(fs.readFileSync(victim, 'utf8')).toBe('não mexa');
+  expect(fs.readFileSync(path.join(dir, 'f.bin')).equals(data)).toBe(true);
+  a.destroy(); b.destroy();
+});
+
 test('two saveTo() on the same path at once: the second is refused before touching the file', async () => {
   const dir = fs.mkdtempSync(path.join(tmpDir, 'busy-'));
   const dest = path.join(dir, 'f.bin');

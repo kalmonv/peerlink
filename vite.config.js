@@ -102,6 +102,10 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: 'dist',
       emptyOutDir: false, // o build limpa dist/ antes (package.json): um modo sozinho não apaga os outros
+      // Sem minificar: o bundler de quem usa já minifica, e com nomes estáveis o
+      // diff de dist/browser.js mostra só o que mudou (minificado, cada símbolo
+      // novo renomeava todos os seguintes). O IIFE, para <script>, continua minificado.
+      minify: false,
       lib: {
         entry: resolve(__dirname, 'src/browser.js'),
         formats: ['es'],

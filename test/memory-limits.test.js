@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { createCore, connectPair } from './helpers/fake-peer.js';
 import { encodeFrame, decodeFrame, TYPES, FLAGS } from '../src/core/protocol.js';
 import { encodeJSON, decodeMeta } from '../src/core/utils.js';
-import { MAX_INCOMPLETE_MESSAGES } from '../src/core/messaging.js';
+import { MAX_INCOMPLETE_MESSAGES, _globalPendingBytes } from '../src/core/messaging.js';
 import { MAX_INCOMING_STREAMS } from '../src/core/streams.js';
 
 // Limites de memória contra um peer que manda dados sem nunca terminar:
@@ -47,6 +47,84 @@ const firstMsgFrame = (channelId, bytes, fin = false) => {
   payload[0] = 0;
   return encodeFrame(TYPES.MSG, fin ? FLAGS.FIN : 0, channelId, 0, payload);
 };
+
+describe('message reassembly: stall deadline and process-wide budget', () => {
+  // Frame seguinte de uma mensagem já aberta (sem o byte de subtipo).
+  const nextMsgFrame = (channelId, seq, bytes, fin = false) =>
+    encodeFrame(TYPES.MSG, fin ? FLAGS.FIN : 0, channelId, seq, new Uint8Array(bytes));
+
+  test('an incomplete message that stops receiving data is discarded after messageTimeout (sender: ABORTED, receiver: TIMEOUT)', async () => {
+    const { a, b, errB, rawA, handleA, handleB } = await setup({}, { messageTimeout: 400 });
+    const aborts = spyAborts(handleA);
+    rawA.send(firstMsgFrame(2, 1000));
+    await sleep(50);
+    expect(handleB.msg.recvBuffers.size).toBe(1);
+    await sleep(700);
+    expect(handleB.msg.recvBuffers.size).toBe(0);
+    expect(handleB.msg.pendingBytes).toBe(0);
+    expect(aborts).toEqual([{ channelId: 2, code: 'ABORTED' }]);
+    expect(errB.map(e => e.code)).toEqual(['TIMEOUT']);
+    // Frames atrasados da mensagem descartada são ignorados.
+    rawA.send(nextMsgFrame(2, 1, 10, true));
+    await sleep(20);
+    expect(handleB.msg.recvBuffers.size).toBe(0);
+    a.destroy(); b.destroy();
+  });
+
+  test('a message that keeps receiving data is not discarded, however long it takes', async () => {
+    const { a, b, errB, rawA, handleB } = await setup({}, { messageTimeout: 400 });
+    let delivered = null;
+    b.on('msg', (_, msg) => { delivered = msg.data; });
+    rawA.send(firstMsgFrame(2, 100));
+    for (let i = 1; i <= 6; i++) {
+      await sleep(150); // 900 ms no total, mais que o messageTimeout, mas sempre recebendo
+      rawA.send(nextMsgFrame(2, i, 100, i === 6));
+    }
+    await sleep(20);
+    expect(errB).toEqual([]);
+    expect(delivered).not.toBe(null);
+    expect(handleB.msg.recvBuffers.size).toBe(0);
+    a.destroy(); b.destroy();
+  });
+
+  test('process-wide budget: credit is withheld across peers, and comes back when another peer frees memory', async () => {
+    const KiB = 1024;
+    const opts = { maxMessageSize: 256 * KiB }; // orçamento: 512 KiB por peer, 1 MiB no processo
+    const pairs = [];
+    for (let i = 0; i < 3; i++) pairs.push(await setup({}, opts));
+    // Cada peer: 2 mensagens incompletas de 200 KiB (400 KiB, dentro do orçamento dele).
+    const sendTwo = ({ rawA }) => {
+      for (const ch of [2, 4]) {
+        rawA.send(firstMsgFrame(ch, 50 * KiB));
+        for (let s = 1; s < 4; s++) rawA.send(nextMsgFrame(ch, s, 50 * KiB));
+      }
+    };
+    sendTwo(pairs[0]);
+    sendTwo(pairs[1]);
+    await sleep(20);
+    const deferredOf = ({ handleB }) => [...handleB.msg.recvBuffers.values()].reduce((s, b) => s + b.deferred, 0);
+    expect(pairs.slice(0, 2).map(deferredOf)).toEqual([0, 0]);
+
+    sendTwo(pairs[2]);
+    await sleep(20);
+    expect(_globalPendingBytes()).toBe(3 * 400 * KiB);
+    // O terceiro peer está dentro do orçamento dele, mas o processo não: só a
+    // mensagem mais antiga dele recebe crédito; a outra fica retida.
+    const third = pairs[2].handleB.msg;
+    expect(third.pendingBytes).toBeLessThan(third._budget());
+    const [oldest, second] = [...third.recvBuffers.values()];
+    expect(oldest.deferred).toBe(0);
+    expect(second.deferred).toBeGreaterThan(0);
+
+    // Outro peer fecha: a memória dele sai da conta, e o crédito retido volta.
+    pairs[0].a.destroy(); pairs[0].b.destroy();
+    await sleep(20);
+    expect(_globalPendingBytes()).toBe(2 * 400 * KiB);
+    expect(second.deferred).toBe(0);
+    for (const p of pairs.slice(1)) { p.a.destroy(); p.b.destroy(); }
+    expect(_globalPendingBytes()).toBe(0);
+  });
+});
 
 describe('message reassembly limits', () => {
   test(`at most ${MAX_INCOMPLETE_MESSAGES} incomplete messages per peer; the next is refused with TOO_LARGE`, async () => {
