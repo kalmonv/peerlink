@@ -6,11 +6,11 @@ function Ls(r, e, t, n) {
   const i = ks(t), a = Fs(t);
   r.setUint32(e, n ? a : i, n), r.setUint32(e + 4, n ? i : a, n);
 }
-function Yn(r) {
+function Kn(r) {
   return r instanceof Uint8Array || ArrayBuffer.isView(r) && r.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in r && r.BYTES_PER_ELEMENT === 1;
 }
 const ln = (r) => r ? `"${r}" ` : "";
-function Kn(r, e = "") {
+function Jn(r, e = "") {
   if (typeof r != "number")
     throw new TypeError(ln(e) + "expected number, got " + typeof r);
   if (!Number.isSafeInteger(r) || r < 0)
@@ -18,21 +18,21 @@ function Kn(r, e = "") {
   return r;
 }
 function pr(r, e, t = "") {
-  if (Yn(r) && e === void 0)
+  if (Kn(r) && e === void 0)
     return r;
-  const n = Yn(r), i = "", a = n ? `length=${r.length}` : `type=${typeof r}`, c = ln(t) + "expected Uint8Array" + i + ", got " + a;
+  const n = Kn(r), i = "", a = n ? `length=${r.length}` : `type=${typeof r}`, c = ln(t) + "expected Uint8Array" + i + ", got " + a;
   throw n ? new RangeError(c) : new TypeError(c);
 }
 function Bs(r) {
   if (typeof r != "function" || typeof r.create != "function")
     throw new TypeError("expected hash wrapped by utils.createHasher");
-  if (Kn(r.outputLen), Kn(r.blockLen), r.outputLen < 1 || r.blockLen < 1)
+  if (Jn(r.outputLen), Jn(r.blockLen), r.outputLen < 1 || r.blockLen < 1)
     throw new Error("hash blockLen / outputLen must be >= 1");
 }
 const Ms = (r, e) => {
   if (r === null || typeof r != "object" || Array.isArray(r))
     throw new TypeError((e === "object" ? "" : `"${e}" `) + "expected object, got type=" + typeof r);
-}, Jn = (r, e) => {
+}, Xn = (r, e) => {
   Ms(r, e);
   const t = Object.getPrototypeOf(r);
   if (t !== Object.prototype && t !== null)
@@ -85,7 +85,7 @@ function ct(r) {
   }
 }
 function Us(r, e, t = "opts") {
-  return Jn(r, "defaults"), e !== void 0 && Jn(e, t), Object.assign(/* @__PURE__ */ Object.create(null), r, e);
+  return Xn(r, "defaults"), e !== void 0 && Xn(e, t), Object.assign(/* @__PURE__ */ Object.create(null), r, e);
 }
 function oo(r, e = {}) {
   if (typeof r != "function")
@@ -146,8 +146,8 @@ class co {
     const p = e === t ? n : xr(e), h = this.outputLen, y = h / 4, m = this.get();
     if (h % 4 || y > m.length)
       throw new Error("invalid outputLen");
-    for (let S = 0; S < y; S++)
-      p.setUint32(4 * S, m[S], a);
+    for (let v = 0; v < y; v++)
+      p.setUint32(4 * v, m[v], a);
   }
   digest() {
     const { buffer: e, outputLen: t } = this;
@@ -270,15 +270,15 @@ class Ws extends co {
     for (let R = 0; R < 16; R++, n += 4)
       Ye[R] = t.getUint32(n, !1);
     for (let R = 16; R < 64; R++) {
-      const D = Ye[R - 15], P = Ye[R - 2], H = Fe(D, 7) ^ Fe(D, 18) ^ D >>> 3, F = Fe(P, 17) ^ Fe(P, 19) ^ P >>> 10;
-      Ye[R] = F + Ye[R - 7] + H + Ye[R - 16] | 0;
+      const B = Ye[R - 15], P = Ye[R - 2], $ = Fe(B, 7) ^ Fe(B, 18) ^ B >>> 3, U = Fe(P, 17) ^ Fe(P, 19) ^ P >>> 10;
+      Ye[R] = U + Ye[R - 7] + $ + Ye[R - 16] | 0;
     }
-    let { A: i, B: a, C: c, D: p, E: h, F: y, G: m, H: S } = this;
+    let { A: i, B: a, C: c, D: p, E: h, F: y, G: m, H: v } = this;
     for (let R = 0; R < 64; R++) {
-      const D = Fe(h, 6) ^ Fe(h, 11) ^ Fe(h, 25), P = S + D + so(h, y, m) + Hs[R] + Ye[R] | 0, F = (Fe(i, 2) ^ Fe(i, 13) ^ Fe(i, 22)) + ao(i, a, c) | 0;
-      S = m, m = y, y = h, h = p + P | 0, p = c, c = a, a = i, i = P + F | 0;
+      const B = Fe(h, 6) ^ Fe(h, 11) ^ Fe(h, 25), P = v + B + so(h, y, m) + Hs[R] + Ye[R] | 0, U = (Fe(i, 2) ^ Fe(i, 13) ^ Fe(i, 22)) + ao(i, a, c) | 0;
+      v = m, m = y, y = h, h = p + P | 0, p = c, c = a, a = i, i = P + U | 0;
     }
-    i = i + this.A | 0, a = a + this.B | 0, c = c + this.C | 0, p = p + this.D | 0, h = h + this.E | 0, y = y + this.F | 0, m = m + this.G | 0, S = S + this.H | 0, this.set(i, a, c, p, h, y, m, S);
+    i = i + this.A | 0, a = a + this.B | 0, c = c + this.C | 0, p = p + this.D | 0, h = h + this.E | 0, y = y + this.F | 0, m = m + this.G | 0, v = v + this.H | 0, this.set(i, a, c, p, h, y, m, v);
   }
   roundClean() {
     wt(Ye);
@@ -328,9 +328,9 @@ class Gs extends co {
       Ke[y] = Pr(Ke[y - 3] ^ Ke[y - 8] ^ Ke[y - 14] ^ Ke[y - 16], 1);
     let { A: i, B: a, C: c, D: p, E: h } = this;
     for (let y = 0; y < 80; y++) {
-      let m, S;
-      y < 20 ? (m = so(a, c, p), S = 1518500249) : y < 40 ? (m = a ^ c ^ p, S = 1859775393) : y < 60 ? (m = ao(a, c, p), S = 2400959708) : (m = a ^ c ^ p, S = 3395469782);
-      const R = Pr(i, 5) + m + h + S + Ke[y] | 0;
+      let m, v;
+      y < 20 ? (m = so(a, c, p), v = 1518500249) : y < 40 ? (m = a ^ c ^ p, v = 1859775393) : y < 60 ? (m = ao(a, c, p), v = 2400959708) : (m = a ^ c ^ p, v = 3395469782);
+      const R = Pr(i, 5) + m + h + v + Ke[y] | 0;
       h = p, p = c, c = Pr(a, 30), a = i, i = R;
     }
     i = i + this.A | 0, a = a + this.B | 0, c = c + this.C | 0, p = p + this.D | 0, h = h + this.E | 0, this.set(i, a, c, p, h);
@@ -343,7 +343,7 @@ class Gs extends co {
   }
 }
 const zs = /* @__PURE__ */ oo(() => new Gs());
-class Xn {
+class Zn {
   constructor(e, t) {
     se(this, "oHash");
     se(this, "iHash");
@@ -389,8 +389,8 @@ class Xn {
   }
 }
 const Vs = /* @__PURE__ */ (() => {
-  const r = (e, t, n) => new Xn(e, t).update(n).digest();
-  return r.create = (e, t) => new Xn(e, t), r;
+  const r = (e, t, n) => new Zn(e, t).update(n).digest();
+  return r.create = (e, t) => new Zn(e, t), r;
 })(), lo = (r) => {
   setTimeout(() => {
     throw r;
@@ -470,7 +470,7 @@ const z = {
   HELLO: 153,
   HELLO_ACK: 154,
   AUTH: 155
-}, kr = 3, Zn = 2, Ys = 3, Ks = "peerlink-auth-v2", ar = { NONE: 0, FIN: 1 }, Bt = 9, cr = 64 * 1024;
+}, kr = 3, Qn = 2, Ys = 3, Ks = "peerlink-auth-v2", ar = { NONE: 0, FIN: 1 }, Bt = 9, cr = 64 * 1024;
 function Js(r, e, t, n, i) {
   const a = new Uint8Array(Bt + (i ? i.length : 0)), c = new DataView(a.buffer, a.byteOffset, a.byteLength);
   return c.setUint8(0, r), c.setUint8(1, e), c.setUint32(2, t, !1), c.setUint8(6, n >> 16 & 255), c.setUint8(7, n >> 8 & 255), c.setUint8(8, n & 255), i && a.set(i, Bt), a;
@@ -558,7 +558,7 @@ class Zs extends Lt {
     this.credits.clear(), this.pendingCredits.clear(), this.removeAllListeners();
   }
 }
-const xn = (r = 20, e = null) => {
+const Pn = (r = 20, e = null) => {
   let t;
   if (e)
     t = e(r);
@@ -603,18 +603,31 @@ const xn = (r = 20, e = null) => {
   let t = 0;
   for (let n = 0; n < r.length; n++) t |= r.charCodeAt(n) ^ e.charCodeAt(n);
   return t === 0;
-}, po = (r) => Number.isSafeInteger(r) && r >= 0, na = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i, Qn = 255, ia = (r) => {
+}, po = (r) => Number.isSafeInteger(r) && r >= 0, na = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i, ei = 255, ia = (r) => {
   let e = String(r ?? "").replace(/^.*[\\/]/, "");
-  if (e = e.replace(/[\x00-\x1f\x7f<>:"|?*]/g, "_"), e = e.replace(/^[.\s]+|[.\s]+$/g, ""), na.test(e) && (e = "_" + e), e.length > Qn) {
+  if (e = e.replace(/[\x00-\x1f\x7f<>:"|?*]/g, "_"), e = e.replace(/^[.\s]+|[.\s]+$/g, ""), na.test(e) && (e = "_" + e), e.length > ei) {
     const t = (e.match(/\.[^.]{1,16}$/) || [""])[0];
-    e = e.slice(0, Qn - t.length) + t;
+    e = e.slice(0, ei - t.length) + t;
   }
   return e || "file";
 }, Gt = (r) => (r.catch(() => {
-}), r), ei = 64, oa = 256;
-class sa {
+}), r), hn = 64, oa = hn / 2, sa = 256;
+class aa {
   constructor(e) {
-    this.peer = e, this.inFlight = /* @__PURE__ */ new Map(), this.recvBuffers = /* @__PURE__ */ new Map(), this.discarded = /* @__PURE__ */ new Set(), this.pendingBytes = 0, this.outgoing = /* @__PURE__ */ new Map(), this.lastReceivedId = null;
+    this.peer = e, this.inFlight = /* @__PURE__ */ new Map(), this.recvBuffers = /* @__PURE__ */ new Map(), this.discarded = /* @__PURE__ */ new Set(), this.pendingBytes = 0, this.outgoing = /* @__PURE__ */ new Map(), this.lastReceivedId = null, this.multiActive = 0, this.multiWaiters = [];
+  }
+  // Vaga para enviar uma mensagem de vários frames (ver MAX_OUTGOING_MULTIFRAME).
+  async _acquireMultiSlot() {
+    if (this.multiActive < oa) {
+      this.multiActive++;
+      return;
+    }
+    if (!await new Promise((t) => this.multiWaiters.push(t))) throw new q("PEER_CLOSED", "Peer closed");
+  }
+  // Passa a vaga para o próximo da fila (sem decrementar) ou a devolve.
+  _releaseMultiSlot() {
+    const e = this.multiWaiters.shift();
+    e ? e(!0) : this.multiActive--;
   }
   send(e, t = {}) {
     return Gt(this._send(z.MSG, e, null, t));
@@ -680,14 +693,14 @@ class sa {
     const h = this.peer.core.opts.maxMessageSize;
     if (c.length > h)
       throw new q("TOO_LARGE", `Message too large: ${c.length} bytes (maxMessageSize ${h}). Use sendFile or createStream.`);
-    const y = this.peer.core.opts.chunkSize;
-    this.peer.flow.open(t);
+    const y = this.peer.core.opts.chunkSize, m = c.length > y - 1 - (i !== null ? 4 : 0);
+    m && await this._acquireMultiSlot(), this.peer.flow.open(t);
     try {
       await this._sendFrames(e, t, c, p, i, y);
-    } catch (m) {
-      throw a.abortReason !== null ? new q(a.abortCode, a.abortReason) : m;
+    } catch (v) {
+      throw a.abortReason !== null ? new q(a.abortCode, a.abortReason) : v;
     } finally {
-      this.peer.flow.release(t);
+      this.peer.flow.release(t), m && this._releaseMultiSlot();
     }
   }
   // ABORT do receptor para uma mensagem nossa (durante ou após o envio).
@@ -702,11 +715,11 @@ class sa {
     for (; p < n.length || h === 0; ) {
       if (this.peer.closed) throw new q("PEER_CLOSED", "Peer closed during transmission");
       const y = h === 0, m = y && a !== null;
-      let S = Math.min(n.length - p, c - (y ? 1 : 0) - (m ? 4 : 0));
-      S < 0 && (S = 0);
-      const R = p + S >= n.length;
-      let D = new Uint8Array(S + (y ? 1 : 0) + (m ? 4 : 0)), P = 0;
-      m && (new DataView(D.buffer, D.byteOffset).setUint32(P, a, !1), P += 4), y && (D[P++] = i), D.set(n.subarray(p, p + S), P), await this.peer.flow.acquire(t, D.length), this.peer.sendRaw(e, R ? ar.FIN : 0, t, h++, D), p += S;
+      let v = Math.min(n.length - p, c - (y ? 1 : 0) - (m ? 4 : 0));
+      v < 0 && (v = 0);
+      const R = p + v >= n.length;
+      let B = new Uint8Array(v + (y ? 1 : 0) + (m ? 4 : 0)), P = 0;
+      m && (new DataView(B.buffer, B.byteOffset).setUint32(P, a, !1), P += 4), y && (B[P++] = i), B.set(n.subarray(p, p + v), P), await this.peer.flow.acquire(t, B.length), this.peer.sendRaw(e, R ? ar.FIN : 0, t, h++, B), p += v;
     }
   }
   handleMsg(e, t) {
@@ -715,16 +728,16 @@ class sa {
       i && this.discarded.delete(n);
       return;
     }
-    const a = (y, m, S) => {
-      this._dropBuffer(n), i || this._markDiscarded(n), this.peer.sendRaw(z.ABORT, 0, n, 0, Te(m, y)), this.peer.core.emit("error", new q(y, S));
+    const a = (y, m, v) => {
+      this._dropBuffer(n), i || this._markDiscarded(n), this.peer.sendRaw(z.ABORT, 0, n, 0, Te(m, y)), this.peer.core.emit("error", new q(y, v));
     };
     let c = this.recvBuffers.get(n);
     if (!c) {
-      if (!i && this.recvBuffers.size >= ei)
+      if (!i && this.recvBuffers.size >= hn)
         return a(
           "TOO_LARGE",
           "Too many incomplete messages",
-          `Peer has more than ${ei} incomplete messages`
+          `Peer has more than ${hn} incomplete messages`
         );
       c = { chunks: [], bytes: 0, granted: 0, deferred: 0 }, this.recvBuffers.set(n, c);
     }
@@ -746,28 +759,28 @@ class sa {
     if (i || (this.recvBuffers.keys().next().value === n || this.pendingBytes <= this._budget() ? (this._grant(n, c, c.deferred + p), c.deferred = 0) : c.deferred += p), i) {
       this._dropBuffer(n);
       const y = Qs(c.chunks);
-      let m = 0, S = null;
+      let m = 0, v = null;
       const R = (T) => {
         this.peer.sendRaw(z.ABORT, 0, n, 0, Te(T, "PROTOCOL")), this.peer.core.emit("error", new q("PROTOCOL", T));
       };
       if (y.length < (t ? 5 : 1)) return R("Truncated message");
-      t && (S = new DataView(y.buffer, y.byteOffset).getUint32(m, !1), m += 4);
-      const D = y[m++], P = y.subarray(m);
-      let H = P;
-      if (D === 0) H = new TextDecoder().decode(P);
-      else if (D === 1)
+      t && (v = new DataView(y.buffer, y.byteOffset).getUint32(m, !1), m += 4);
+      const B = y[m++], P = y.subarray(m);
+      let $ = P;
+      if (B === 0) $ = new TextDecoder().decode(P);
+      else if (B === 1)
         try {
-          H = JSON.parse(new TextDecoder().decode(P));
+          $ = JSON.parse(new TextDecoder().decode(P));
         } catch {
           return R("Invalid JSON payload");
         }
-      else if (D !== 2)
-        return R(`Unknown message subtype ${D}`);
+      else if (B !== 2)
+        return R(`Unknown message subtype ${B}`);
       this.peer.sendRaw(z.ACK, 0, n, 0);
-      const F = this._makeMsg(n, H, S);
+      const U = this._makeMsg(n, $, v);
       this.lastReceivedId = n;
-      const g = S !== null && this.peer._isLocalChannel(S), E = g ? this._clearWaiter(S) : null;
-      g && this._settleDelivery(S, null), E ? E.resolve([this.peer, H, F]) : this.peer.core.emit("msg", this.peer, F);
+      const g = v !== null && this.peer._isLocalChannel(v), _ = g ? this._clearWaiter(v) : null;
+      g && this._settleDelivery(v, null), _ ? _.resolve([this.peer, $, U]) : this.peer.core.emit("msg", this.peer, U);
     }
   }
   // Orçamento de bytes em remontagem por peer (todas as mensagens incompletas).
@@ -793,72 +806,76 @@ class sa {
   // (a entrada mais antiga sai; frames dela que ainda cheguem contam como
   // mensagem nova, sujeita aos mesmos limites).
   _markDiscarded(e) {
-    this.discarded.size >= oa && this.discarded.delete(this.discarded.values().next().value), this.discarded.add(e);
+    this.discarded.size >= sa && this.discarded.delete(this.discarded.values().next().value), this.discarded.add(e);
   }
   destroy() {
     for (const e of this.outgoing.values())
       clearTimeout(e.to), e.reject(new q("PEER_CLOSED", "Peer closed"));
     for (const e of this.inFlight.values())
       clearTimeout(e.to), e.reject(new q("PEER_CLOSED", "Peer closed"));
-    this.inFlight.clear(), this.recvBuffers.clear(), this.pendingBytes = 0, this.discarded.clear(), this.outgoing.clear();
+    this.inFlight.clear();
+    for (const e of this.multiWaiters.splice(0)) e(!1);
+    this.recvBuffers.clear(), this.pendingBytes = 0, this.discarded.clear(), this.outgoing.clear();
   }
 }
 function yo(r, e, { onCancel: t, onOverflow: n, onFinish: i } = {}) {
   const a = [];
-  let c = 0, p = null, h = null, y = !1, m = !1;
-  const S = () => {
-    m = !0, i && i();
-  }, R = () => {
+  let c = 0, p = null, h = null, y = !1, m = !1, v = !1;
+  const R = () => {
+    v || (v = !0, i && i());
+  }, B = () => {
+    m = !0, R();
+  }, P = () => {
     if (!h) return;
-    const F = h;
-    h = null, F();
-  }, D = () => {
-    const F = a.shift();
-    c -= F.length, p.enqueue(F), y || r.flow.grant(e, F.length);
-  }, P = (F) => {
+    const _ = h;
+    h = null, _();
+  }, $ = () => {
+    const _ = a.shift();
+    c -= _.length, p.enqueue(_), y ? a.length === 0 && R() : r.flow.grant(e, _.length);
+  }, U = (_) => {
     if (!m) {
-      S(), r.flow.forget(e), a.length = 0, c = 0;
+      B(), r.flow.forget(e), a.length = 0, c = 0;
       try {
-        p.error(F);
+        p.error(_);
       } catch {
       }
-      R();
+      P();
     }
   };
   return {
     readable: new ReadableStream({
-      start(F) {
-        p = F;
+      start(_) {
+        p = _;
       },
       pull() {
-        if (a.length > 0) return D();
+        if (a.length > 0) return $();
         if (y) {
-          S(), p.close();
+          B(), p.close();
           return;
         }
-        return new Promise((F) => {
-          h = F;
+        return new Promise((_) => {
+          h = _;
         });
       },
-      cancel(F) {
-        m || (S(), r.flow.forget(e), a.length = 0, c = 0, R(), t && t(F));
+      cancel(_) {
+        m || (B(), r.flow.forget(e), a.length = 0, c = 0, P(), t && t(_));
       }
     }, { highWaterMark: 0 }),
-    push(F) {
+    push(_) {
       if (!(m || y)) {
-        if (a.push(F), c += F.length, c > r.flow.initialWindow) {
-          const g = new q("PROTOCOL", `Flow control violation on channel ${e}`);
-          P(g), n && n(g);
+        if (a.push(_), c += _.length, c > r.flow.initialWindow) {
+          const T = new q("PROTOCOL", `Flow control violation on channel ${e}`);
+          U(T), n && n(T);
           return;
         }
-        h && (D(), R());
+        h && ($(), P());
       }
     },
     // Fim dos dados: fecha o stream depois que a fila for consumida.
     end() {
-      m || y || (y = !0, r.flow.forget(e), h && a.length === 0 && (S(), p.close(), R()));
+      m || y || (y = !0, r.flow.forget(e), a.length === 0 && R(), h && a.length === 0 && (B(), p.close(), P()));
     },
-    error: P,
+    error: U,
     get queuedBytes() {
       return c;
     }
@@ -868,12 +885,12 @@ const go = /^[0-9a-f]{64}$/i, ti = (r, e) => {
   if (typeof r != "string" || !go.test(r))
     throw new TypeError(`${e} must be a SHA-256 hex string (64 characters)`);
   return r.toLowerCase();
-}, Kt = (r) => typeof r == "string" ? "path" : !r || typeof r != "object" && typeof r != "function" ? null : typeof r.getWriter == "function" ? "web" : typeof r.createWritable == "function" ? "handle" : typeof r.write == "function" && typeof r.on == "function" ? "node" : null, aa = /* @__PURE__ */ new Set(["PEER_CLOSED", "ABORTED", "TIMEOUT"]), ca = (r) => {
+}, Kt = (r) => typeof r == "string" ? "path" : !r || typeof r != "object" && typeof r != "function" ? null : typeof r.getWriter == "function" ? "web" : typeof r.createWritable == "function" ? "handle" : typeof r.write == "function" && typeof r.on == "function" ? "node" : null, ca = /* @__PURE__ */ new Set(["PEER_CLOSED", "ABORTED", "TIMEOUT"]), la = (r) => {
   if (!r || typeof r != "object" || Kt(r)) return !1;
   const e = Object.getPrototypeOf(r);
   return e === Object.prototype || e === null;
 };
-function la(r) {
+function fa(r) {
   let e;
   try {
     e = We(r);
@@ -890,7 +907,7 @@ function la(r) {
     resumable: e.resumable === !0 && e.size !== null && e.size > 0
   };
 }
-class fa {
+class ua {
   constructor(e) {
     this.peer = e, this.transfers = /* @__PURE__ */ new Map();
   }
@@ -900,26 +917,26 @@ class fa {
       throw new RangeError("opts.size must be a non-negative integer");
     let n = t.name || "file", i = t.size ?? null, a = null, c = !1;
     if (typeof Blob < "u" && e instanceof Blob)
-      i = i ?? e.size, n = t.name || e.name || "file", c = !0, a = (C) => (C > 0 ? e.slice(C) : e).stream();
+      i = i ?? e.size, n = t.name || e.name || "file", c = !0, a = (O) => (O > 0 ? e.slice(O) : e).stream();
     else if (typeof e == "string") {
-      const C = this.peer.core.opts.fsAdapter;
-      if (!C) throw new Error("fsAdapter not available for string path");
-      i = i ?? C.statSync(e).size;
-      const U = e.replace(/\\/g, "/").split("/").pop() || "file";
-      n = t.name || U, c = !0, a = (j) => C.createReadStream(e, j);
+      const O = this.peer.core.opts.fsAdapter;
+      if (!O) throw new Error("fsAdapter not available for string path");
+      i = i ?? O.statSync(e).size;
+      const N = e.replace(/\\/g, "/").split("/").pop() || "file";
+      n = t.name || N, c = !0, a = (j) => O.createReadStream(e, j);
     } else if (e && typeof e == "object" && typeof e.pipe == "function") {
-      const C = this.peer.core.opts.fsAdapter;
-      if (C && C.fromNodeReadable)
-        a = () => C.fromNodeReadable(e);
+      const O = this.peer.core.opts.fsAdapter;
+      if (O && O.fromNodeReadable)
+        a = () => O.fromNodeReadable(e);
       else
         throw new Error("Node stream source requires fromNodeReadable in fsAdapter");
     } else if (e && typeof e.getReader == "function")
       a = () => e;
     else if (e instanceof Uint8Array) {
-      const C = new Uint8Array(e.buffer, e.byteOffset, e.byteLength);
-      i = i ?? C.length, c = !0, a = (U) => new ReadableStream({
+      const O = new Uint8Array(e.buffer, e.byteOffset, e.byteLength);
+      i = i ?? O.length, c = !0, a = (N) => new ReadableStream({
         start(j) {
-          j.enqueue(U > 0 ? C.subarray(U) : C), j.close();
+          j.enqueue(N > 0 ? O.subarray(N) : O), j.close();
         }
       });
     } else
@@ -933,35 +950,35 @@ class fa {
     p !== null && (y.sha256 = p);
     const m = c && i !== null && i > 0 && (this.peer.protocolVersion ?? 0) >= Ys;
     m && (y.resumable = !0);
-    const S = He(y), R = this.peer.nextChannelId(), D = new Lt();
-    D.onListenerError = this.peer.core.onListenerError, D.id = R, D.offset = 0;
-    let P = !1, H = null, F = !1, g = !1, E = !1, T = null, I = null, A = null;
-    const B = (C) => {
+    const v = He(y), R = this.peer.nextChannelId(), B = new Lt();
+    B.onListenerError = this.peer.core.onListenerError, B.id = R, B.offset = 0;
+    let P = !1, $ = null, U = !1, g = !1, _ = !1, T = null, I = null, A = null;
+    const L = (O) => {
       if (!(g || P)) {
-        if (P = !0, H = C, I)
+        if (P = !0, $ = O, I)
           try {
-            I.cancel(C.message);
+            I.cancel(O.message);
           } catch {
           }
-        F && !E ? this.peer.flow.release(R) : A(C);
+        U && !_ ? this.peer.flow.release(R) : A(O);
       }
     };
-    return D.cancel = (C = "canceled") => {
-      g || P || (this.peer.sendRaw(z.ABORT, 0, R, 0, Te(C)), B(new q("ABORTED", String(C))));
-    }, D.promise = new Promise((C, U) => {
+    return B.cancel = (O = "canceled") => {
+      g || P || (this.peer.sendRaw(z.ABORT, 0, R, 0, Te(O)), L(new q("ABORTED", String(O))));
+    }, B.promise = new Promise((O, N) => {
       A = (j) => {
-        g || (g = !0, clearTimeout(T), this.transfers.delete(R), j ? (U(j), D.emit("error", j)) : (C(), D.emit("done")));
+        g || (g = !0, clearTimeout(T), this.transfers.delete(R), j ? (N(j), B.emit("error", j)) : (O(), B.emit("done")));
       }, this.transfers.set(R, {
         accept: async (j) => {
-          if (g || P || F) return;
+          if (g || P || U) return;
           let Y = 0;
           if (j && j.length > 0) {
-            let v = null;
+            let S = null;
             try {
-              v = We(j);
+              S = We(j);
             } catch {
             }
-            const Z = v && typeof v == "object" ? v.offset : void 0;
+            const Z = S && typeof S == "object" ? S.offset : void 0;
             if (Z !== void 0) {
               if (!m || !Number.isSafeInteger(Z) || Z <= 0 || Z >= i) {
                 const te = new q("PROTOCOL", `Invalid resume offset ${Z}`);
@@ -971,7 +988,7 @@ class fa {
               Y = Z;
             }
           }
-          F = !0, D.offset = Y, D.emit("accepted");
+          U = !0, B.offset = Y, B.emit("accepted");
           const X = h && Y === 0 ? this.peer.core.opts.cryptoAdapter.createHash("sha256") : null;
           this.peer.flow.open(R);
           try {
@@ -980,21 +997,21 @@ class fa {
             let te = 0, oe = Y;
             const de = this.peer.core.opts.chunkSize, ye = Date.now();
             for (; ; ) {
-              if (P) throw H;
+              if (P) throw $;
               if (this.peer.closed) throw new q("PEER_CLOSED", "Peer closed");
               const { done: he, value: _e } = await Z.read();
-              if (P) throw H;
+              if (P) throw $;
               if (he) break;
               let Se = 0;
               for (; Se < _e.length; ) {
-                if (P) throw H;
+                if (P) throw $;
                 if (this.peer.closed) throw new q("PEER_CLOSED", "Peer closed");
-                const O = _e.subarray(Se, Se + de);
-                if (i !== null && oe + O.length > i)
+                const C = _e.subarray(Se, Se + de);
+                if (i !== null && oe + C.length > i)
                   throw new q("PROTOCOL", `Source is larger than the declared size (${i} bytes)`);
-                await this.peer.flow.acquire(R, O.length), this.peer.sendRaw(z.FILE_DATA, 0, R, te++, O), Se += O.length, oe += O.length;
-                const L = (Date.now() - ye) / 1e3, W = L > 0 ? Math.round((oe - Y) / L) : 0;
-                D.emit("progress", { sent: oe, total: i, speed: W });
+                await this.peer.flow.acquire(R, C.length), this.peer.sendRaw(z.FILE_DATA, 0, R, te++, C), Se += C.length, oe += C.length;
+                const F = (Date.now() - ye) / 1e3, W = F > 0 ? Math.round((oe - Y) / F) : 0;
+                B.emit("progress", { sent: oe, total: i, speed: W });
               }
               X && X.update(_e);
             }
@@ -1003,31 +1020,31 @@ class fa {
             const ue = X ? X.digest("hex") : null;
             if (p !== null && ue !== null && ue !== p)
               throw new q("HASH_MISMATCH", `Source hash ${ue} does not match opts.sha256 ${p}`);
-            if (P) throw H;
-            this.peer.sendRaw(z.FILE_END, ar.FIN, R, te, He({ sha256: ue ?? p })), E = !0, T = setTimeout(() => {
+            if (P) throw $;
+            this.peer.sendRaw(z.FILE_END, ar.FIN, R, te, He({ sha256: ue ?? p })), _ = !0, T = setTimeout(() => {
               A(new q("TIMEOUT", "File delivery not acknowledged"));
             }, this.peer.core.opts.messageTimeout || 3e4);
-          } catch (v) {
-            P ? A(H) : (this.peer.sendRaw(z.ABORT, 0, R, 0, Te(v.message, v.code)), A(v));
+          } catch (S) {
+            P ? A($) : (this.peer.sendRaw(z.ABORT, 0, R, 0, Te(S.message, S.code)), A(S));
           } finally {
             this.peer.flow.release(R);
           }
         },
         reject: (j) => {
-          g || F || (g = !0, this.transfers.delete(R), U(new q("REJECTED", j || "Transfer rejected by remote peer")), D.emit("rejected"));
+          g || U || (g = !0, this.transfers.delete(R), N(new q("REJECTED", j || "Transfer rejected by remote peer")), B.emit("rejected"));
         },
         ack: () => {
-          E && A(null);
+          _ && A(null);
         },
         abort: (j, Y = "ABORTED") => {
-          B(new q(Y, j || "Transfer aborted"));
+          L(new q(Y, j || "Transfer aborted"));
         }
-      }), this.peer.sendRaw(z.FILE_OFFER, 0, R, 0, S);
-    }), D.promise.catch(() => {
-    }), t.signal && (t.signal.aborted ? D.cancel("AbortSignal triggered") : t.signal.addEventListener("abort", () => D.cancel("AbortSignal triggered"), { once: !0 })), D;
+      }), this.peer.sendRaw(z.FILE_OFFER, 0, R, 0, v);
+    }), B.promise.catch(() => {
+    }), t.signal && (t.signal.aborted ? B.cancel("AbortSignal triggered") : t.signal.addEventListener("abort", () => B.cancel("AbortSignal triggered"), { once: !0 })), B;
   }
   handleOffer(e) {
-    const t = e.channelId, n = this.peer.core.opts.fileOptions, i = la(e.payload);
+    const t = e.channelId, n = this.peer.core.opts.fileOptions, i = fa(e.payload);
     if (!i) {
       this.peer.core.emit("error", new q("PROTOCOL", "Invalid file offer")), this.peer.sendRaw(z.FILE_REJECT, 0, t, 0, Te("Invalid offer"));
       return;
@@ -1040,19 +1057,19 @@ class fa {
     c.onListenerError = this.peer.core.onListenerError;
     const p = this.peer.core.opts.env;
     let h = 0, y = null, m = !1;
-    const S = (g, E) => {
-      this.peer.sendRaw(z.ABORT, 0, t, 0, Te(g || "canceled", E));
-    }, R = (g, { notifySender: E = !0 } = {}) => {
-      m || (m = !0, this.transfers.delete(t), E && S(g.message, g.code), D.error(g), c.emit("error", g));
-    }, D = yo(this.peer, t, {
+    const v = (g, _) => {
+      this.peer.sendRaw(z.ABORT, 0, t, 0, Te(g || "canceled", _));
+    }, R = (g, { notifySender: _ = !0 } = {}) => {
+      m || (m = !0, this.transfers.delete(t), _ && v(g.message, g.code), B.error(g), c.emit("error", g));
+    }, B = yo(this.peer, t, {
       onCancel: (g) => {
-        m = !0, this.transfers.delete(t), S(g);
+        m = !0, this.transfers.delete(t), v(g);
       },
       onOverflow: (g) => {
         this.peer.core.emit("error", g), R(g);
       }
     }), P = {
-      stream: D.readable,
+      stream: B.readable,
       // SHA-256 calculado na recepção (hex). Preenchido no fim, antes de 'done';
       // null se nada foi calculado (sem expectedHash e sem verificação de hash).
       hash: null,
@@ -1065,19 +1082,19 @@ class fa {
         const g = n.maxBlobSize;
         if (i.size !== null && i.size - P.offset > g)
           throw new q("TOO_LARGE", `File exceeds maxBlobSize (${g} bytes): use saveTo() or read incoming.stream`);
-        const E = [];
+        const _ = [];
         let T = 0;
         const I = P.stream.getReader();
         for (; ; ) {
-          const { done: A, value: B } = await I.read();
+          const { done: A, value: L } = await I.read();
           if (A) break;
-          if (T += B.length, T > g) {
-            const C = new q("TOO_LARGE", `File exceeds maxBlobSize (${g} bytes): use saveTo() or read incoming.stream`);
-            throw I.releaseLock(), R(C), C;
+          if (T += L.length, T > g) {
+            const O = new q("TOO_LARGE", `File exceeds maxBlobSize (${g} bytes): use saveTo() or read incoming.stream`);
+            throw I.releaseLock(), R(O), O;
           }
-          E.push(B);
+          _.push(L);
         }
-        return new Blob(E, { type: i.mime });
+        return new Blob(_, { type: i.mime });
       },
       // Grava em partes, com backpressure (pipeTo só lê quando o destino aceita
       // mais dados; o remetente só envia o que foi lido). O destino só é
@@ -1085,7 +1102,7 @@ class fa {
       // caminho no Node, que grava num temporário e renomeia) depois de tamanho
       // e hash conferidos; em qualquer falha recebe abort(). WritableStream e
       // Writable genéricos recebem os bytes antes da verificação.
-      saveTo: async (g, { keepPartial: E = !1 } = {}) => {
+      saveTo: async (g, { keepPartial: _ = !1 } = {}) => {
         const T = this.peer.core.opts.fsAdapter, I = Kt(g);
         if (!I)
           throw new TypeError("saveTo destination must be a path (Node), a WritableStream, a FileSystemFileHandle or a Node Writable");
@@ -1095,22 +1112,27 @@ class fa {
           throw new q("UNSUPPORTED", "Node Writable destinations require the Node entry");
         if (P.stream.locked) throw new TypeError("incoming.stream is already being read");
         const A = P.offset;
-        let B;
+        let L;
         try {
-          I === "path" ? B = T.createWriteStream(g, A) : I === "node" ? B = T.fromNodeWritable(g) : I === "handle" ? A > 0 ? (B = await g.createWritable({ keepExistingData: !0 }), await B.truncate(A), await B.seek(A)) : B = await g.createWritable() : B = g;
-        } catch (C) {
-          throw B && typeof B.abort == "function" && B.abort(C).catch(() => {
-          }), P.cancel("Could not open the destination"), C;
+          I === "path" ? L = T.createWriteStream(g, A) : I === "node" ? L = T.fromNodeWritable(g) : I === "handle" ? A > 0 ? (L = await g.createWritable({ keepExistingData: !0 }), await L.truncate(A), await L.seek(A)) : L = await g.createWritable() : L = g;
+        } catch (O) {
+          throw L && typeof L.abort == "function" && L.abort(O).catch(() => {
+          }), P.cancel("Could not open the destination"), O;
         }
         try {
-          await P.stream.pipeTo(B, { preventAbort: !0 });
-        } catch (C) {
-          const U = E && C && aa.has(C.code);
+          await P.stream.pipeTo(L, { preventAbort: !0 });
+        } catch (O) {
+          const N = _ && O && ca.has(O.code);
           try {
-            U ? await B.close() : await B.abort(C);
+            N ? await L.close() : await L.abort(O);
           } catch {
           }
-          throw C;
+          if (_ && A > 0 && O && O.code === "HASH_MISMATCH" && (I === "path" || I === "handle"))
+            try {
+              I === "path" ? await T.truncate(g, 0) : await (await g.createWritable()).close(), O.partialDiscarded = !0;
+            } catch {
+            }
+          throw O;
         }
       },
       cancel: (g = "canceled") => {
@@ -1118,8 +1140,8 @@ class fa {
       },
       on: c.on.bind(c)
     };
-    let H = !1;
-    const F = {
+    let $ = !1;
+    const U = {
       id: t,
       name: ia(i.name),
       size: i.size,
@@ -1128,36 +1150,36 @@ class fa {
       sha256: i.sha256,
       resumable: i.resumable,
       // accept(), accept(opções), accept(destino) ou accept(destino, opções).
-      accept: async (g, E) => {
-        var U;
-        if (H) throw new Error("Offer already answered");
-        let T = g, I = E || {};
-        ca(g) && (T = void 0, I = g);
+      accept: async (g, _) => {
+        var N;
+        if ($) throw new Error("Offer already answered");
+        let T = g, I = _ || {};
+        la(g) && (T = void 0, I = g);
         const A = I.expectedHash != null ? ti(I.expectedHash, "expectedHash") : null;
-        if (Kt(T) === "node" && !((U = this.peer.core.opts.fsAdapter) != null && U.fromNodeWritable))
+        if (Kt(T) === "node" && !((N = this.peer.core.opts.fsAdapter) != null && N.fromNodeWritable))
           throw new q("UNSUPPORTED", "Node Writable destinations require the Node entry");
-        const B = I.offset ?? 0;
-        if (!Number.isSafeInteger(B) || B < 0)
+        const L = I.offset ?? 0;
+        if (!Number.isSafeInteger(L) || L < 0)
           throw new RangeError("offset must be a non-negative integer");
-        if (B > 0) {
+        if (L > 0) {
           if (!i.resumable)
             throw new q("UNSUPPORTED", "The sender does not support resuming this file");
-          if (B >= i.size)
+          if (L >= i.size)
             throw new RangeError(`offset must be between 1 and ${i.size - 1} (file size ${i.size})`);
           if (A === null) throw new TypeError("Resuming requires expectedHash");
           if (I.prefix == null)
             throw new TypeError("Resuming requires prefix: the first offset bytes already received");
         }
-        if (H = !0, A !== null && i.sha256 !== null && i.sha256 !== A)
+        if ($ = !0, A !== null && i.sha256 !== null && i.sha256 !== A)
           throw this.peer.sendRaw(z.FILE_REJECT, 0, t, 0, Te("Hash mismatch")), new q("HASH_MISMATCH", `Offered hash ${i.sha256} does not match expected ${A}`);
-        if ((A !== null || i.hash && n.verifyHash) && (y = this.peer.core.opts.cryptoAdapter.createHash("sha256")), B > 0) {
+        if ((A !== null || i.hash && n.verifyHash) && (y = this.peer.core.opts.cryptoAdapter.createHash("sha256")), L > 0) {
           try {
-            await this._hashPrefix(I.prefix, B, y);
+            await this._hashPrefix(I.prefix, L, y);
           } catch (j) {
-            throw H = !1, y = null, j;
+            throw $ = !1, y = null, j;
           }
           if (this.peer.closed) throw new q("PEER_CLOSED", "Peer closed");
-          h = B, P.offset = B;
+          h = L, P.offset = L;
         }
         this.transfers.set(t, {
           data: (j) => {
@@ -1166,7 +1188,7 @@ class fa {
               R(Y);
               return;
             }
-            D.push(j), h += j.length, c.emit("progress", { received: h, total: i.size }), y && y.update(j);
+            B.push(j), h += j.length, c.emit("progress", { received: h, total: i.size }), y && y.update(j);
           },
           end: (j) => {
             if (i.size !== null && h !== i.size) {
@@ -1192,20 +1214,20 @@ class fa {
               }
               P.hash = X;
             }
-            m = !0, this.transfers.delete(t), this.peer.sendRaw(z.ACK, 0, t, 0), D.end(), c.emit("done");
+            m = !0, this.transfers.delete(t), this.peer.sendRaw(z.ACK, 0, t, 0), B.end(), c.emit("done");
           },
           abort: (j, Y = "ABORTED") => {
             R(new q(Y, j || "Transfer aborted"), { notifySender: !1 });
           }
-        }), this.peer.sendRaw(z.FILE_ACCEPT, 0, t, 0, B > 0 ? He({ offset: B }) : void 0);
-        const C = Kt(T);
-        return (C === "path" && p === "node" || C && C !== "path") && await P.saveTo(T, { keepPartial: !!I.keepPartial }), P;
+        }), this.peer.sendRaw(z.FILE_ACCEPT, 0, t, 0, L > 0 ? He({ offset: L }) : void 0);
+        const O = Kt(T);
+        return (O === "path" && p === "node" || O && O !== "path") && await P.saveTo(T, { keepPartial: !!I.keepPartial }), P;
       },
       reject: (g = "REJECTED") => {
-        H || (H = !0, this.peer.sendRaw(z.FILE_REJECT, 0, t, 0, Te(g)));
+        $ || ($ = !0, this.peer.sendRaw(z.FILE_REJECT, 0, t, 0, Te(g)));
       }
     };
-    this.peer.core.listenerCount("file") > 0 ? this.peer.core.emit("file", this.peer, F) : F.reject("No handler registered for file offers");
+    this.peer.core.listenerCount("file") > 0 ? this.peer.core.emit("file", this.peer, U) : U.reject("No handler registered for file offers");
   }
   // Lê o prefixo (os primeiros `offset` bytes, já recebidos) em partes e o
   // passa pelo hash. Precisa ter exatamente `offset` bytes.
@@ -1262,7 +1284,7 @@ class fa {
   }
 }
 const Fr = 64;
-class ua {
+class ha {
   constructor(e) {
     this.peer = e, this.streams = /* @__PURE__ */ new Map(), this.writers = /* @__PURE__ */ new Map(), this.closing = /* @__PURE__ */ new Map(), this.live = /* @__PURE__ */ new Set();
   }
@@ -1366,8 +1388,8 @@ class ua {
     this.streams.clear(), this.live.clear(), this.writers.clear(), this.closing.clear();
   }
 }
-const ha = 32, da = 2500;
-class pa {
+const da = 32, pa = 2500;
+class ya {
   constructor(e) {
     this.peer = e, this.pendingMeta = /* @__PURE__ */ new Map(), this.activeStreams = /* @__PURE__ */ new Set(), this.waitingStreams = /* @__PURE__ */ new Map();
   }
@@ -1404,7 +1426,7 @@ class pa {
       this._emit(t.id, t.meta);
       return;
     }
-    this.pendingMeta.size >= ha && this.pendingMeta.delete(this.pendingMeta.keys().next().value), this.pendingMeta.set(t.id, t.meta);
+    this.pendingMeta.size >= da && this.pendingMeta.delete(this.pendingMeta.keys().next().value), this.pendingMeta.set(t.id, t.meta);
   }
   // MEDIA_INFO (DataChannel) e o stream (renegociação WebRTC) chegam por
   // caminhos diferentes, em qualquer ordem. Quem chegar por último dispara o
@@ -1416,7 +1438,7 @@ class pa {
       this.pendingMeta.delete(e.id), this.peer.core.emit("media", this.peer, e, n);
       return;
     }
-    const t = setTimeout(() => this._emit(e.id, { type: "unknown" }), da);
+    const t = setTimeout(() => this._emit(e.id, { type: "unknown" }), pa);
     this.waitingStreams.set(e.id, { stream: e, timer: t });
   }
   _emit(e, t) {
@@ -1428,7 +1450,7 @@ class pa {
     this.waitingStreams.clear(), this.pendingMeta.clear(), this.activeStreams.clear();
   }
 }
-const ya = () => {
+const ga = () => {
   try {
     const r = globalThis.process && globalThis.process.env;
     if (r && r.DEBUG) return r.DEBUG;
@@ -1439,7 +1461,7 @@ const ya = () => {
   } catch {
     return "";
   }
-}, ri = (r) => new RegExp("^" + r.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$"), ga = (r, e) => {
+}, ri = (r) => new RegExp("^" + r.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$"), ma = (r, e) => {
   let t = !1;
   for (const n of String(r).split(/[\s,]+/).filter(Boolean))
     if (n.startsWith("-")) {
@@ -1448,20 +1470,20 @@ const ya = () => {
   return t;
 };
 let Jt = null;
-const ma = () => {
-  Jt = ya();
+const _a = () => {
+  Jt = ga();
 }, vt = (r) => {
   const e = "peerlink:" + r;
   return (...t) => {
-    if (Jt === null && ma(), !Jt || !ga(Jt, e)) return;
+    if (Jt === null && _a(), !Jt || !ma(Jt, e)) return;
     const [n, ...i] = t;
     try {
       typeof n == "string" ? console.debug(`[${e}] ${n}`, ...i) : console.debug(`[${e}]`, ...t);
     } catch {
     }
   };
-}, Ie = (r) => typeof r == "string" ? r.slice(0, 8) : String(r), Ct = vt("peer"), zt = 8, _a = 3e4, ni = 15e3, wa = 64, ba = /^[0-9a-f]{32}$/, Ea = /^[0-9a-f]{64}$/, va = /^a=fingerprint:[ \t]*(\S+)[ \t]+(\S+)/im, ii = (r) => {
-  const e = r && typeof r.sdp == "string" ? r.sdp.match(va) : null;
+}, Ie = (r) => typeof r == "string" ? r.slice(0, 8) : String(r), Ct = vt("peer"), zt = 8, wa = 3e4, ni = 15e3, ba = 64, Ea = /^[0-9a-f]{32}$/, va = /^[0-9a-f]{64}$/, Sa = /^a=fingerprint:[ \t]*(\S+)[ \t]+(\S+)/im, ii = (r) => {
+  const e = r && typeof r.sdp == "string" ? r.sdp.match(Sa) : null;
   return e ? (e[1] + " " + e[2]).toLowerCase() : "";
 }, oi = (r, e) => [
   Ks,
@@ -1472,7 +1494,7 @@ const ma = () => {
   e.nonce,
   r.fingerprint,
   e.fingerprint
-].join("|"), Ue = "remote", It = "local", Sa = {
+].join("|"), Ue = "remote", It = "local", Ta = {
   [z.MSG]: Ue,
   [z.MSG_REPLY]: Ue,
   [z.FILE_OFFER]: Ue,
@@ -1485,14 +1507,14 @@ const ma = () => {
   [z.ACK]: It,
   [z.FILE_ACCEPT]: It,
   [z.FILE_REJECT]: It
-}, Ta = 4294967295;
-class Aa extends Lt {
+}, Aa = 4294967295;
+class Ra extends Lt {
   // swarm: o Swarm por onde a conexão chegou (autenticação e peer.source).
   // Sem ele (ex.: testes), vale a sala da instância.
   constructor(e, t, n = null) {
-    super(), this.core = e, this._swarm = n || e._room || null, this.peer = t, this.onListenerError = e.onListenerError, this.channel = t._channel || null, this.closed = !1, this._closeReason = null, this.id = t.id || null, this.latency = 0, this.lastSeen = Le(), this._lastTrafficSent = -1 / 0, this._lastTrafficSeen = -1 / 0, this._lastPong = -1 / 0, this._heartbeatTimer = null, this.ready = !1, this._helloReceived = !1, this.isArbiter = !1, this._channelParity = null, this._channelCounter = 0, this.protocolVersion = null, this.authenticated = !1, this._nonce = xn(16, e.opts.cryptoAdapter && e.opts.cryptoAdapter.randomBytes), this._remoteNonce = null, this._heldFrames = null, this._handshakeTimer = Re(setTimeout(() => {
+    super(), this.core = e, this._swarm = n || e._room || null, this.peer = t, this.onListenerError = e.onListenerError, this.channel = t._channel || null, this.closed = !1, this._closeReason = null, this.id = t.id || null, this.latency = 0, this.lastSeen = Le(), this._lastTrafficSent = -1 / 0, this._lastTrafficSeen = -1 / 0, this._lastPong = -1 / 0, this._heartbeatTimer = null, this.ready = !1, this._helloReceived = !1, this.isArbiter = !1, this._channelParity = null, this._channelCounter = 0, this.protocolVersion = null, this.authenticated = !1, this._nonce = Pn(16, e.opts.cryptoAdapter && e.opts.cryptoAdapter.randomBytes), this._remoteNonce = null, this._heldFrames = null, this._handshakeTimer = Re(setTimeout(() => {
       this.ready || this.closed || (Ct("handshake não concluído em %d ms, fechando", ni), this._close("timeout"));
-    }, ni)), e._handles && e._handles.add(this), this.flow = new Zs(this), this.msg = new sa(this), this.files = new fa(this), this.streams = new ua(this), this.media = new pa(this), this._sdpTransforms = [];
+    }, ni)), e._handles && e._handles.add(this), this.flow = new Zs(this), this.msg = new aa(this), this.files = new ua(this), this.streams = new ha(this), this.media = new ya(this), this._sdpTransforms = [];
     const i = typeof this.peer.sdpTransform == "function" ? this.peer.sdpTransform : (a) => a;
     this.peer.sdpTransform = (a) => this._applySdpTransforms(i(a)), typeof e.opts.sdpTransform == "function" && this.addSdpTransform(e.opts.sdpTransform), this.peer.on("data", (a) => this._onData(a)), this.peer.on("close", () => this._close("connection")), this.peer.on("error", (a) => {
       this._close("connection");
@@ -1512,7 +1534,7 @@ class Aa extends Lt {
     if (this._channelParity === null)
       throw new q("PROTOCOL", "Peer handshake not complete");
     const e = this._channelCounter;
-    return this._channelCounter += 2, this._channelCounter > Ta && (this._channelCounter = this._firstChannelId()), e;
+    return this._channelCounter += 2, this._channelCounter > Aa && (this._channelCounter = this._firstChannelId()), e;
   }
   _firstChannelId() {
     return this._channelParity === 0 ? 2 : 1;
@@ -1546,7 +1568,7 @@ class Aa extends Lt {
       return;
     }
     if (n.type !== z.PING && n.type !== z.PONG && (this._lastTrafficSeen = this.lastSeen), this._heldFrames) {
-      if (this._heldFrames.length >= wa) {
+      if (this._heldFrames.length >= ba) {
         this.core.emit("error", new q("PROTOCOL", "Too many frames during handshake")), this._close("protocol");
         return;
       }
@@ -1592,7 +1614,7 @@ class Aa extends Lt {
       this.core.emit("error", new q("PROTOCOL", `Frame type ${e.type} received before HELLO`));
       return;
     }
-    const t = Sa[e.type];
+    const t = Ta[e.type];
     if (t) {
       const n = e.channelId !== 0 && this._isLocalChannel(e.channelId), i = e.channelId !== 0 && !n;
       if (t === It && !n || t === Ue && !i) {
@@ -1617,10 +1639,10 @@ class Aa extends Lt {
       return;
     }
     const n = t.v === void 0 ? 1 : t.v;
-    if (!Number.isSafeInteger(n) || n < Zn) {
+    if (!Number.isSafeInteger(n) || n < Qn) {
       this.core.emit("error", new q(
         "PROTOCOL",
-        `Incompatible peer protocol version ${n} (this peer speaks ${Zn}..${kr})`
+        `Incompatible peer protocol version ${n} (this peer speaks ${Qn}..${kr})`
       )), this._close("protocol");
       return;
     }
@@ -1639,7 +1661,7 @@ class Aa extends Lt {
         this.core.emit("error", new q("AUTH_FAILED", "Peer requires a secret, but none is configured")), this._close("auth");
         return;
       }
-      if (typeof t.nonce != "string" || !ba.test(t.nonce)) {
+      if (typeof t.nonce != "string" || !Ea.test(t.nonce)) {
         this.core.emit("error", new q("PROTOCOL", "Invalid HELLO nonce")), this._close("protocol");
         return;
       }
@@ -1773,7 +1795,7 @@ class Aa extends Lt {
       t = We(e.payload).proof;
     } catch {
     }
-    if (typeof t != "string" || !Ea.test(t)) {
+    if (typeof t != "string" || !va.test(t)) {
       this.core.emit("error", new q("PROTOCOL", "Invalid AUTH payload")), this._close("protocol");
       return;
     }
@@ -1852,7 +1874,7 @@ class Aa extends Lt {
   _shouldPing(e, t) {
     if (t < 3 * e) return !0;
     const n = Le(), i = n - this.lastSeen;
-    return this.isArbiter ? !(n - this._lastTrafficSeen < e && n - this._lastTrafficSent < e) : i > 1.5 * e || n - this._lastPong > _a;
+    return this.isArbiter ? !(n - this._lastTrafficSeen < e && n - this._lastTrafficSent < e) : i > 1.5 * e || n - this._lastPong > wa;
   }
   _sendPing() {
     const e = new Uint8Array(zt);
@@ -1940,7 +1962,7 @@ var xe = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : t
 function mo(r) {
   return r && r.__esModule && Object.prototype.hasOwnProperty.call(r, "default") ? r.default : r;
 }
-function Ra(r) {
+function Oa(r) {
   if (r.__esModule) return r;
   var e = r.default;
   if (typeof e == "function") {
@@ -1960,32 +1982,32 @@ function Ra(r) {
   }), t;
 }
 var gr = { exports: {} };
-function Oa(r) {
+function Ca(r) {
   return r && r.__esModule && Object.prototype.hasOwnProperty.call(r, "default") ? r.default : r;
 }
 var _o = { exports: {} }, be = _o.exports = {}, Be, Me;
-function hn() {
+function dn() {
   throw new Error("setTimeout has not been defined");
 }
-function dn() {
+function pn() {
   throw new Error("clearTimeout has not been defined");
 }
 (function() {
   try {
-    typeof setTimeout == "function" ? Be = setTimeout : Be = hn;
+    typeof setTimeout == "function" ? Be = setTimeout : Be = dn;
   } catch {
-    Be = hn;
+    Be = dn;
   }
   try {
-    typeof clearTimeout == "function" ? Me = clearTimeout : Me = dn;
+    typeof clearTimeout == "function" ? Me = clearTimeout : Me = pn;
   } catch {
-    Me = dn;
+    Me = pn;
   }
 })();
 function wo(r) {
   if (Be === setTimeout)
     return setTimeout(r, 0);
-  if ((Be === hn || !Be) && setTimeout)
+  if ((Be === dn || !Be) && setTimeout)
     return Be = setTimeout, setTimeout(r, 0);
   try {
     return Be(r, 0);
@@ -1997,10 +2019,10 @@ function wo(r) {
     }
   }
 }
-function Ca(r) {
+function Ia(r) {
   if (Me === clearTimeout)
     return clearTimeout(r);
-  if ((Me === dn || !Me) && clearTimeout)
+  if ((Me === pn || !Me) && clearTimeout)
     return Me = clearTimeout, clearTimeout(r);
   try {
     return Me(r);
@@ -2013,19 +2035,19 @@ function Ca(r) {
   }
 }
 var $e = [], gt = !1, Qe, Xt = -1;
-function Ia() {
+function xa() {
   !gt || !Qe || (gt = !1, Qe.length ? $e = Qe.concat($e) : Xt = -1, $e.length && bo());
 }
 function bo() {
   if (!gt) {
-    var r = wo(Ia);
+    var r = wo(xa);
     gt = !0;
     for (var e = $e.length; e; ) {
       for (Qe = $e, $e = []; ++Xt < e; )
         Qe && Qe[Xt].run();
       Xt = -1, e = $e.length;
     }
-    Qe = null, gt = !1, Ca(r);
+    Qe = null, gt = !1, Ia(r);
   }
 }
 be.nextTick = function(r) {
@@ -2073,78 +2095,78 @@ be.chdir = function(r) {
 be.umask = function() {
   return 0;
 };
-var xa = _o.exports;
-const ee = /* @__PURE__ */ Oa(xa);
+var Pa = _o.exports;
+const ee = /* @__PURE__ */ Ca(Pa);
 var tt = {};
 (function(r) {
   Object.defineProperties(r, { __esModule: { value: !0 }, [Symbol.toStringTag]: { value: "Module" } });
   var e = {}, t = {};
-  t.byteLength = m, t.toByteArray = R, t.fromByteArray = H;
+  t.byteLength = m, t.toByteArray = R, t.fromByteArray = $;
   for (var n = [], i = [], a = typeof Uint8Array < "u" ? Uint8Array : Array, c = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", p = 0, h = c.length; p < h; ++p)
     n[p] = c[p], i[c.charCodeAt(p)] = p;
   i[45] = 62, i[95] = 63;
-  function y(E) {
-    var T = E.length;
+  function y(_) {
+    var T = _.length;
     if (T % 4 > 0)
       throw new Error("Invalid string. Length must be a multiple of 4");
-    var I = E.indexOf("=");
+    var I = _.indexOf("=");
     I === -1 && (I = T);
     var A = I === T ? 0 : 4 - I % 4;
     return [I, A];
   }
-  function m(E) {
-    var T = y(E), I = T[0], A = T[1];
+  function m(_) {
+    var T = y(_), I = T[0], A = T[1];
     return (I + A) * 3 / 4 - A;
   }
-  function S(E, T, I) {
+  function v(_, T, I) {
     return (T + I) * 3 / 4 - I;
   }
-  function R(E) {
-    var T, I = y(E), A = I[0], B = I[1], C = new a(S(E, A, B)), U = 0, j = B > 0 ? A - 4 : A, Y;
+  function R(_) {
+    var T, I = y(_), A = I[0], L = I[1], O = new a(v(_, A, L)), N = 0, j = L > 0 ? A - 4 : A, Y;
     for (Y = 0; Y < j; Y += 4)
-      T = i[E.charCodeAt(Y)] << 18 | i[E.charCodeAt(Y + 1)] << 12 | i[E.charCodeAt(Y + 2)] << 6 | i[E.charCodeAt(Y + 3)], C[U++] = T >> 16 & 255, C[U++] = T >> 8 & 255, C[U++] = T & 255;
-    return B === 2 && (T = i[E.charCodeAt(Y)] << 2 | i[E.charCodeAt(Y + 1)] >> 4, C[U++] = T & 255), B === 1 && (T = i[E.charCodeAt(Y)] << 10 | i[E.charCodeAt(Y + 1)] << 4 | i[E.charCodeAt(Y + 2)] >> 2, C[U++] = T >> 8 & 255, C[U++] = T & 255), C;
+      T = i[_.charCodeAt(Y)] << 18 | i[_.charCodeAt(Y + 1)] << 12 | i[_.charCodeAt(Y + 2)] << 6 | i[_.charCodeAt(Y + 3)], O[N++] = T >> 16 & 255, O[N++] = T >> 8 & 255, O[N++] = T & 255;
+    return L === 2 && (T = i[_.charCodeAt(Y)] << 2 | i[_.charCodeAt(Y + 1)] >> 4, O[N++] = T & 255), L === 1 && (T = i[_.charCodeAt(Y)] << 10 | i[_.charCodeAt(Y + 1)] << 4 | i[_.charCodeAt(Y + 2)] >> 2, O[N++] = T >> 8 & 255, O[N++] = T & 255), O;
   }
-  function D(E) {
-    return n[E >> 18 & 63] + n[E >> 12 & 63] + n[E >> 6 & 63] + n[E & 63];
+  function B(_) {
+    return n[_ >> 18 & 63] + n[_ >> 12 & 63] + n[_ >> 6 & 63] + n[_ & 63];
   }
-  function P(E, T, I) {
-    for (var A, B = [], C = T; C < I; C += 3)
-      A = (E[C] << 16 & 16711680) + (E[C + 1] << 8 & 65280) + (E[C + 2] & 255), B.push(D(A));
-    return B.join("");
+  function P(_, T, I) {
+    for (var A, L = [], O = T; O < I; O += 3)
+      A = (_[O] << 16 & 16711680) + (_[O + 1] << 8 & 65280) + (_[O + 2] & 255), L.push(B(A));
+    return L.join("");
   }
-  function H(E) {
-    for (var T, I = E.length, A = I % 3, B = [], C = 16383, U = 0, j = I - A; U < j; U += C)
-      B.push(P(E, U, U + C > j ? j : U + C));
-    return A === 1 ? (T = E[I - 1], B.push(
+  function $(_) {
+    for (var T, I = _.length, A = I % 3, L = [], O = 16383, N = 0, j = I - A; N < j; N += O)
+      L.push(P(_, N, N + O > j ? j : N + O));
+    return A === 1 ? (T = _[I - 1], L.push(
       n[T >> 2] + n[T << 4 & 63] + "=="
-    )) : A === 2 && (T = (E[I - 2] << 8) + E[I - 1], B.push(
+    )) : A === 2 && (T = (_[I - 2] << 8) + _[I - 1], L.push(
       n[T >> 10] + n[T >> 4 & 63] + n[T << 2 & 63] + "="
-    )), B.join("");
+    )), L.join("");
   }
-  var F = {};
+  var U = {};
   /*! ieee754. BSD-3-Clause License. Feross Aboukhadijeh <https://feross.org/opensource> */
-  F.read = function(E, T, I, A, B) {
-    var C, U, j = B * 8 - A - 1, Y = (1 << j) - 1, X = Y >> 1, v = -7, Z = I ? B - 1 : 0, te = I ? -1 : 1, oe = E[T + Z];
-    for (Z += te, C = oe & (1 << -v) - 1, oe >>= -v, v += j; v > 0; C = C * 256 + E[T + Z], Z += te, v -= 8)
+  U.read = function(_, T, I, A, L) {
+    var O, N, j = L * 8 - A - 1, Y = (1 << j) - 1, X = Y >> 1, S = -7, Z = I ? L - 1 : 0, te = I ? -1 : 1, oe = _[T + Z];
+    for (Z += te, O = oe & (1 << -S) - 1, oe >>= -S, S += j; S > 0; O = O * 256 + _[T + Z], Z += te, S -= 8)
       ;
-    for (U = C & (1 << -v) - 1, C >>= -v, v += A; v > 0; U = U * 256 + E[T + Z], Z += te, v -= 8)
+    for (N = O & (1 << -S) - 1, O >>= -S, S += A; S > 0; N = N * 256 + _[T + Z], Z += te, S -= 8)
       ;
-    if (C === 0)
-      C = 1 - X;
+    if (O === 0)
+      O = 1 - X;
     else {
-      if (C === Y)
-        return U ? NaN : (oe ? -1 : 1) * (1 / 0);
-      U = U + Math.pow(2, A), C = C - X;
+      if (O === Y)
+        return N ? NaN : (oe ? -1 : 1) * (1 / 0);
+      N = N + Math.pow(2, A), O = O - X;
     }
-    return (oe ? -1 : 1) * U * Math.pow(2, C - A);
-  }, F.write = function(E, T, I, A, B, C) {
-    var U, j, Y, X = C * 8 - B - 1, v = (1 << X) - 1, Z = v >> 1, te = B === 23 ? Math.pow(2, -24) - Math.pow(2, -77) : 0, oe = A ? 0 : C - 1, de = A ? 1 : -1, ye = T < 0 || T === 0 && 1 / T < 0 ? 1 : 0;
-    for (T = Math.abs(T), isNaN(T) || T === 1 / 0 ? (j = isNaN(T) ? 1 : 0, U = v) : (U = Math.floor(Math.log(T) / Math.LN2), T * (Y = Math.pow(2, -U)) < 1 && (U--, Y *= 2), U + Z >= 1 ? T += te / Y : T += te * Math.pow(2, 1 - Z), T * Y >= 2 && (U++, Y /= 2), U + Z >= v ? (j = 0, U = v) : U + Z >= 1 ? (j = (T * Y - 1) * Math.pow(2, B), U = U + Z) : (j = T * Math.pow(2, Z - 1) * Math.pow(2, B), U = 0)); B >= 8; E[I + oe] = j & 255, oe += de, j /= 256, B -= 8)
+    return (oe ? -1 : 1) * N * Math.pow(2, O - A);
+  }, U.write = function(_, T, I, A, L, O) {
+    var N, j, Y, X = O * 8 - L - 1, S = (1 << X) - 1, Z = S >> 1, te = L === 23 ? Math.pow(2, -24) - Math.pow(2, -77) : 0, oe = A ? 0 : O - 1, de = A ? 1 : -1, ye = T < 0 || T === 0 && 1 / T < 0 ? 1 : 0;
+    for (T = Math.abs(T), isNaN(T) || T === 1 / 0 ? (j = isNaN(T) ? 1 : 0, N = S) : (N = Math.floor(Math.log(T) / Math.LN2), T * (Y = Math.pow(2, -N)) < 1 && (N--, Y *= 2), N + Z >= 1 ? T += te / Y : T += te * Math.pow(2, 1 - Z), T * Y >= 2 && (N++, Y /= 2), N + Z >= S ? (j = 0, N = S) : N + Z >= 1 ? (j = (T * Y - 1) * Math.pow(2, L), N = N + Z) : (j = T * Math.pow(2, Z - 1) * Math.pow(2, L), N = 0)); L >= 8; _[I + oe] = j & 255, oe += de, j /= 256, L -= 8)
       ;
-    for (U = U << B | j, X += B; X > 0; E[I + oe] = U & 255, oe += de, U /= 256, X -= 8)
+    for (N = N << L | j, X += L; X > 0; _[I + oe] = N & 255, oe += de, N /= 256, X -= 8)
       ;
-    E[I + oe - de] |= ye * 128;
+    _[I + oe - de] |= ye * 128;
   };
   /*!
    * The buffer module from node.js, for the browser.
@@ -2152,45 +2174,45 @@ var tt = {};
    * @author   Feross Aboukhadijeh <https://feross.org>
    * @license  MIT
    */
-  (function(E) {
-    const T = t, I = F, A = typeof Symbol == "function" && typeof Symbol.for == "function" ? Symbol.for("nodejs.util.inspect.custom") : null;
-    E.Buffer = v, E.SlowBuffer = L, E.INSPECT_MAX_BYTES = 50;
-    const B = 2147483647;
-    E.kMaxLength = B;
-    const { Uint8Array: C, ArrayBuffer: U, SharedArrayBuffer: j } = globalThis;
-    v.TYPED_ARRAY_SUPPORT = Y(), !v.TYPED_ARRAY_SUPPORT && typeof console < "u" && typeof console.error == "function" && console.error(
+  (function(_) {
+    const T = t, I = U, A = typeof Symbol == "function" && typeof Symbol.for == "function" ? Symbol.for("nodejs.util.inspect.custom") : null;
+    _.Buffer = S, _.SlowBuffer = F, _.INSPECT_MAX_BYTES = 50;
+    const L = 2147483647;
+    _.kMaxLength = L;
+    const { Uint8Array: O, ArrayBuffer: N, SharedArrayBuffer: j } = globalThis;
+    S.TYPED_ARRAY_SUPPORT = Y(), !S.TYPED_ARRAY_SUPPORT && typeof console < "u" && typeof console.error == "function" && console.error(
       "This browser lacks typed array (Uint8Array) support which is required by `buffer` v5.x. Use `buffer` v4.x if you require old browser support."
     );
     function Y() {
       try {
-        const l = new C(1), o = { foo: function() {
+        const l = new O(1), o = { foo: function() {
           return 42;
         } };
-        return Object.setPrototypeOf(o, C.prototype), Object.setPrototypeOf(l, o), l.foo() === 42;
+        return Object.setPrototypeOf(o, O.prototype), Object.setPrototypeOf(l, o), l.foo() === 42;
       } catch {
         return !1;
       }
     }
-    Object.defineProperty(v.prototype, "parent", {
+    Object.defineProperty(S.prototype, "parent", {
       enumerable: !0,
       get: function() {
-        if (v.isBuffer(this))
+        if (S.isBuffer(this))
           return this.buffer;
       }
-    }), Object.defineProperty(v.prototype, "offset", {
+    }), Object.defineProperty(S.prototype, "offset", {
       enumerable: !0,
       get: function() {
-        if (v.isBuffer(this))
+        if (S.isBuffer(this))
           return this.byteOffset;
       }
     });
     function X(l) {
-      if (l > B)
+      if (l > L)
         throw new RangeError('The value "' + l + '" is invalid for option "size"');
-      const o = new C(l);
-      return Object.setPrototypeOf(o, v.prototype), o;
+      const o = new O(l);
+      return Object.setPrototypeOf(o, S.prototype), o;
     }
-    function v(l, o, s) {
+    function S(l, o, s) {
       if (typeof l == "number") {
         if (typeof o == "string")
           throw new TypeError(
@@ -2200,17 +2222,17 @@ var tt = {};
       }
       return Z(l, o, s);
     }
-    v.poolSize = 8192;
+    S.poolSize = 8192;
     function Z(l, o, s) {
       if (typeof l == "string")
         return ye(l, o);
-      if (U.isView(l))
+      if (N.isView(l))
         return he(l);
       if (l == null)
         throw new TypeError(
           "The first argument must be one of type string, Buffer, ArrayBuffer, Array, or Array-like Object. Received type " + typeof l
         );
-      if (ke(l, U) || l && ke(l.buffer, U) || typeof j < "u" && (ke(l, j) || l && ke(l.buffer, j)))
+      if (ke(l, N) || l && ke(l.buffer, N) || typeof j < "u" && (ke(l, j) || l && ke(l.buffer, j)))
         return _e(l, o, s);
       if (typeof l == "number")
         throw new TypeError(
@@ -2218,18 +2240,18 @@ var tt = {};
         );
       const u = l.valueOf && l.valueOf();
       if (u != null && u !== l)
-        return v.from(u, o, s);
-      const _ = Se(l);
-      if (_) return _;
+        return S.from(u, o, s);
+      const w = Se(l);
+      if (w) return w;
       if (typeof Symbol < "u" && Symbol.toPrimitive != null && typeof l[Symbol.toPrimitive] == "function")
-        return v.from(l[Symbol.toPrimitive]("string"), o, s);
+        return S.from(l[Symbol.toPrimitive]("string"), o, s);
       throw new TypeError(
         "The first argument must be one of type string, Buffer, ArrayBuffer, Array, or Array-like Object. Received type " + typeof l
       );
     }
-    v.from = function(l, o, s) {
+    S.from = function(l, o, s) {
       return Z(l, o, s);
-    }, Object.setPrototypeOf(v.prototype, C.prototype), Object.setPrototypeOf(v, C);
+    }, Object.setPrototypeOf(S.prototype, O.prototype), Object.setPrototypeOf(S, O);
     function te(l) {
       if (typeof l != "number")
         throw new TypeError('"size" argument must be of type number');
@@ -2239,34 +2261,34 @@ var tt = {};
     function oe(l, o, s) {
       return te(l), l <= 0 ? X(l) : o !== void 0 ? typeof s == "string" ? X(l).fill(o, s) : X(l).fill(o) : X(l);
     }
-    v.alloc = function(l, o, s) {
+    S.alloc = function(l, o, s) {
       return oe(l, o, s);
     };
     function de(l) {
-      return te(l), X(l < 0 ? 0 : O(l) | 0);
+      return te(l), X(l < 0 ? 0 : C(l) | 0);
     }
-    v.allocUnsafe = function(l) {
+    S.allocUnsafe = function(l) {
       return de(l);
-    }, v.allocUnsafeSlow = function(l) {
+    }, S.allocUnsafeSlow = function(l) {
       return de(l);
     };
     function ye(l, o) {
-      if ((typeof o != "string" || o === "") && (o = "utf8"), !v.isEncoding(o))
+      if ((typeof o != "string" || o === "") && (o = "utf8"), !S.isEncoding(o))
         throw new TypeError("Unknown encoding: " + o);
       const s = W(l, o) | 0;
       let u = X(s);
-      const _ = u.write(l, o);
-      return _ !== s && (u = u.slice(0, _)), u;
+      const w = u.write(l, o);
+      return w !== s && (u = u.slice(0, w)), u;
     }
     function ue(l) {
-      const o = l.length < 0 ? 0 : O(l.length) | 0, s = X(o);
+      const o = l.length < 0 ? 0 : C(l.length) | 0, s = X(o);
       for (let u = 0; u < o; u += 1)
         s[u] = l[u] & 255;
       return s;
     }
     function he(l) {
-      if (ke(l, C)) {
-        const o = new C(l);
+      if (ke(l, O)) {
+        const o = new O(l);
         return _e(o.buffer, o.byteOffset, o.byteLength);
       }
       return ue(l);
@@ -2277,11 +2299,11 @@ var tt = {};
       if (l.byteLength < o + (s || 0))
         throw new RangeError('"length" is outside of buffer bounds');
       let u;
-      return o === void 0 && s === void 0 ? u = new C(l) : s === void 0 ? u = new C(l, o) : u = new C(l, o, s), Object.setPrototypeOf(u, v.prototype), u;
+      return o === void 0 && s === void 0 ? u = new O(l) : s === void 0 ? u = new O(l, o) : u = new O(l, o, s), Object.setPrototypeOf(u, S.prototype), u;
     }
     function Se(l) {
-      if (v.isBuffer(l)) {
-        const o = O(l.length) | 0, s = X(o);
+      if (S.isBuffer(l)) {
+        const o = C(l.length) | 0, s = X(o);
         return s.length === 0 || l.copy(s, 0, 0, o), s;
       }
       if (l.length !== void 0)
@@ -2289,30 +2311,30 @@ var tt = {};
       if (l.type === "Buffer" && Array.isArray(l.data))
         return ue(l.data);
     }
-    function O(l) {
-      if (l >= B)
-        throw new RangeError("Attempt to allocate Buffer larger than maximum size: 0x" + B.toString(16) + " bytes");
+    function C(l) {
+      if (l >= L)
+        throw new RangeError("Attempt to allocate Buffer larger than maximum size: 0x" + L.toString(16) + " bytes");
       return l | 0;
     }
-    function L(l) {
-      return +l != l && (l = 0), v.alloc(+l);
+    function F(l) {
+      return +l != l && (l = 0), S.alloc(+l);
     }
-    v.isBuffer = function(o) {
-      return o != null && o._isBuffer === !0 && o !== v.prototype;
-    }, v.compare = function(o, s) {
-      if (ke(o, C) && (o = v.from(o, o.offset, o.byteLength)), ke(s, C) && (s = v.from(s, s.offset, s.byteLength)), !v.isBuffer(o) || !v.isBuffer(s))
+    S.isBuffer = function(o) {
+      return o != null && o._isBuffer === !0 && o !== S.prototype;
+    }, S.compare = function(o, s) {
+      if (ke(o, O) && (o = S.from(o, o.offset, o.byteLength)), ke(s, O) && (s = S.from(s, s.offset, s.byteLength)), !S.isBuffer(o) || !S.isBuffer(s))
         throw new TypeError(
           'The "buf1", "buf2" arguments must be one of type Buffer or Uint8Array'
         );
       if (o === s) return 0;
-      let u = o.length, _ = s.length;
-      for (let x = 0, M = Math.min(u, _); x < M; ++x)
+      let u = o.length, w = s.length;
+      for (let x = 0, M = Math.min(u, w); x < M; ++x)
         if (o[x] !== s[x]) {
-          u = o[x], _ = s[x];
+          u = o[x], w = s[x];
           break;
         }
-      return u < _ ? -1 : _ < u ? 1 : 0;
-    }, v.isEncoding = function(o) {
+      return u < w ? -1 : w < u ? 1 : 0;
+    }, S.isEncoding = function(o) {
       switch (String(o).toLowerCase()) {
         case "hex":
         case "utf8":
@@ -2329,37 +2351,37 @@ var tt = {};
         default:
           return !1;
       }
-    }, v.concat = function(o, s) {
+    }, S.concat = function(o, s) {
       if (!Array.isArray(o))
         throw new TypeError('"list" argument must be an Array of Buffers');
       if (o.length === 0)
-        return v.alloc(0);
+        return S.alloc(0);
       let u;
       if (s === void 0)
         for (s = 0, u = 0; u < o.length; ++u)
           s += o[u].length;
-      const _ = v.allocUnsafe(s);
+      const w = S.allocUnsafe(s);
       let x = 0;
       for (u = 0; u < o.length; ++u) {
         let M = o[u];
-        if (ke(M, C))
-          x + M.length > _.length ? (v.isBuffer(M) || (M = v.from(M)), M.copy(_, x)) : C.prototype.set.call(
-            _,
+        if (ke(M, O))
+          x + M.length > w.length ? (S.isBuffer(M) || (M = S.from(M)), M.copy(w, x)) : O.prototype.set.call(
+            w,
             M,
             x
           );
-        else if (v.isBuffer(M))
-          M.copy(_, x);
+        else if (S.isBuffer(M))
+          M.copy(w, x);
         else
           throw new TypeError('"list" argument must be an Array of Buffers');
         x += M.length;
       }
-      return _;
+      return w;
     };
     function W(l, o) {
-      if (v.isBuffer(l))
+      if (S.isBuffer(l))
         return l.length;
-      if (U.isView(l) || ke(l, U))
+      if (N.isView(l) || ke(l, N))
         return l.byteLength;
       if (typeof l != "string")
         throw new TypeError(
@@ -2367,7 +2389,7 @@ var tt = {};
         );
       const s = l.length, u = arguments.length > 2 && arguments[2] === !0;
       if (!u && s === 0) return 0;
-      let _ = !1;
+      let w = !1;
       for (; ; )
         switch (o) {
           case "ascii":
@@ -2385,14 +2407,14 @@ var tt = {};
           case "hex":
             return s >>> 1;
           case "base64":
-            return Vn(l).length;
+            return Yn(l).length;
           default:
-            if (_)
+            if (w)
               return u ? -1 : Cr(l).length;
-            o = ("" + o).toLowerCase(), _ = !0;
+            o = ("" + o).toLowerCase(), w = !0;
         }
     }
-    v.byteLength = W;
+    S.byteLength = W;
     function J(l, o, s) {
       let u = !1;
       if ((o === void 0 || o < 0) && (o = 0), o > this.length || ((s === void 0 || s > this.length) && (s = this.length), s <= 0) || (s >>>= 0, o >>>= 0, s <= o))
@@ -2408,7 +2430,7 @@ var tt = {};
             return Pe(this, o, s);
           case "latin1":
           case "binary":
-            return N(this, o, s);
+            return D(this, o, s);
           case "base64":
             return V(this, o, s);
           case "ucs2":
@@ -2421,58 +2443,58 @@ var tt = {};
             l = (l + "").toLowerCase(), u = !0;
         }
     }
-    v.prototype._isBuffer = !0;
-    function w(l, o, s) {
+    S.prototype._isBuffer = !0;
+    function b(l, o, s) {
       const u = l[o];
       l[o] = l[s], l[s] = u;
     }
-    v.prototype.swap16 = function() {
+    S.prototype.swap16 = function() {
       const o = this.length;
       if (o % 2 !== 0)
         throw new RangeError("Buffer size must be a multiple of 16-bits");
       for (let s = 0; s < o; s += 2)
-        w(this, s, s + 1);
+        b(this, s, s + 1);
       return this;
-    }, v.prototype.swap32 = function() {
+    }, S.prototype.swap32 = function() {
       const o = this.length;
       if (o % 4 !== 0)
         throw new RangeError("Buffer size must be a multiple of 32-bits");
       for (let s = 0; s < o; s += 4)
-        w(this, s, s + 3), w(this, s + 1, s + 2);
+        b(this, s, s + 3), b(this, s + 1, s + 2);
       return this;
-    }, v.prototype.swap64 = function() {
+    }, S.prototype.swap64 = function() {
       const o = this.length;
       if (o % 8 !== 0)
         throw new RangeError("Buffer size must be a multiple of 64-bits");
       for (let s = 0; s < o; s += 8)
-        w(this, s, s + 7), w(this, s + 1, s + 6), w(this, s + 2, s + 5), w(this, s + 3, s + 4);
+        b(this, s, s + 7), b(this, s + 1, s + 6), b(this, s + 2, s + 5), b(this, s + 3, s + 4);
       return this;
-    }, v.prototype.toString = function() {
+    }, S.prototype.toString = function() {
       const o = this.length;
       return o === 0 ? "" : arguments.length === 0 ? ae(this, 0, o) : J.apply(this, arguments);
-    }, v.prototype.toLocaleString = v.prototype.toString, v.prototype.equals = function(o) {
-      if (!v.isBuffer(o)) throw new TypeError("Argument must be a Buffer");
-      return this === o ? !0 : v.compare(this, o) === 0;
-    }, v.prototype.inspect = function() {
+    }, S.prototype.toLocaleString = S.prototype.toString, S.prototype.equals = function(o) {
+      if (!S.isBuffer(o)) throw new TypeError("Argument must be a Buffer");
+      return this === o ? !0 : S.compare(this, o) === 0;
+    }, S.prototype.inspect = function() {
       let o = "";
-      const s = E.INSPECT_MAX_BYTES;
+      const s = _.INSPECT_MAX_BYTES;
       return o = this.toString("hex", 0, s).replace(/(.{2})/g, "$1 ").trim(), this.length > s && (o += " ... "), "<Buffer " + o + ">";
-    }, A && (v.prototype[A] = v.prototype.inspect), v.prototype.compare = function(o, s, u, _, x) {
-      if (ke(o, C) && (o = v.from(o, o.offset, o.byteLength)), !v.isBuffer(o))
+    }, A && (S.prototype[A] = S.prototype.inspect), S.prototype.compare = function(o, s, u, w, x) {
+      if (ke(o, O) && (o = S.from(o, o.offset, o.byteLength)), !S.isBuffer(o))
         throw new TypeError(
           'The "target" argument must be one of type Buffer or Uint8Array. Received type ' + typeof o
         );
-      if (s === void 0 && (s = 0), u === void 0 && (u = o ? o.length : 0), _ === void 0 && (_ = 0), x === void 0 && (x = this.length), s < 0 || u > o.length || _ < 0 || x > this.length)
+      if (s === void 0 && (s = 0), u === void 0 && (u = o ? o.length : 0), w === void 0 && (w = 0), x === void 0 && (x = this.length), s < 0 || u > o.length || w < 0 || x > this.length)
         throw new RangeError("out of range index");
-      if (_ >= x && s >= u)
+      if (w >= x && s >= u)
         return 0;
-      if (_ >= x)
+      if (w >= x)
         return -1;
       if (s >= u)
         return 1;
-      if (s >>>= 0, u >>>= 0, _ >>>= 0, x >>>= 0, this === o) return 0;
-      let M = x - _, re = u - s;
-      const ge = Math.min(M, re), pe = this.slice(_, x), me = o.slice(s, u);
+      if (s >>>= 0, u >>>= 0, w >>>= 0, x >>>= 0, this === o) return 0;
+      let M = x - w, re = u - s;
+      const ge = Math.min(M, re), pe = this.slice(w, x), me = o.slice(s, u);
       for (let fe = 0; fe < ge; ++fe)
         if (pe[fe] !== me[fe]) {
           M = pe[fe], re = me[fe];
@@ -2480,21 +2502,21 @@ var tt = {};
         }
       return M < re ? -1 : re < M ? 1 : 0;
     };
-    function b(l, o, s, u, _) {
+    function E(l, o, s, u, w) {
       if (l.length === 0) return -1;
-      if (typeof s == "string" ? (u = s, s = 0) : s > 2147483647 ? s = 2147483647 : s < -2147483648 && (s = -2147483648), s = +s, Ir(s) && (s = _ ? 0 : l.length - 1), s < 0 && (s = l.length + s), s >= l.length) {
-        if (_) return -1;
+      if (typeof s == "string" ? (u = s, s = 0) : s > 2147483647 ? s = 2147483647 : s < -2147483648 && (s = -2147483648), s = +s, Ir(s) && (s = w ? 0 : l.length - 1), s < 0 && (s = l.length + s), s >= l.length) {
+        if (w) return -1;
         s = l.length - 1;
       } else if (s < 0)
-        if (_) s = 0;
+        if (w) s = 0;
         else return -1;
-      if (typeof o == "string" && (o = v.from(o, u)), v.isBuffer(o))
-        return o.length === 0 ? -1 : k(l, o, s, u, _);
+      if (typeof o == "string" && (o = S.from(o, u)), S.isBuffer(o))
+        return o.length === 0 ? -1 : k(l, o, s, u, w);
       if (typeof o == "number")
-        return o = o & 255, typeof C.prototype.indexOf == "function" ? _ ? C.prototype.indexOf.call(l, o, s) : C.prototype.lastIndexOf.call(l, o, s) : k(l, [o], s, u, _);
+        return o = o & 255, typeof O.prototype.indexOf == "function" ? w ? O.prototype.indexOf.call(l, o, s) : O.prototype.lastIndexOf.call(l, o, s) : k(l, [o], s, u, w);
       throw new TypeError("val must be string, number or Buffer");
     }
-    function k(l, o, s, u, _) {
+    function k(l, o, s, u, w) {
       let x = 1, M = l.length, re = o.length;
       if (u !== void 0 && (u = String(u).toLowerCase(), u === "ucs2" || u === "ucs-2" || u === "utf16le" || u === "utf-16le")) {
         if (l.length < 2 || o.length < 2)
@@ -2505,7 +2527,7 @@ var tt = {};
         return x === 1 ? me[fe] : me.readUInt16BE(fe * x);
       }
       let pe;
-      if (_) {
+      if (w) {
         let me = -1;
         for (pe = s; pe < M; pe++)
           if (ge(l, pe) === ge(o, me === -1 ? 0 : pe - me)) {
@@ -2524,17 +2546,17 @@ var tt = {};
         }
       return -1;
     }
-    v.prototype.includes = function(o, s, u) {
+    S.prototype.includes = function(o, s, u) {
       return this.indexOf(o, s, u) !== -1;
-    }, v.prototype.indexOf = function(o, s, u) {
-      return b(this, o, s, u, !0);
-    }, v.prototype.lastIndexOf = function(o, s, u) {
-      return b(this, o, s, u, !1);
+    }, S.prototype.indexOf = function(o, s, u) {
+      return E(this, o, s, u, !0);
+    }, S.prototype.lastIndexOf = function(o, s, u) {
+      return E(this, o, s, u, !1);
     };
     function G(l, o, s, u) {
       s = Number(s) || 0;
-      const _ = l.length - s;
-      u ? (u = Number(u), u > _ && (u = _)) : u = _;
+      const w = l.length - s;
+      u ? (u = Number(u), u > w && (u = w)) : u = w;
       const x = o.length;
       u > x / 2 && (u = x / 2);
       let M;
@@ -2552,18 +2574,18 @@ var tt = {};
       return qt(Rs(o), l, s, u);
     }
     function d(l, o, s, u) {
-      return qt(Vn(o), l, s, u);
+      return qt(Yn(o), l, s, u);
     }
-    function $(l, o, s, u) {
+    function H(l, o, s, u) {
       return qt(Os(o, l.length - s), l, s, u);
     }
-    v.prototype.write = function(o, s, u, _) {
+    S.prototype.write = function(o, s, u, w) {
       if (s === void 0)
-        _ = "utf8", u = this.length, s = 0;
+        w = "utf8", u = this.length, s = 0;
       else if (u === void 0 && typeof s == "string")
-        _ = s, u = this.length, s = 0;
+        w = s, u = this.length, s = 0;
       else if (isFinite(s))
-        s = s >>> 0, isFinite(u) ? (u = u >>> 0, _ === void 0 && (_ = "utf8")) : (_ = u, u = void 0);
+        s = s >>> 0, isFinite(u) ? (u = u >>> 0, w === void 0 && (w = "utf8")) : (w = u, u = void 0);
       else
         throw new Error(
           "Buffer.write(string, encoding, offset[, length]) is no longer supported"
@@ -2571,10 +2593,10 @@ var tt = {};
       const x = this.length - s;
       if ((u === void 0 || u > x) && (u = x), o.length > 0 && (u < 0 || s < 0) || s > this.length)
         throw new RangeError("Attempt to write outside buffer bounds");
-      _ || (_ = "utf8");
+      w || (w = "utf8");
       let M = !1;
       for (; ; )
-        switch (_) {
+        switch (w) {
           case "hex":
             return G(this, o, s, u);
           case "utf8":
@@ -2590,12 +2612,12 @@ var tt = {};
           case "ucs-2":
           case "utf16le":
           case "utf-16le":
-            return $(this, o, s, u);
+            return H(this, o, s, u);
           default:
-            if (M) throw new TypeError("Unknown encoding: " + _);
-            _ = ("" + _).toLowerCase(), M = !0;
+            if (M) throw new TypeError("Unknown encoding: " + w);
+            w = ("" + w).toLowerCase(), M = !0;
         }
-    }, v.prototype.toJSON = function() {
+    }, S.prototype.toJSON = function() {
       return {
         type: "Buffer",
         data: Array.prototype.slice.call(this._arr || this, 0)
@@ -2607,27 +2629,27 @@ var tt = {};
     function ae(l, o, s) {
       s = Math.min(l.length, s);
       const u = [];
-      let _ = o;
-      for (; _ < s; ) {
-        const x = l[_];
+      let w = o;
+      for (; w < s; ) {
+        const x = l[w];
         let M = null, re = x > 239 ? 4 : x > 223 ? 3 : x > 191 ? 2 : 1;
-        if (_ + re <= s) {
+        if (w + re <= s) {
           let ge, pe, me, fe;
           switch (re) {
             case 1:
               x < 128 && (M = x);
               break;
             case 2:
-              ge = l[_ + 1], (ge & 192) === 128 && (fe = (x & 31) << 6 | ge & 63, fe > 127 && (M = fe));
+              ge = l[w + 1], (ge & 192) === 128 && (fe = (x & 31) << 6 | ge & 63, fe > 127 && (M = fe));
               break;
             case 3:
-              ge = l[_ + 1], pe = l[_ + 2], (ge & 192) === 128 && (pe & 192) === 128 && (fe = (x & 15) << 12 | (ge & 63) << 6 | pe & 63, fe > 2047 && (fe < 55296 || fe > 57343) && (M = fe));
+              ge = l[w + 1], pe = l[w + 2], (ge & 192) === 128 && (pe & 192) === 128 && (fe = (x & 15) << 12 | (ge & 63) << 6 | pe & 63, fe > 2047 && (fe < 55296 || fe > 57343) && (M = fe));
               break;
             case 4:
-              ge = l[_ + 1], pe = l[_ + 2], me = l[_ + 3], (ge & 192) === 128 && (pe & 192) === 128 && (me & 192) === 128 && (fe = (x & 15) << 18 | (ge & 63) << 12 | (pe & 63) << 6 | me & 63, fe > 65535 && fe < 1114112 && (M = fe));
+              ge = l[w + 1], pe = l[w + 2], me = l[w + 3], (ge & 192) === 128 && (pe & 192) === 128 && (me & 192) === 128 && (fe = (x & 15) << 18 | (ge & 63) << 12 | (pe & 63) << 6 | me & 63, fe > 65535 && fe < 1114112 && (M = fe));
           }
         }
-        M === null ? (M = 65533, re = 1) : M > 65535 && (M -= 65536, u.push(M >>> 10 & 1023 | 55296), M = 56320 | M & 1023), u.push(M), _ += re;
+        M === null ? (M = 65533, re = 1) : M > 65535 && (M -= 65536, u.push(M >>> 10 & 1023 | 55296), M = 56320 | M & 1023), u.push(M), w += re;
       }
       return ce(u);
     }
@@ -2647,131 +2669,131 @@ var tt = {};
     function Pe(l, o, s) {
       let u = "";
       s = Math.min(l.length, s);
-      for (let _ = o; _ < s; ++_)
-        u += String.fromCharCode(l[_] & 127);
+      for (let w = o; w < s; ++w)
+        u += String.fromCharCode(l[w] & 127);
       return u;
     }
-    function N(l, o, s) {
+    function D(l, o, s) {
       let u = "";
       s = Math.min(l.length, s);
-      for (let _ = o; _ < s; ++_)
-        u += String.fromCharCode(l[_]);
+      for (let w = o; w < s; ++w)
+        u += String.fromCharCode(l[w]);
       return u;
     }
     function nt(l, o, s) {
       const u = l.length;
       (!o || o < 0) && (o = 0), (!s || s < 0 || s > u) && (s = u);
-      let _ = "";
+      let w = "";
       for (let x = o; x < s; ++x)
-        _ += Cs[l[x]];
-      return _;
+        w += Cs[l[x]];
+      return w;
     }
     function Wt(l, o, s) {
       const u = l.slice(o, s);
-      let _ = "";
+      let w = "";
       for (let x = 0; x < u.length - 1; x += 2)
-        _ += String.fromCharCode(u[x] + u[x + 1] * 256);
-      return _;
+        w += String.fromCharCode(u[x] + u[x + 1] * 256);
+      return w;
     }
-    v.prototype.slice = function(o, s) {
+    S.prototype.slice = function(o, s) {
       const u = this.length;
       o = ~~o, s = s === void 0 ? u : ~~s, o < 0 ? (o += u, o < 0 && (o = 0)) : o > u && (o = u), s < 0 ? (s += u, s < 0 && (s = 0)) : s > u && (s = u), s < o && (s = o);
-      const _ = this.subarray(o, s);
-      return Object.setPrototypeOf(_, v.prototype), _;
+      const w = this.subarray(o, s);
+      return Object.setPrototypeOf(w, S.prototype), w;
     };
     function we(l, o, s) {
       if (l % 1 !== 0 || l < 0) throw new RangeError("offset is not uint");
       if (l + o > s) throw new RangeError("Trying to access beyond buffer length");
     }
-    v.prototype.readUintLE = v.prototype.readUIntLE = function(o, s, u) {
+    S.prototype.readUintLE = S.prototype.readUIntLE = function(o, s, u) {
       o = o >>> 0, s = s >>> 0, u || we(o, s, this.length);
-      let _ = this[o], x = 1, M = 0;
+      let w = this[o], x = 1, M = 0;
       for (; ++M < s && (x *= 256); )
-        _ += this[o + M] * x;
-      return _;
-    }, v.prototype.readUintBE = v.prototype.readUIntBE = function(o, s, u) {
+        w += this[o + M] * x;
+      return w;
+    }, S.prototype.readUintBE = S.prototype.readUIntBE = function(o, s, u) {
       o = o >>> 0, s = s >>> 0, u || we(o, s, this.length);
-      let _ = this[o + --s], x = 1;
+      let w = this[o + --s], x = 1;
       for (; s > 0 && (x *= 256); )
-        _ += this[o + --s] * x;
-      return _;
-    }, v.prototype.readUint8 = v.prototype.readUInt8 = function(o, s) {
+        w += this[o + --s] * x;
+      return w;
+    }, S.prototype.readUint8 = S.prototype.readUInt8 = function(o, s) {
       return o = o >>> 0, s || we(o, 1, this.length), this[o];
-    }, v.prototype.readUint16LE = v.prototype.readUInt16LE = function(o, s) {
+    }, S.prototype.readUint16LE = S.prototype.readUInt16LE = function(o, s) {
       return o = o >>> 0, s || we(o, 2, this.length), this[o] | this[o + 1] << 8;
-    }, v.prototype.readUint16BE = v.prototype.readUInt16BE = function(o, s) {
+    }, S.prototype.readUint16BE = S.prototype.readUInt16BE = function(o, s) {
       return o = o >>> 0, s || we(o, 2, this.length), this[o] << 8 | this[o + 1];
-    }, v.prototype.readUint32LE = v.prototype.readUInt32LE = function(o, s) {
+    }, S.prototype.readUint32LE = S.prototype.readUInt32LE = function(o, s) {
       return o = o >>> 0, s || we(o, 4, this.length), (this[o] | this[o + 1] << 8 | this[o + 2] << 16) + this[o + 3] * 16777216;
-    }, v.prototype.readUint32BE = v.prototype.readUInt32BE = function(o, s) {
+    }, S.prototype.readUint32BE = S.prototype.readUInt32BE = function(o, s) {
       return o = o >>> 0, s || we(o, 4, this.length), this[o] * 16777216 + (this[o + 1] << 16 | this[o + 2] << 8 | this[o + 3]);
-    }, v.prototype.readBigUInt64LE = Ve(function(o) {
+    }, S.prototype.readBigUInt64LE = Ve(function(o) {
       o = o >>> 0, at(o, "offset");
       const s = this[o], u = this[o + 7];
       (s === void 0 || u === void 0) && Rt(o, this.length - 8);
-      const _ = s + this[++o] * 2 ** 8 + this[++o] * 2 ** 16 + this[++o] * 2 ** 24, x = this[++o] + this[++o] * 2 ** 8 + this[++o] * 2 ** 16 + u * 2 ** 24;
-      return BigInt(_) + (BigInt(x) << BigInt(32));
-    }), v.prototype.readBigUInt64BE = Ve(function(o) {
+      const w = s + this[++o] * 2 ** 8 + this[++o] * 2 ** 16 + this[++o] * 2 ** 24, x = this[++o] + this[++o] * 2 ** 8 + this[++o] * 2 ** 16 + u * 2 ** 24;
+      return BigInt(w) + (BigInt(x) << BigInt(32));
+    }), S.prototype.readBigUInt64BE = Ve(function(o) {
       o = o >>> 0, at(o, "offset");
       const s = this[o], u = this[o + 7];
       (s === void 0 || u === void 0) && Rt(o, this.length - 8);
-      const _ = s * 2 ** 24 + this[++o] * 2 ** 16 + this[++o] * 2 ** 8 + this[++o], x = this[++o] * 2 ** 24 + this[++o] * 2 ** 16 + this[++o] * 2 ** 8 + u;
-      return (BigInt(_) << BigInt(32)) + BigInt(x);
-    }), v.prototype.readIntLE = function(o, s, u) {
+      const w = s * 2 ** 24 + this[++o] * 2 ** 16 + this[++o] * 2 ** 8 + this[++o], x = this[++o] * 2 ** 24 + this[++o] * 2 ** 16 + this[++o] * 2 ** 8 + u;
+      return (BigInt(w) << BigInt(32)) + BigInt(x);
+    }), S.prototype.readIntLE = function(o, s, u) {
       o = o >>> 0, s = s >>> 0, u || we(o, s, this.length);
-      let _ = this[o], x = 1, M = 0;
+      let w = this[o], x = 1, M = 0;
       for (; ++M < s && (x *= 256); )
-        _ += this[o + M] * x;
-      return x *= 128, _ >= x && (_ -= Math.pow(2, 8 * s)), _;
-    }, v.prototype.readIntBE = function(o, s, u) {
+        w += this[o + M] * x;
+      return x *= 128, w >= x && (w -= Math.pow(2, 8 * s)), w;
+    }, S.prototype.readIntBE = function(o, s, u) {
       o = o >>> 0, s = s >>> 0, u || we(o, s, this.length);
-      let _ = s, x = 1, M = this[o + --_];
-      for (; _ > 0 && (x *= 256); )
-        M += this[o + --_] * x;
+      let w = s, x = 1, M = this[o + --w];
+      for (; w > 0 && (x *= 256); )
+        M += this[o + --w] * x;
       return x *= 128, M >= x && (M -= Math.pow(2, 8 * s)), M;
-    }, v.prototype.readInt8 = function(o, s) {
+    }, S.prototype.readInt8 = function(o, s) {
       return o = o >>> 0, s || we(o, 1, this.length), this[o] & 128 ? (255 - this[o] + 1) * -1 : this[o];
-    }, v.prototype.readInt16LE = function(o, s) {
+    }, S.prototype.readInt16LE = function(o, s) {
       o = o >>> 0, s || we(o, 2, this.length);
       const u = this[o] | this[o + 1] << 8;
       return u & 32768 ? u | 4294901760 : u;
-    }, v.prototype.readInt16BE = function(o, s) {
+    }, S.prototype.readInt16BE = function(o, s) {
       o = o >>> 0, s || we(o, 2, this.length);
       const u = this[o + 1] | this[o] << 8;
       return u & 32768 ? u | 4294901760 : u;
-    }, v.prototype.readInt32LE = function(o, s) {
+    }, S.prototype.readInt32LE = function(o, s) {
       return o = o >>> 0, s || we(o, 4, this.length), this[o] | this[o + 1] << 8 | this[o + 2] << 16 | this[o + 3] << 24;
-    }, v.prototype.readInt32BE = function(o, s) {
+    }, S.prototype.readInt32BE = function(o, s) {
       return o = o >>> 0, s || we(o, 4, this.length), this[o] << 24 | this[o + 1] << 16 | this[o + 2] << 8 | this[o + 3];
-    }, v.prototype.readBigInt64LE = Ve(function(o) {
+    }, S.prototype.readBigInt64LE = Ve(function(o) {
       o = o >>> 0, at(o, "offset");
       const s = this[o], u = this[o + 7];
       (s === void 0 || u === void 0) && Rt(o, this.length - 8);
-      const _ = this[o + 4] + this[o + 5] * 2 ** 8 + this[o + 6] * 2 ** 16 + (u << 24);
-      return (BigInt(_) << BigInt(32)) + BigInt(s + this[++o] * 2 ** 8 + this[++o] * 2 ** 16 + this[++o] * 2 ** 24);
-    }), v.prototype.readBigInt64BE = Ve(function(o) {
+      const w = this[o + 4] + this[o + 5] * 2 ** 8 + this[o + 6] * 2 ** 16 + (u << 24);
+      return (BigInt(w) << BigInt(32)) + BigInt(s + this[++o] * 2 ** 8 + this[++o] * 2 ** 16 + this[++o] * 2 ** 24);
+    }), S.prototype.readBigInt64BE = Ve(function(o) {
       o = o >>> 0, at(o, "offset");
       const s = this[o], u = this[o + 7];
       (s === void 0 || u === void 0) && Rt(o, this.length - 8);
-      const _ = (s << 24) + // Overflow
+      const w = (s << 24) + // Overflow
       this[++o] * 2 ** 16 + this[++o] * 2 ** 8 + this[++o];
-      return (BigInt(_) << BigInt(32)) + BigInt(this[++o] * 2 ** 24 + this[++o] * 2 ** 16 + this[++o] * 2 ** 8 + u);
-    }), v.prototype.readFloatLE = function(o, s) {
+      return (BigInt(w) << BigInt(32)) + BigInt(this[++o] * 2 ** 24 + this[++o] * 2 ** 16 + this[++o] * 2 ** 8 + u);
+    }), S.prototype.readFloatLE = function(o, s) {
       return o = o >>> 0, s || we(o, 4, this.length), I.read(this, o, !0, 23, 4);
-    }, v.prototype.readFloatBE = function(o, s) {
+    }, S.prototype.readFloatBE = function(o, s) {
       return o = o >>> 0, s || we(o, 4, this.length), I.read(this, o, !1, 23, 4);
-    }, v.prototype.readDoubleLE = function(o, s) {
+    }, S.prototype.readDoubleLE = function(o, s) {
       return o = o >>> 0, s || we(o, 8, this.length), I.read(this, o, !0, 52, 8);
-    }, v.prototype.readDoubleBE = function(o, s) {
+    }, S.prototype.readDoubleBE = function(o, s) {
       return o = o >>> 0, s || we(o, 8, this.length), I.read(this, o, !1, 52, 8);
     };
-    function Ee(l, o, s, u, _, x) {
-      if (!v.isBuffer(l)) throw new TypeError('"buffer" argument must be a Buffer instance');
-      if (o > _ || o < x) throw new RangeError('"value" argument is out of bounds');
+    function Ee(l, o, s, u, w, x) {
+      if (!S.isBuffer(l)) throw new TypeError('"buffer" argument must be a Buffer instance');
+      if (o > w || o < x) throw new RangeError('"value" argument is out of bounds');
       if (s + u > l.length) throw new RangeError("Index out of range");
     }
-    v.prototype.writeUintLE = v.prototype.writeUIntLE = function(o, s, u, _) {
-      if (o = +o, s = s >>> 0, u = u >>> 0, !_) {
+    S.prototype.writeUintLE = S.prototype.writeUIntLE = function(o, s, u, w) {
+      if (o = +o, s = s >>> 0, u = u >>> 0, !w) {
         const re = Math.pow(2, 8 * u) - 1;
         Ee(this, o, s, u, re, 0);
       }
@@ -2779,8 +2801,8 @@ var tt = {};
       for (this[s] = o & 255; ++M < u && (x *= 256); )
         this[s + M] = o / x & 255;
       return s + u;
-    }, v.prototype.writeUintBE = v.prototype.writeUIntBE = function(o, s, u, _) {
-      if (o = +o, s = s >>> 0, u = u >>> 0, !_) {
+    }, S.prototype.writeUintBE = S.prototype.writeUIntBE = function(o, s, u, w) {
+      if (o = +o, s = s >>> 0, u = u >>> 0, !w) {
         const re = Math.pow(2, 8 * u) - 1;
         Ee(this, o, s, u, re, 0);
       }
@@ -2788,37 +2810,37 @@ var tt = {};
       for (this[s + x] = o & 255; --x >= 0 && (M *= 256); )
         this[s + x] = o / M & 255;
       return s + u;
-    }, v.prototype.writeUint8 = v.prototype.writeUInt8 = function(o, s, u) {
+    }, S.prototype.writeUint8 = S.prototype.writeUInt8 = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 1, 255, 0), this[s] = o & 255, s + 1;
-    }, v.prototype.writeUint16LE = v.prototype.writeUInt16LE = function(o, s, u) {
+    }, S.prototype.writeUint16LE = S.prototype.writeUInt16LE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 2, 65535, 0), this[s] = o & 255, this[s + 1] = o >>> 8, s + 2;
-    }, v.prototype.writeUint16BE = v.prototype.writeUInt16BE = function(o, s, u) {
+    }, S.prototype.writeUint16BE = S.prototype.writeUInt16BE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 2, 65535, 0), this[s] = o >>> 8, this[s + 1] = o & 255, s + 2;
-    }, v.prototype.writeUint32LE = v.prototype.writeUInt32LE = function(o, s, u) {
+    }, S.prototype.writeUint32LE = S.prototype.writeUInt32LE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 4, 4294967295, 0), this[s + 3] = o >>> 24, this[s + 2] = o >>> 16, this[s + 1] = o >>> 8, this[s] = o & 255, s + 4;
-    }, v.prototype.writeUint32BE = v.prototype.writeUInt32BE = function(o, s, u) {
+    }, S.prototype.writeUint32BE = S.prototype.writeUInt32BE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 4, 4294967295, 0), this[s] = o >>> 24, this[s + 1] = o >>> 16, this[s + 2] = o >>> 8, this[s + 3] = o & 255, s + 4;
     };
-    function it(l, o, s, u, _) {
-      zn(o, u, _, l, s, 7);
+    function it(l, o, s, u, w) {
+      Vn(o, u, w, l, s, 7);
       let x = Number(o & BigInt(4294967295));
       l[s++] = x, x = x >> 8, l[s++] = x, x = x >> 8, l[s++] = x, x = x >> 8, l[s++] = x;
       let M = Number(o >> BigInt(32) & BigInt(4294967295));
       return l[s++] = M, M = M >> 8, l[s++] = M, M = M >> 8, l[s++] = M, M = M >> 8, l[s++] = M, s;
     }
-    function ot(l, o, s, u, _) {
-      zn(o, u, _, l, s, 7);
+    function ot(l, o, s, u, w) {
+      Vn(o, u, w, l, s, 7);
       let x = Number(o & BigInt(4294967295));
       l[s + 7] = x, x = x >> 8, l[s + 6] = x, x = x >> 8, l[s + 5] = x, x = x >> 8, l[s + 4] = x;
       let M = Number(o >> BigInt(32) & BigInt(4294967295));
       return l[s + 3] = M, M = M >> 8, l[s + 2] = M, M = M >> 8, l[s + 1] = M, M = M >> 8, l[s] = M, s + 8;
     }
-    v.prototype.writeBigUInt64LE = Ve(function(o, s = 0) {
+    S.prototype.writeBigUInt64LE = Ve(function(o, s = 0) {
       return it(this, o, s, BigInt(0), BigInt("0xffffffffffffffff"));
-    }), v.prototype.writeBigUInt64BE = Ve(function(o, s = 0) {
+    }), S.prototype.writeBigUInt64BE = Ve(function(o, s = 0) {
       return ot(this, o, s, BigInt(0), BigInt("0xffffffffffffffff"));
-    }), v.prototype.writeIntLE = function(o, s, u, _) {
-      if (o = +o, s = s >>> 0, !_) {
+    }), S.prototype.writeIntLE = function(o, s, u, w) {
+      if (o = +o, s = s >>> 0, !w) {
         const ge = Math.pow(2, 8 * u - 1);
         Ee(this, o, s, u, ge - 1, -ge);
       }
@@ -2826,8 +2848,8 @@ var tt = {};
       for (this[s] = o & 255; ++x < u && (M *= 256); )
         o < 0 && re === 0 && this[s + x - 1] !== 0 && (re = 1), this[s + x] = (o / M >> 0) - re & 255;
       return s + u;
-    }, v.prototype.writeIntBE = function(o, s, u, _) {
-      if (o = +o, s = s >>> 0, !_) {
+    }, S.prototype.writeIntBE = function(o, s, u, w) {
+      if (o = +o, s = s >>> 0, !w) {
         const ge = Math.pow(2, 8 * u - 1);
         Ee(this, o, s, u, ge - 1, -ge);
       }
@@ -2835,63 +2857,63 @@ var tt = {};
       for (this[s + x] = o & 255; --x >= 0 && (M *= 256); )
         o < 0 && re === 0 && this[s + x + 1] !== 0 && (re = 1), this[s + x] = (o / M >> 0) - re & 255;
       return s + u;
-    }, v.prototype.writeInt8 = function(o, s, u) {
+    }, S.prototype.writeInt8 = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 1, 127, -128), o < 0 && (o = 255 + o + 1), this[s] = o & 255, s + 1;
-    }, v.prototype.writeInt16LE = function(o, s, u) {
+    }, S.prototype.writeInt16LE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 2, 32767, -32768), this[s] = o & 255, this[s + 1] = o >>> 8, s + 2;
-    }, v.prototype.writeInt16BE = function(o, s, u) {
+    }, S.prototype.writeInt16BE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 2, 32767, -32768), this[s] = o >>> 8, this[s + 1] = o & 255, s + 2;
-    }, v.prototype.writeInt32LE = function(o, s, u) {
+    }, S.prototype.writeInt32LE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 4, 2147483647, -2147483648), this[s] = o & 255, this[s + 1] = o >>> 8, this[s + 2] = o >>> 16, this[s + 3] = o >>> 24, s + 4;
-    }, v.prototype.writeInt32BE = function(o, s, u) {
+    }, S.prototype.writeInt32BE = function(o, s, u) {
       return o = +o, s = s >>> 0, u || Ee(this, o, s, 4, 2147483647, -2147483648), o < 0 && (o = 4294967295 + o + 1), this[s] = o >>> 24, this[s + 1] = o >>> 16, this[s + 2] = o >>> 8, this[s + 3] = o & 255, s + 4;
-    }, v.prototype.writeBigInt64LE = Ve(function(o, s = 0) {
+    }, S.prototype.writeBigInt64LE = Ve(function(o, s = 0) {
       return it(this, o, s, -BigInt("0x8000000000000000"), BigInt("0x7fffffffffffffff"));
-    }), v.prototype.writeBigInt64BE = Ve(function(o, s = 0) {
+    }), S.prototype.writeBigInt64BE = Ve(function(o, s = 0) {
       return ot(this, o, s, -BigInt("0x8000000000000000"), BigInt("0x7fffffffffffffff"));
     });
-    function ze(l, o, s, u, _, x) {
+    function ze(l, o, s, u, w, x) {
       if (s + u > l.length) throw new RangeError("Index out of range");
       if (s < 0) throw new RangeError("Index out of range");
     }
-    function De(l, o, s, u, _) {
-      return o = +o, s = s >>> 0, _ || ze(l, o, s, 4), I.write(l, o, s, u, 23, 4), s + 4;
+    function De(l, o, s, u, w) {
+      return o = +o, s = s >>> 0, w || ze(l, o, s, 4), I.write(l, o, s, u, 23, 4), s + 4;
     }
-    v.prototype.writeFloatLE = function(o, s, u) {
+    S.prototype.writeFloatLE = function(o, s, u) {
       return De(this, o, s, !0, u);
-    }, v.prototype.writeFloatBE = function(o, s, u) {
+    }, S.prototype.writeFloatBE = function(o, s, u) {
       return De(this, o, s, !1, u);
     };
-    function Ne(l, o, s, u, _) {
-      return o = +o, s = s >>> 0, _ || ze(l, o, s, 8), I.write(l, o, s, u, 52, 8), s + 8;
+    function Ne(l, o, s, u, w) {
+      return o = +o, s = s >>> 0, w || ze(l, o, s, 8), I.write(l, o, s, u, 52, 8), s + 8;
     }
-    v.prototype.writeDoubleLE = function(o, s, u) {
+    S.prototype.writeDoubleLE = function(o, s, u) {
       return Ne(this, o, s, !0, u);
-    }, v.prototype.writeDoubleBE = function(o, s, u) {
+    }, S.prototype.writeDoubleBE = function(o, s, u) {
       return Ne(this, o, s, !1, u);
-    }, v.prototype.copy = function(o, s, u, _) {
-      if (!v.isBuffer(o)) throw new TypeError("argument should be a Buffer");
-      if (u || (u = 0), !_ && _ !== 0 && (_ = this.length), s >= o.length && (s = o.length), s || (s = 0), _ > 0 && _ < u && (_ = u), _ === u || o.length === 0 || this.length === 0) return 0;
+    }, S.prototype.copy = function(o, s, u, w) {
+      if (!S.isBuffer(o)) throw new TypeError("argument should be a Buffer");
+      if (u || (u = 0), !w && w !== 0 && (w = this.length), s >= o.length && (s = o.length), s || (s = 0), w > 0 && w < u && (w = u), w === u || o.length === 0 || this.length === 0) return 0;
       if (s < 0)
         throw new RangeError("targetStart out of bounds");
       if (u < 0 || u >= this.length) throw new RangeError("Index out of range");
-      if (_ < 0) throw new RangeError("sourceEnd out of bounds");
-      _ > this.length && (_ = this.length), o.length - s < _ - u && (_ = o.length - s + u);
-      const x = _ - u;
-      return this === o && typeof C.prototype.copyWithin == "function" ? this.copyWithin(s, u, _) : C.prototype.set.call(
+      if (w < 0) throw new RangeError("sourceEnd out of bounds");
+      w > this.length && (w = this.length), o.length - s < w - u && (w = o.length - s + u);
+      const x = w - u;
+      return this === o && typeof O.prototype.copyWithin == "function" ? this.copyWithin(s, u, w) : O.prototype.set.call(
         o,
-        this.subarray(u, _),
+        this.subarray(u, w),
         s
       ), x;
-    }, v.prototype.fill = function(o, s, u, _) {
+    }, S.prototype.fill = function(o, s, u, w) {
       if (typeof o == "string") {
-        if (typeof s == "string" ? (_ = s, s = 0, u = this.length) : typeof u == "string" && (_ = u, u = this.length), _ !== void 0 && typeof _ != "string")
+        if (typeof s == "string" ? (w = s, s = 0, u = this.length) : typeof u == "string" && (w = u, u = this.length), w !== void 0 && typeof w != "string")
           throw new TypeError("encoding must be a string");
-        if (typeof _ == "string" && !v.isEncoding(_))
-          throw new TypeError("Unknown encoding: " + _);
+        if (typeof w == "string" && !S.isEncoding(w))
+          throw new TypeError("Unknown encoding: " + w);
         if (o.length === 1) {
           const M = o.charCodeAt(0);
-          (_ === "utf8" && M < 128 || _ === "latin1") && (o = M);
+          (w === "utf8" && M < 128 || w === "latin1") && (o = M);
         }
       } else typeof o == "number" ? o = o & 255 : typeof o == "boolean" && (o = Number(o));
       if (s < 0 || this.length < s || this.length < u)
@@ -2904,7 +2926,7 @@ var tt = {};
         for (x = s; x < u; ++x)
           this[x] = o;
       else {
-        const M = v.isBuffer(o) ? o : v.from(o, _), re = M.length;
+        const M = S.isBuffer(o) ? o : S.from(o, w), re = M.length;
         if (re === 0)
           throw new TypeError('The value "' + o + '" is invalid for argument "value"');
         for (x = 0; x < u - s; ++x)
@@ -2925,11 +2947,11 @@ var tt = {};
         get code() {
           return l;
         }
-        set code(_) {
+        set code(w) {
           Object.defineProperty(this, "code", {
             configurable: !0,
             enumerable: !0,
-            value: _,
+            value: w,
             writable: !0
           });
         }
@@ -2953,12 +2975,12 @@ var tt = {};
     ), Or(
       "ERR_OUT_OF_RANGE",
       function(l, o, s) {
-        let u = `The value of "${l}" is out of range.`, _ = s;
-        return Number.isInteger(s) && Math.abs(s) > 2 ** 32 ? _ = Gn(String(s)) : typeof s == "bigint" && (_ = String(s), (s > BigInt(2) ** BigInt(32) || s < -(BigInt(2) ** BigInt(32))) && (_ = Gn(_)), _ += "n"), u += ` It must be ${o}. Received ${_}`, u;
+        let u = `The value of "${l}" is out of range.`, w = s;
+        return Number.isInteger(s) && Math.abs(s) > 2 ** 32 ? w = zn(String(s)) : typeof s == "bigint" && (w = String(s), (s > BigInt(2) ** BigInt(32) || s < -(BigInt(2) ** BigInt(32))) && (w = zn(w)), w += "n"), u += ` It must be ${o}. Received ${w}`, u;
       },
       RangeError
     );
-    function Gn(l) {
+    function zn(l) {
       let o = "", s = l.length;
       const u = l[0] === "-" ? 1 : 0;
       for (; s >= u + 4; s -= 3)
@@ -2968,13 +2990,13 @@ var tt = {};
     function Ss(l, o, s) {
       at(o, "offset"), (l[o] === void 0 || l[o + s] === void 0) && Rt(o, l.length - (s + 1));
     }
-    function zn(l, o, s, u, _, x) {
+    function Vn(l, o, s, u, w, x) {
       if (l > s || l < o) {
         const M = typeof o == "bigint" ? "n" : "";
         let re;
         throw o === 0 || o === BigInt(0) ? re = `>= 0${M} and < 2${M} ** ${(x + 1) * 8}${M}` : re = `>= -(2${M} ** ${(x + 1) * 8 - 1}${M}) and < 2 ** ${(x + 1) * 8 - 1}${M}`, new st.ERR_OUT_OF_RANGE("value", re, l);
       }
-      Ss(u, _, x);
+      Ss(u, w, x);
     }
     function at(l, o) {
       if (typeof l != "number")
@@ -2998,11 +3020,11 @@ var tt = {};
       o = o || 1 / 0;
       let s;
       const u = l.length;
-      let _ = null;
+      let w = null;
       const x = [];
       for (let M = 0; M < u; ++M) {
         if (s = l.charCodeAt(M), s > 55295 && s < 57344) {
-          if (!_) {
+          if (!w) {
             if (s > 56319) {
               (o -= 3) > -1 && x.push(239, 191, 189);
               continue;
@@ -3010,16 +3032,16 @@ var tt = {};
               (o -= 3) > -1 && x.push(239, 191, 189);
               continue;
             }
-            _ = s;
+            w = s;
             continue;
           }
           if (s < 56320) {
-            (o -= 3) > -1 && x.push(239, 191, 189), _ = s;
+            (o -= 3) > -1 && x.push(239, 191, 189), w = s;
             continue;
           }
-          s = (_ - 55296 << 10 | s - 56320) + 65536;
-        } else _ && (o -= 3) > -1 && x.push(239, 191, 189);
-        if (_ = null, s < 128) {
+          s = (w - 55296 << 10 | s - 56320) + 65536;
+        } else w && (o -= 3) > -1 && x.push(239, 191, 189);
+        if (w = null, s < 128) {
           if ((o -= 1) < 0) break;
           x.push(s);
         } else if (s < 2048) {
@@ -3055,20 +3077,20 @@ var tt = {};
       return o;
     }
     function Os(l, o) {
-      let s, u, _;
+      let s, u, w;
       const x = [];
       for (let M = 0; M < l.length && !((o -= 2) < 0); ++M)
-        s = l.charCodeAt(M), u = s >> 8, _ = s % 256, x.push(_), x.push(u);
+        s = l.charCodeAt(M), u = s >> 8, w = s % 256, x.push(w), x.push(u);
       return x;
     }
-    function Vn(l) {
+    function Yn(l) {
       return T.toByteArray(As(l));
     }
     function qt(l, o, s, u) {
-      let _;
-      for (_ = 0; _ < u && !(_ + s >= o.length || _ >= l.length); ++_)
-        o[_ + s] = l[_];
-      return _;
+      let w;
+      for (w = 0; w < u && !(w + s >= o.length || w >= l.length); ++w)
+        o[w + s] = l[w];
+      return w;
     }
     function ke(l, o) {
       return l instanceof o || l != null && l.constructor != null && l.constructor.name != null && l.constructor.name === o.name;
@@ -3080,8 +3102,8 @@ var tt = {};
       const l = "0123456789abcdef", o = new Array(256);
       for (let s = 0; s < 16; ++s) {
         const u = s * 16;
-        for (let _ = 0; _ < 16; ++_)
-          o[u + _] = l[s] + l[_];
+        for (let w = 0; w < 16; ++w)
+          o[u + w] = l[s] + l[w];
       }
       return o;
     }();
@@ -3096,30 +3118,30 @@ var tt = {};
   r.Blob = e.Blob, r.BlobOptions = e.BlobOptions, r.Buffer = e.Buffer, r.File = e.File, r.FileOptions = e.FileOptions, r.INSPECT_MAX_BYTES = e.INSPECT_MAX_BYTES, r.SlowBuffer = e.SlowBuffer, r.TranscodeEncoding = e.TranscodeEncoding, r.atob = e.atob, r.btoa = e.btoa, r.constants = e.constants, r.default = g, r.isAscii = e.isAscii, r.isUtf8 = e.isUtf8, r.kMaxLength = e.kMaxLength, r.kStringMaxLength = e.kStringMaxLength, r.resolveObjectURL = e.resolveObjectURL, r.transcode = e.transcode;
 })(tt);
 const Ae = /* @__PURE__ */ mo(tt);
-var pn = { exports: {} }, Lr, si;
-function Pa() {
+var yn = { exports: {} }, Lr, si;
+function ka() {
   if (si) return Lr;
   si = 1;
   var r = 1e3, e = r * 60, t = e * 60, n = t * 24, i = n * 7, a = n * 365.25;
-  Lr = function(m, S) {
-    S = S || {};
+  Lr = function(m, v) {
+    v = v || {};
     var R = typeof m;
     if (R === "string" && m.length > 0)
       return c(m);
     if (R === "number" && isFinite(m))
-      return S.long ? h(m) : p(m);
+      return v.long ? h(m) : p(m);
     throw new Error(
       "val is not a non-empty string or a valid number. val=" + JSON.stringify(m)
     );
   };
   function c(m) {
     if (m = String(m), !(m.length > 100)) {
-      var S = /^(-?(?:\d+)?\.?\d+) *(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)?$/i.exec(
+      var v = /^(-?(?:\d+)?\.?\d+) *(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)?$/i.exec(
         m
       );
-      if (S) {
-        var R = parseFloat(S[1]), D = (S[2] || "ms").toLowerCase();
-        switch (D) {
+      if (v) {
+        var R = parseFloat(v[1]), B = (v[2] || "ms").toLowerCase();
+        switch (B) {
           case "years":
           case "year":
           case "yrs":
@@ -3165,95 +3187,95 @@ function Pa() {
     }
   }
   function p(m) {
-    var S = Math.abs(m);
-    return S >= n ? Math.round(m / n) + "d" : S >= t ? Math.round(m / t) + "h" : S >= e ? Math.round(m / e) + "m" : S >= r ? Math.round(m / r) + "s" : m + "ms";
+    var v = Math.abs(m);
+    return v >= n ? Math.round(m / n) + "d" : v >= t ? Math.round(m / t) + "h" : v >= e ? Math.round(m / e) + "m" : v >= r ? Math.round(m / r) + "s" : m + "ms";
   }
   function h(m) {
-    var S = Math.abs(m);
-    return S >= n ? y(m, S, n, "day") : S >= t ? y(m, S, t, "hour") : S >= e ? y(m, S, e, "minute") : S >= r ? y(m, S, r, "second") : m + " ms";
+    var v = Math.abs(m);
+    return v >= n ? y(m, v, n, "day") : v >= t ? y(m, v, t, "hour") : v >= e ? y(m, v, e, "minute") : v >= r ? y(m, v, r, "second") : m + " ms";
   }
-  function y(m, S, R, D) {
-    var P = S >= R * 1.5;
-    return Math.round(m / R) + " " + D + (P ? "s" : "");
+  function y(m, v, R, B) {
+    var P = v >= R * 1.5;
+    return Math.round(m / R) + " " + B + (P ? "s" : "");
   }
   return Lr;
 }
-function ka(r) {
-  t.debug = t, t.default = t, t.coerce = h, t.disable = c, t.enable = i, t.enabled = p, t.humanize = Pa(), t.destroy = y, Object.keys(r).forEach((m) => {
+function Fa(r) {
+  t.debug = t, t.default = t, t.coerce = h, t.disable = c, t.enable = i, t.enabled = p, t.humanize = ka(), t.destroy = y, Object.keys(r).forEach((m) => {
     t[m] = r[m];
   }), t.names = [], t.skips = [], t.formatters = {};
   function e(m) {
-    let S = 0;
+    let v = 0;
     for (let R = 0; R < m.length; R++)
-      S = (S << 5) - S + m.charCodeAt(R), S |= 0;
-    return t.colors[Math.abs(S) % t.colors.length];
+      v = (v << 5) - v + m.charCodeAt(R), v |= 0;
+    return t.colors[Math.abs(v) % t.colors.length];
   }
   t.selectColor = e;
   function t(m) {
-    let S, R = null, D, P;
-    function H(...F) {
-      if (!H.enabled)
+    let v, R = null, B, P;
+    function $(...U) {
+      if (!$.enabled)
         return;
-      const g = H, E = Number(/* @__PURE__ */ new Date()), T = E - (S || E);
-      g.diff = T, g.prev = S, g.curr = E, S = E, F[0] = t.coerce(F[0]), typeof F[0] != "string" && F.unshift("%O");
+      const g = $, _ = Number(/* @__PURE__ */ new Date()), T = _ - (v || _);
+      g.diff = T, g.prev = v, g.curr = _, v = _, U[0] = t.coerce(U[0]), typeof U[0] != "string" && U.unshift("%O");
       let I = 0;
-      F[0] = F[0].replace(/%([a-zA-Z%])/g, (B, C) => {
-        if (B === "%%")
+      U[0] = U[0].replace(/%([a-zA-Z%])/g, (L, O) => {
+        if (L === "%%")
           return "%";
         I++;
-        const U = t.formatters[C];
-        if (typeof U == "function") {
-          const j = F[I];
-          B = U.call(g, j), F.splice(I, 1), I--;
+        const N = t.formatters[O];
+        if (typeof N == "function") {
+          const j = U[I];
+          L = N.call(g, j), U.splice(I, 1), I--;
         }
-        return B;
-      }), t.formatArgs.call(g, F), (g.log || t.log).apply(g, F);
+        return L;
+      }), t.formatArgs.call(g, U), (g.log || t.log).apply(g, U);
     }
-    return H.namespace = m, H.useColors = t.useColors(), H.color = t.selectColor(m), H.extend = n, H.destroy = t.destroy, Object.defineProperty(H, "enabled", {
+    return $.namespace = m, $.useColors = t.useColors(), $.color = t.selectColor(m), $.extend = n, $.destroy = t.destroy, Object.defineProperty($, "enabled", {
       enumerable: !0,
       configurable: !1,
-      get: () => R !== null ? R : (D !== t.namespaces && (D = t.namespaces, P = t.enabled(m)), P),
-      set: (F) => {
-        R = F;
+      get: () => R !== null ? R : (B !== t.namespaces && (B = t.namespaces, P = t.enabled(m)), P),
+      set: (U) => {
+        R = U;
       }
-    }), typeof t.init == "function" && t.init(H), H;
+    }), typeof t.init == "function" && t.init($), $;
   }
-  function n(m, S) {
-    const R = t(this.namespace + (typeof S > "u" ? ":" : S) + m);
+  function n(m, v) {
+    const R = t(this.namespace + (typeof v > "u" ? ":" : v) + m);
     return R.log = this.log, R;
   }
   function i(m) {
     t.save(m), t.namespaces = m, t.names = [], t.skips = [];
-    const S = (typeof m == "string" ? m : "").trim().replace(/\s+/g, ",").split(",").filter(Boolean);
-    for (const R of S)
+    const v = (typeof m == "string" ? m : "").trim().replace(/\s+/g, ",").split(",").filter(Boolean);
+    for (const R of v)
       R[0] === "-" ? t.skips.push(R.slice(1)) : t.names.push(R);
   }
-  function a(m, S) {
-    let R = 0, D = 0, P = -1, H = 0;
+  function a(m, v) {
+    let R = 0, B = 0, P = -1, $ = 0;
     for (; R < m.length; )
-      if (D < S.length && (S[D] === m[R] || S[D] === "*"))
-        S[D] === "*" ? (P = D, H = R, D++) : (R++, D++);
+      if (B < v.length && (v[B] === m[R] || v[B] === "*"))
+        v[B] === "*" ? (P = B, $ = R, B++) : (R++, B++);
       else if (P !== -1)
-        D = P + 1, H++, R = H;
+        B = P + 1, $++, R = $;
       else
         return !1;
-    for (; D < S.length && S[D] === "*"; )
-      D++;
-    return D === S.length;
+    for (; B < v.length && v[B] === "*"; )
+      B++;
+    return B === v.length;
   }
   function c() {
     const m = [
       ...t.names,
-      ...t.skips.map((S) => "-" + S)
+      ...t.skips.map((v) => "-" + v)
     ].join(",");
     return t.enable(""), m;
   }
   function p(m) {
-    for (const S of t.skips)
-      if (a(m, S))
+    for (const v of t.skips)
+      if (a(m, v))
         return !1;
-    for (const S of t.names)
-      if (a(m, S))
+    for (const v of t.names)
+      if (a(m, v))
         return !0;
     return !1;
   }
@@ -3265,7 +3287,7 @@ function ka(r) {
   }
   return t.enable(t.load()), t;
 }
-var Fa = ka;
+var La = Fa;
 (function(r, e) {
   e.formatArgs = n, e.save = i, e.load = a, e.useColors = t, e.storage = c(), e.destroy = /* @__PURE__ */ (() => {
     let h = !1;
@@ -3367,10 +3389,10 @@ var Fa = ka;
       return;
     const y = "color: " + this.color;
     h.splice(1, 0, y, "color: inherit");
-    let m = 0, S = 0;
+    let m = 0, v = 0;
     h[0].replace(/%[a-zA-Z%]/g, (R) => {
-      R !== "%%" && (m++, R === "%c" && (S = m));
-    }), h.splice(S, 0, y);
+      R !== "%%" && (m++, R === "%c" && (v = m));
+    }), h.splice(v, 0, y);
   }
   e.log = console.debug || console.log || (() => {
   });
@@ -3394,7 +3416,7 @@ var Fa = ka;
     } catch {
     }
   }
-  r.exports = Fa(e);
+  r.exports = La(e);
   const { formatters: p } = r.exports;
   p.j = function(h) {
     try {
@@ -3403,8 +3425,8 @@ var Fa = ka;
       return "[UnexpectedJSONParseError]: " + y.message;
     }
   };
-})(pn, pn.exports);
-var mr = pn.exports, Pn = { exports: {} }, mt = typeof Reflect == "object" ? Reflect : null, ai = mt && typeof mt.apply == "function" ? mt.apply : function(e, t, n) {
+})(yn, yn.exports);
+var mr = yn.exports, kn = { exports: {} }, mt = typeof Reflect == "object" ? Reflect : null, ai = mt && typeof mt.apply == "function" ? mt.apply : function(e, t, n) {
   return Function.prototype.apply.call(e, t, n);
 }, Zt;
 mt && typeof mt.ownKeys == "function" ? Zt = mt.ownKeys : Object.getOwnPropertySymbols ? Zt = function(e) {
@@ -3412,7 +3434,7 @@ mt && typeof mt.ownKeys == "function" ? Zt = mt.ownKeys : Object.getOwnPropertyS
 } : Zt = function(e) {
   return Object.getOwnPropertyNames(e);
 };
-function La(r) {
+function Ba(r) {
   console && console.warn && console.warn(r);
 }
 var vo = Number.isNaN || function(e) {
@@ -3421,8 +3443,8 @@ var vo = Number.isNaN || function(e) {
 function le() {
   le.init.call(this);
 }
-Pn.exports = le;
-Pn.exports.once = Na;
+kn.exports = le;
+kn.exports.once = Ua;
 le.EventEmitter = le;
 le.prototype._events = void 0;
 le.prototype._eventsCount = 0;
@@ -3492,7 +3514,7 @@ function To(r, e, t, n) {
   else if (typeof c == "function" ? c = a[e] = n ? [t, c] : [c, t] : n ? c.unshift(t) : c.push(t), i = So(r), i > 0 && c.length > i && !c.warned) {
     c.warned = !0;
     var p = new Error("Possible EventEmitter memory leak detected. " + c.length + " " + String(e) + " listeners added. Use emitter.setMaxListeners() to increase limit");
-    p.name = "MaxListenersExceededWarning", p.emitter = r, p.type = e, p.count = c.length, La(p);
+    p.name = "MaxListenersExceededWarning", p.emitter = r, p.type = e, p.count = c.length, Ba(p);
   }
   return r;
 }
@@ -3503,12 +3525,12 @@ le.prototype.on = le.prototype.addListener;
 le.prototype.prependListener = function(e, t) {
   return To(this, e, t, !0);
 };
-function Ba() {
+function Ma() {
   if (!this.fired)
     return this.target.removeListener(this.type, this.wrapFn), this.fired = !0, arguments.length === 0 ? this.listener.call(this.target) : this.listener.apply(this.target, arguments);
 }
 function Ao(r, e, t) {
-  var n = { fired: !1, wrapFn: void 0, target: r, type: e, listener: t }, i = Ba.bind(n);
+  var n = { fired: !1, wrapFn: void 0, target: r, type: e, listener: t }, i = Ma.bind(n);
   return i.listener = t, n.wrapFn = i, i;
 }
 le.prototype.once = function(e, t) {
@@ -3533,7 +3555,7 @@ le.prototype.removeListener = function(e, t) {
       }
     if (a < 0)
       return this;
-    a === 0 ? n.shift() : Ma(n, a), n.length === 1 && (i[e] = n[0]), i.removeListener !== void 0 && this.emit("removeListener", e, p || t);
+    a === 0 ? n.shift() : Da(n, a), n.length === 1 && (i[e] = n[0]), i.removeListener !== void 0 && this.emit("removeListener", e, p || t);
   }
   return this;
 };
@@ -3562,7 +3584,7 @@ function Ro(r, e, t) {
   if (n === void 0)
     return [];
   var i = n[e];
-  return i === void 0 ? [] : typeof i == "function" ? t ? [i.listener || i] : [i] : t ? Da(i) : Co(i, i.length);
+  return i === void 0 ? [] : typeof i == "function" ? t ? [i.listener || i] : [i] : t ? Na(i) : Co(i, i.length);
 }
 le.prototype.listeners = function(e) {
   return Ro(this, e, !0);
@@ -3593,17 +3615,17 @@ function Co(r, e) {
     t[n] = r[n];
   return t;
 }
-function Ma(r, e) {
+function Da(r, e) {
   for (; e + 1 < r.length; e++)
     r[e] = r[e + 1];
   r.pop();
 }
-function Da(r) {
+function Na(r) {
   for (var e = new Array(r.length), t = 0; t < e.length; ++t)
     e[t] = r[t].listener || r[t];
   return e;
 }
-function Na(r, e) {
+function Ua(r, e) {
   return new Promise(function(t, n) {
     function i(c) {
       r.removeListener(e, a), n(c);
@@ -3611,10 +3633,10 @@ function Na(r, e) {
     function a() {
       typeof r.removeListener == "function" && r.removeListener("error", i), t([].slice.call(arguments));
     }
-    Io(r, e, a, { once: !0 }), e !== "error" && Ua(r, i, { once: !0 });
+    Io(r, e, a, { once: !0 }), e !== "error" && ja(r, i, { once: !0 });
   });
 }
-function Ua(r, e, t) {
+function ja(r, e, t) {
   typeof r.on == "function" && Io(r, "error", e, t);
 }
 function Io(r, e, t, n) {
@@ -3627,7 +3649,7 @@ function Io(r, e, t, n) {
   else
     throw new TypeError('The "emitter" argument must be of type EventEmitter. Received type ' + typeof r);
 }
-var wr = Pn.exports, kn = { exports: {} }, ja = xo;
+var wr = kn.exports, Fn = { exports: {} }, $a = xo;
 function xo(r, e) {
   if (r && e) return xo(r)(e);
   if (typeof r != "function")
@@ -3644,9 +3666,9 @@ function xo(r, e) {
     }), a;
   }
 }
-var Po = ja;
-kn.exports = Po(Qt);
-kn.exports.strict = Po(ko);
+var Po = $a;
+Fn.exports = Po(Qt);
+Fn.exports.strict = Po(ko);
 Qt.proto = Qt(function() {
   Object.defineProperty(Function.prototype, "once", {
     value: function() {
@@ -3674,23 +3696,23 @@ function ko(r) {
   }, t = r.name || "Function wrapped with `once`";
   return e.onceError = t + " shouldn't be called more than once", e.called = !1, e;
 }
-var $a = kn.exports;
+var Ha = Fn.exports;
 /*! queue-microtask. MIT License. Feross Aboukhadijeh <https://feross.org/opensource> */
 let li;
 var br = typeof queueMicrotask == "function" ? queueMicrotask.bind(typeof window < "u" ? window : xe) : (r) => (li || (li = Promise.resolve())).then(r).catch((e) => setTimeout(() => {
   throw e;
 }, 0));
 /*! run-parallel. MIT License. Feross Aboukhadijeh <https://feross.org/opensource> */
-var Ha = qa;
-const Wa = br;
-function qa(r, e) {
+var Wa = Ga;
+const qa = br;
+function Ga(r, e) {
   let t, n, i, a = !0;
   Array.isArray(r) ? (t = [], n = r.length) : (i = Object.keys(r), t = {}, n = i.length);
   function c(h) {
     function y() {
       e && e(h, t), e = null;
     }
-    a ? Wa(y) : y();
+    a ? qa(y) : y();
   }
   function p(h, y, m) {
     t[h] = m, (--n === 0 || y) && c(y);
@@ -3700,12 +3722,12 @@ function qa(r, e) {
       p(h, y, m);
     });
   }) : r.forEach(function(h, y) {
-    h(function(m, S) {
-      p(y, m, S);
+    h(function(m, v) {
+      p(y, m, v);
     });
   }) : c(null), a = !1;
 }
-var Ga = function() {
+var za = function() {
   if (typeof globalThis > "u") return null;
   var e = {
     RTCPeerConnection: globalThis.RTCPeerConnection || globalThis.mozRTCPeerConnection || globalThis.webkitRTCPeerConnection,
@@ -3713,7 +3735,7 @@ var Ga = function() {
     RTCIceCandidate: globalThis.RTCIceCandidate || globalThis.mozRTCIceCandidate || globalThis.webkitRTCIceCandidate
   };
   return e.RTCPeerConnection ? e : null;
-}, yn = { exports: {} }, gn = { exports: {} };
+}, gn = { exports: {} }, mn = { exports: {} };
 /*! safe-buffer. MIT License. Feross Aboukhadijeh <https://feross.org/opensource> */
 (function(r, e) {
   var t = tt, n = t.Buffer;
@@ -3743,17 +3765,17 @@ var Ga = function() {
       throw new TypeError("Argument must be a number");
     return t.SlowBuffer(c);
   };
-})(gn, gn.exports);
-var Fo = gn.exports, Br = 65536, za = 4294967295;
-function Va() {
+})(mn, mn.exports);
+var Fo = mn.exports, Br = 65536, Va = 4294967295;
+function Ya() {
   throw new Error(`Secure random number generation is not supported by this browser.
 Use Chrome, Firefox or Internet Explorer 11`);
 }
-var Ya = Fo.Buffer, lr = xe.crypto || xe.msCrypto;
-lr && lr.getRandomValues ? yn.exports = Ka : yn.exports = Va;
-function Ka(r, e) {
-  if (r > za) throw new RangeError("requested too many random bytes");
-  var t = Ya.allocUnsafe(r);
+var Ka = Fo.Buffer, lr = xe.crypto || xe.msCrypto;
+lr && lr.getRandomValues ? gn.exports = Ja : gn.exports = Ya;
+function Ja(r, e) {
+  if (r > Va) throw new RangeError("requested too many random bytes");
+  var t = Ka.allocUnsafe(r);
   if (r > 0)
     if (r > Br)
       for (var n = 0; n < r; n += Br)
@@ -3764,7 +3786,7 @@ function Ka(r, e) {
     e(null, t);
   }) : t;
 }
-var Fn = yn.exports, mn = { exports: {} }, Lo = wr.EventEmitter, Ln = {}, Bo = {}, Mo = function() {
+var Ln = gn.exports, _n = { exports: {} }, Lo = wr.EventEmitter, Bn = {}, Bo = {}, Mo = function() {
   if (typeof Symbol != "function" || typeof Object.getOwnPropertySymbols != "function")
     return !1;
   if (typeof Symbol.iterator == "symbol")
@@ -3790,13 +3812,13 @@ var Fn = yn.exports, mn = { exports: {} }, Lo = wr.EventEmitter, Ln = {}, Bo = {
       return !1;
   }
   return !0;
-}, Ja = Mo, Er = function() {
-  return Ja() && !!Symbol.toStringTag;
-}, Do = Object, Xa = Error, Za = EvalError, Qa = RangeError, ec = ReferenceError, No = SyntaxError, Nt = TypeError, tc = URIError, rc = Math.abs, nc = Math.floor, ic = Math.max, oc = Math.min, sc = Math.pow, ac = Math.round, cc = Number.isNaN || function(e) {
+}, Xa = Mo, Er = function() {
+  return Xa() && !!Symbol.toStringTag;
+}, Do = Object, Za = Error, Qa = EvalError, ec = RangeError, tc = ReferenceError, No = SyntaxError, Nt = TypeError, rc = URIError, nc = Math.abs, ic = Math.floor, oc = Math.max, sc = Math.min, ac = Math.pow, cc = Math.round, lc = Number.isNaN || function(e) {
   return e !== e;
-}, lc = cc, fc = function(e) {
-  return lc(e) || e === 0 ? e : e < 0 ? -1 : 1;
-}, uc = Object.getOwnPropertyDescriptor, er = uc;
+}, fc = lc, uc = function(e) {
+  return fc(e) || e === 0 ? e : e < 0 ? -1 : 1;
+}, hc = Object.getOwnPropertyDescriptor, er = hc;
 if (er)
   try {
     er([], "length");
@@ -3811,7 +3833,7 @@ if (tr)
     tr = !1;
   }
 var vr = tr, Mr, fi;
-function hc() {
+function dc() {
   if (fi) return Mr;
   fi = 1;
   var r = typeof Symbol < "u" && Symbol, e = Mo;
@@ -3819,25 +3841,25 @@ function hc() {
     return typeof r != "function" || typeof Symbol != "function" || typeof r("foo") != "symbol" || typeof Symbol("bar") != "symbol" ? !1 : e();
   }, Mr;
 }
-var Uo = typeof Reflect < "u" && Reflect.getPrototypeOf || null, dc = Do, jo = dc.getPrototypeOf || null, pc = "Function.prototype.bind called on incompatible ", yc = Object.prototype.toString, gc = Math.max, mc = "[object Function]", ui = function(e, t) {
+var Uo = typeof Reflect < "u" && Reflect.getPrototypeOf || null, pc = Do, jo = pc.getPrototypeOf || null, yc = "Function.prototype.bind called on incompatible ", gc = Object.prototype.toString, mc = Math.max, _c = "[object Function]", ui = function(e, t) {
   for (var n = [], i = 0; i < e.length; i += 1)
     n[i] = e[i];
   for (var a = 0; a < t.length; a += 1)
     n[a + e.length] = t[a];
   return n;
-}, _c = function(e, t) {
+}, wc = function(e, t) {
   for (var n = [], i = t, a = 0; i < e.length; i += 1, a += 1)
     n[a] = e[i];
   return n;
-}, wc = function(r, e) {
+}, bc = function(r, e) {
   for (var t = "", n = 0; n < r.length; n += 1)
     t += r[n], n + 1 < r.length && (t += e);
   return t;
-}, bc = function(e) {
+}, Ec = function(e) {
   var t = this;
-  if (typeof t != "function" || yc.apply(t) !== mc)
-    throw new TypeError(pc + t);
-  for (var n = _c(arguments, 1), i, a = function() {
+  if (typeof t != "function" || gc.apply(t) !== _c)
+    throw new TypeError(yc + t);
+  for (var n = wc(arguments, 1), i, a = function() {
     if (this instanceof i) {
       var m = t.apply(
         this,
@@ -3849,19 +3871,19 @@ var Uo = typeof Reflect < "u" && Reflect.getPrototypeOf || null, dc = Do, jo = d
       e,
       ui(n, arguments)
     );
-  }, c = gc(0, t.length - n.length), p = [], h = 0; h < c; h++)
+  }, c = mc(0, t.length - n.length), p = [], h = 0; h < c; h++)
     p[h] = "$" + h;
-  if (i = Function("binder", "return function (" + wc(p, ",") + "){ return binder.apply(this,arguments); }")(a), t.prototype) {
+  if (i = Function("binder", "return function (" + bc(p, ",") + "){ return binder.apply(this,arguments); }")(a), t.prototype) {
     var y = function() {
     };
     y.prototype = t.prototype, i.prototype = new y(), y.prototype = null;
   }
   return i;
-}, Ec = bc, Ut = Function.prototype.bind || Ec, Bn = Function.prototype.call, Mn = Function.prototype.apply, vc = typeof Reflect < "u" && Reflect && Reflect.apply, Sc = Ut, Tc = Mn, Ac = Bn, Rc = vc, $o = Rc || Sc.call(Ac, Tc), Oc = Ut, Cc = Nt, Ic = Bn, xc = $o, Dn = function(e) {
+}, vc = Ec, Ut = Function.prototype.bind || vc, Mn = Function.prototype.call, Dn = Function.prototype.apply, Sc = typeof Reflect < "u" && Reflect && Reflect.apply, Tc = Ut, Ac = Dn, Rc = Mn, Oc = Sc, $o = Oc || Tc.call(Rc, Ac), Cc = Ut, Ic = Nt, xc = Mn, Pc = $o, Nn = function(e) {
   if (e.length < 1 || typeof e[0] != "function")
-    throw new Cc("a function is required");
-  return xc(Oc, Ic, e);
-}, Pc = Dn, hi = St, Ho;
+    throw new Ic("a function is required");
+  return Pc(Cc, xc, e);
+}, kc = Nn, hi = St, Ho;
 try {
   Ho = /** @type {{ __proto__?: typeof Array.prototype }} */
   [].__proto__ === Array.prototype;
@@ -3873,12 +3895,12 @@ var Dr = !!Ho && hi && hi(
   Object.prototype,
   /** @type {keyof typeof Object.prototype} */
   "__proto__"
-), Wo = Object, di = Wo.getPrototypeOf, kc = Dr && typeof Dr.get == "function" ? Pc([Dr.get]) : typeof di == "function" ? (
+), Wo = Object, di = Wo.getPrototypeOf, Fc = Dr && typeof Dr.get == "function" ? kc([Dr.get]) : typeof di == "function" ? (
   /** @type {import('./get')} */
   function(e) {
     return di(e == null ? e : Wo(e));
   }
-) : !1, pi = Uo, yi = jo, gi = kc, Nn = pi ? function(e) {
+) : !1, pi = Uo, yi = jo, gi = Fc, Un = pi ? function(e) {
   return pi(e);
 } : yi ? function(e) {
   if (!e || typeof e != "object" && typeof e != "function")
@@ -3886,14 +3908,14 @@ var Dr = !!Ho && hi && hi(
   return yi(e);
 } : gi ? function(e) {
   return gi(e);
-} : null, Fc = Function.prototype.call, Lc = Object.prototype.hasOwnProperty, Bc = Ut, qo = Bc.call(Fc, Lc), ne, Mc = Do, Dc = Xa, Nc = Za, Uc = Qa, jc = ec, bt = No, _t = Nt, $c = tc, Hc = rc, Wc = nc, qc = ic, Gc = oc, zc = sc, Vc = ac, Yc = fc, Go = Function, Nr = function(r) {
+} : null, Lc = Function.prototype.call, Bc = Object.prototype.hasOwnProperty, Mc = Ut, qo = Mc.call(Lc, Bc), ne, Dc = Do, Nc = Za, Uc = Qa, jc = ec, $c = tc, bt = No, _t = Nt, Hc = rc, Wc = nc, qc = ic, Gc = oc, zc = sc, Vc = ac, Yc = cc, Kc = uc, Go = Function, Nr = function(r) {
   try {
     return Go('"use strict"; return (' + r + ").constructor;")();
   } catch {
   }
-}, Mt = St, Kc = vr, Ur = function() {
+}, Mt = St, Jc = vr, Ur = function() {
   throw new _t();
-}, Jc = Mt ? function() {
+}, Xc = Mt ? function() {
   try {
     return arguments.callee, Ur;
   } catch {
@@ -3903,7 +3925,7 @@ var Dr = !!Ho && hi && hi(
       return Ur;
     }
   }
-}() : Ur, lt = hc()(), ve = Nn, Xc = jo, Zc = Uo, zo = Mn, jt = Bn, pt = {}, Qc = typeof Uint8Array > "u" || !ve ? ne : ve(Uint8Array), et = {
+}() : Ur, lt = dc()(), ve = Un, Zc = jo, Qc = Uo, zo = Dn, jt = Mn, pt = {}, el = typeof Uint8Array > "u" || !ve ? ne : ve(Uint8Array), et = {
   __proto__: null,
   "%AggregateError%": typeof AggregateError > "u" ? ne : AggregateError,
   "%Array%": Array,
@@ -3925,10 +3947,10 @@ var Dr = !!Ho && hi && hi(
   "%decodeURIComponent%": decodeURIComponent,
   "%encodeURI%": encodeURI,
   "%encodeURIComponent%": encodeURIComponent,
-  "%Error%": Dc,
+  "%Error%": Nc,
   "%eval%": eval,
   // eslint-disable-line no-eval
-  "%EvalError%": Nc,
+  "%EvalError%": Uc,
   "%Float16Array%": typeof Float16Array > "u" ? ne : Float16Array,
   "%Float32Array%": typeof Float32Array > "u" ? ne : Float32Array,
   "%Float64Array%": typeof Float64Array > "u" ? ne : Float64Array,
@@ -3946,14 +3968,14 @@ var Dr = !!Ho && hi && hi(
   "%MapIteratorPrototype%": typeof Map > "u" || !lt || !ve ? ne : ve((/* @__PURE__ */ new Map())[Symbol.iterator]()),
   "%Math%": Math,
   "%Number%": Number,
-  "%Object%": Mc,
+  "%Object%": Dc,
   "%Object.getOwnPropertyDescriptor%": Mt,
   "%parseFloat%": parseFloat,
   "%parseInt%": parseInt,
   "%Promise%": typeof Promise > "u" ? ne : Promise,
   "%Proxy%": typeof Proxy > "u" ? ne : Proxy,
-  "%RangeError%": Uc,
-  "%ReferenceError%": jc,
+  "%RangeError%": jc,
+  "%ReferenceError%": $c,
   "%Reflect%": typeof Reflect > "u" ? ne : Reflect,
   "%RegExp%": RegExp,
   "%Set%": typeof Set > "u" ? ne : Set,
@@ -3963,38 +3985,38 @@ var Dr = !!Ho && hi && hi(
   "%StringIteratorPrototype%": lt && ve ? ve(""[Symbol.iterator]()) : ne,
   "%Symbol%": lt ? Symbol : ne,
   "%SyntaxError%": bt,
-  "%ThrowTypeError%": Jc,
-  "%TypedArray%": Qc,
+  "%ThrowTypeError%": Xc,
+  "%TypedArray%": el,
   "%TypeError%": _t,
   "%Uint8Array%": typeof Uint8Array > "u" ? ne : Uint8Array,
   "%Uint8ClampedArray%": typeof Uint8ClampedArray > "u" ? ne : Uint8ClampedArray,
   "%Uint16Array%": typeof Uint16Array > "u" ? ne : Uint16Array,
   "%Uint32Array%": typeof Uint32Array > "u" ? ne : Uint32Array,
-  "%URIError%": $c,
+  "%URIError%": Hc,
   "%WeakMap%": typeof WeakMap > "u" ? ne : WeakMap,
   "%WeakRef%": typeof WeakRef > "u" ? ne : WeakRef,
   "%WeakSet%": typeof WeakSet > "u" ? ne : WeakSet,
   "%Function.prototype.call%": jt,
   "%Function.prototype.apply%": zo,
-  "%Object.defineProperty%": Kc,
-  "%Object.getPrototypeOf%": Xc,
-  "%Math.abs%": Hc,
-  "%Math.floor%": Wc,
-  "%Math.max%": qc,
-  "%Math.min%": Gc,
-  "%Math.pow%": zc,
-  "%Math.round%": Vc,
-  "%Math.sign%": Yc,
-  "%Reflect.getPrototypeOf%": Zc
+  "%Object.defineProperty%": Jc,
+  "%Object.getPrototypeOf%": Zc,
+  "%Math.abs%": Wc,
+  "%Math.floor%": qc,
+  "%Math.max%": Gc,
+  "%Math.min%": zc,
+  "%Math.pow%": Vc,
+  "%Math.round%": Yc,
+  "%Math.sign%": Kc,
+  "%Reflect.getPrototypeOf%": Qc
 };
 if (ve)
   try {
     null.error;
   } catch (r) {
-    var el = ve(ve(r));
-    et["%Error.prototype%"] = el;
+    var tl = ve(ve(r));
+    et["%Error.prototype%"] = tl;
   }
-var tl = function r(e) {
+var rl = function r(e) {
   var t;
   if (e === "%AsyncFunction%")
     t = Nr("async function () {}");
@@ -4063,21 +4085,21 @@ var tl = function r(e) {
   "%URIErrorPrototype%": ["URIError", "prototype"],
   "%WeakMapPrototype%": ["WeakMap", "prototype"],
   "%WeakSetPrototype%": ["WeakSet", "prototype"]
-}, $t = Ut, fr = qo, rl = $t.call(jt, Array.prototype.concat), nl = $t.call(zo, Array.prototype.splice), _i = $t.call(jt, String.prototype.replace), ur = $t.call(jt, String.prototype.slice), il = $t.call(jt, RegExp.prototype.exec), ol = /[^%.[\]]+|\[(?:(-?\d+(?:\.\d+)?)|(["'])((?:(?!\2)[^\\]|\\.)*?)\2)\]|(?=(?:\.|\[\])(?:\.|\[\]|%$))/g, sl = /\\(\\)?/g, al = function(e) {
+}, $t = Ut, fr = qo, nl = $t.call(jt, Array.prototype.concat), il = $t.call(zo, Array.prototype.splice), _i = $t.call(jt, String.prototype.replace), ur = $t.call(jt, String.prototype.slice), ol = $t.call(jt, RegExp.prototype.exec), sl = /[^%.[\]]+|\[(?:(-?\d+(?:\.\d+)?)|(["'])((?:(?!\2)[^\\]|\\.)*?)\2)\]|(?=(?:\.|\[\])(?:\.|\[\]|%$))/g, al = /\\(\\)?/g, cl = function(e) {
   var t = ur(e, 0, 1), n = ur(e, -1);
   if (t === "%" && n !== "%")
     throw new bt("invalid intrinsic syntax, expected closing `%`");
   if (n === "%" && t !== "%")
     throw new bt("invalid intrinsic syntax, expected opening `%`");
   var i = [];
-  return _i(e, ol, function(a, c, p, h) {
-    i[i.length] = p ? _i(h, sl, "$1") : c || a;
+  return _i(e, sl, function(a, c, p, h) {
+    i[i.length] = p ? _i(h, al, "$1") : c || a;
   }), i;
-}, cl = function(e, t) {
+}, ll = function(e, t) {
   var n = e, i;
   if (fr(mi, n) && (i = mi[n], n = "%" + i[0] + "%"), fr(et, n)) {
     var a = et[n];
-    if (a === pt && (a = tl(n)), typeof a > "u" && !t)
+    if (a === pt && (a = rl(n)), typeof a > "u" && !t)
       throw new _t("intrinsic " + e + " exists, but is not available. Please file an issue!");
     return {
       alias: i,
@@ -4091,15 +4113,15 @@ var tl = function r(e) {
     throw new _t("intrinsic name must be a non-empty string");
   if (arguments.length > 1 && typeof t != "boolean")
     throw new _t('"allowMissing" argument must be a boolean');
-  if (il(/^%?[^%]*%?$/, e) === null)
+  if (ol(/^%?[^%]*%?$/, e) === null)
     throw new bt("`%` may not be present anywhere but at the beginning and end of the intrinsic name");
-  var n = al(e), i = n.length > 0 ? n[0] : "", a = cl("%" + i + "%", t), c = a.name, p = a.value, h = !1, y = a.alias;
-  y && (i = y[0], nl(n, rl([0, 1], y)));
-  for (var m = 1, S = !0; m < n.length; m += 1) {
-    var R = n[m], D = ur(R, 0, 1), P = ur(R, -1);
-    if ((D === '"' || D === "'" || D === "`" || P === '"' || P === "'" || P === "`") && D !== P)
+  var n = cl(e), i = n.length > 0 ? n[0] : "", a = ll("%" + i + "%", t), c = a.name, p = a.value, h = !1, y = a.alias;
+  y && (i = y[0], il(n, nl([0, 1], y)));
+  for (var m = 1, v = !0; m < n.length; m += 1) {
+    var R = n[m], B = ur(R, 0, 1), P = ur(R, -1);
+    if ((B === '"' || B === "'" || B === "`" || P === '"' || P === "'" || P === "`") && B !== P)
       throw new bt("property names with quotes must have matching quotes");
-    if ((R === "constructor" || !S) && (h = !0), i += "." + R, c = "%" + i + "%", fr(et, c))
+    if ((R === "constructor" || !v) && (h = !0), i += "." + R, c = "%" + i + "%", fr(et, c))
       p = et[c];
     else if (p != null) {
       if (!(R in p)) {
@@ -4108,54 +4130,54 @@ var tl = function r(e) {
         return;
       }
       if (Mt && m + 1 >= n.length) {
-        var H = Mt(p, R);
-        S = !!H, S && "get" in H && !("originalValue" in H.get) ? p = H.get : p = p[R];
+        var $ = Mt(p, R);
+        v = !!$, v && "get" in $ && !("originalValue" in $.get) ? p = $.get : p = p[R];
       } else
-        S = fr(p, R), p = p[R];
-      S && !h && (et[c] = p);
+        v = fr(p, R), p = p[R];
+      v && !h && (et[c] = p);
     }
   }
   return p;
-}, Yo = Vo, Ko = Dn, ll = Ko([Yo("%String.prototype.indexOf%")]), Ht = function(e, t) {
+}, Yo = Vo, Ko = Nn, fl = Ko([Yo("%String.prototype.indexOf%")]), Ht = function(e, t) {
   var n = (
     /** @type {(this: unknown, ...args: unknown[]) => unknown} */
     Yo(e, !!t)
   );
-  return typeof n == "function" && ll(e, ".prototype.") > -1 ? Ko(
+  return typeof n == "function" && fl(e, ".prototype.") > -1 ? Ko(
     /** @type {const} */
     [n]
   ) : n;
-}, fl = Er(), ul = Ht, _n = ul("Object.prototype.toString"), Sr = function(e) {
-  return fl && e && typeof e == "object" && Symbol.toStringTag in e ? !1 : _n(e) === "[object Arguments]";
+}, ul = Er(), hl = Ht, wn = hl("Object.prototype.toString"), Sr = function(e) {
+  return ul && e && typeof e == "object" && Symbol.toStringTag in e ? !1 : wn(e) === "[object Arguments]";
 }, Jo = function(e) {
-  return Sr(e) ? !0 : e !== null && typeof e == "object" && "length" in e && typeof e.length == "number" && e.length >= 0 && _n(e) !== "[object Array]" && "callee" in e && _n(e.callee) === "[object Function]";
-}, hl = function() {
+  return Sr(e) ? !0 : e !== null && typeof e == "object" && "length" in e && typeof e.length == "number" && e.length >= 0 && wn(e) !== "[object Array]" && "callee" in e && wn(e.callee) === "[object Function]";
+}, dl = function() {
   return Sr(arguments);
 }();
 Sr.isLegacyArguments = Jo;
-var dl = hl ? Sr : Jo, wi = Ht, pl = Er(), yl = qo, gl = St, wn;
-if (pl) {
-  var ml = wi("RegExp.prototype.exec"), bi = {}, jr = function() {
+var pl = dl ? Sr : Jo, wi = Ht, yl = Er(), gl = qo, ml = St, bn;
+if (yl) {
+  var _l = wi("RegExp.prototype.exec"), bi = {}, jr = function() {
     throw bi;
   }, Ei = {
     toString: jr,
     valueOf: jr
   };
-  typeof Symbol.toPrimitive == "symbol" && (Ei[Symbol.toPrimitive] = jr), wn = function(e) {
+  typeof Symbol.toPrimitive == "symbol" && (Ei[Symbol.toPrimitive] = jr), bn = function(e) {
     if (!e || typeof e != "object")
       return !1;
     var t = (
       /** @type {NonNullable<typeof gOPD>} */
-      gl(
+      ml(
         /** @type {{ lastIndex?: unknown }} */
         e,
         "lastIndex"
       )
-    ), n = t && yl(t, "value");
+    ), n = t && gl(t, "value");
     if (!n)
       return !1;
     try {
-      ml(
+      _l(
         e,
         /** @type {string} */
         /** @type {unknown} */
@@ -4166,19 +4188,19 @@ if (pl) {
     }
   };
 } else {
-  var _l = wi("Object.prototype.toString"), wl = "[object RegExp]";
-  wn = function(e) {
-    return !e || typeof e != "object" && typeof e != "function" ? !1 : _l(e) === wl;
+  var wl = wi("Object.prototype.toString"), bl = "[object RegExp]";
+  bn = function(e) {
+    return !e || typeof e != "object" && typeof e != "function" ? !1 : wl(e) === bl;
   };
 }
-var bl = wn, El = Ht, vl = bl, Sl = El("RegExp.prototype.exec"), Tl = Nt, Al = function(e) {
-  if (!vl(e))
-    throw new Tl("`regex` must be a RegExp");
+var El = bn, vl = Ht, Sl = El, Tl = vl("RegExp.prototype.exec"), Al = Nt, Rl = function(e) {
+  if (!Sl(e))
+    throw new Al("`regex` must be a RegExp");
   return function(n) {
-    return Sl(e, n) !== null;
+    return Tl(e, n) !== null;
   };
 }, $r, vi;
-function Rl() {
+function Ol() {
   if (vi) return $r;
   vi = 1;
   const r = (
@@ -4188,104 +4210,104 @@ function Rl() {
   );
   return $r = () => r, $r;
 }
-var Xo = Ht, Ol = Al, Cl = Ol(/^\s*(?:function)?\*/), Il = Er(), Si = Nn, xl = Xo("Object.prototype.toString"), Pl = Xo("Function.prototype.toString"), kl = Rl(), Fl = function(e) {
+var Xo = Ht, Cl = Rl, Il = Cl(/^\s*(?:function)?\*/), xl = Er(), Si = Un, Pl = Xo("Object.prototype.toString"), kl = Xo("Function.prototype.toString"), Fl = Ol(), Ll = function(e) {
   if (typeof e != "function")
     return !1;
-  if (Cl(Pl(e)))
+  if (Il(kl(e)))
     return !0;
-  if (!Il) {
-    var t = xl(e);
+  if (!xl) {
+    var t = Pl(e);
     return t === "[object GeneratorFunction]";
   }
   if (!Si)
     return !1;
-  var n = kl();
+  var n = Fl();
   return n && Si(e) === n.prototype;
-}, Zo = Function.prototype.toString, yt = typeof Reflect == "object" && Reflect !== null && Reflect.apply, bn, rr;
+}, Zo = Function.prototype.toString, yt = typeof Reflect == "object" && Reflect !== null && Reflect.apply, En, rr;
 if (typeof yt == "function" && typeof Object.defineProperty == "function")
   try {
-    bn = Object.defineProperty({}, "length", {
+    En = Object.defineProperty({}, "length", {
       get: function() {
         throw rr;
       }
     }), rr = {}, yt(function() {
       throw 42;
-    }, null, bn);
+    }, null, En);
   } catch (r) {
     r !== rr && (yt = null);
   }
 else
   yt = null;
-var Ll = /^\s*class\b/, En = function(e) {
+var Bl = /^\s*class\b/, vn = function(e) {
   try {
     var t = Zo.call(e);
-    return Ll.test(t);
+    return Bl.test(t);
   } catch {
     return !1;
   }
 }, Hr = function(e) {
   try {
-    return En(e) ? !1 : (Zo.call(e), !0);
+    return vn(e) ? !1 : (Zo.call(e), !0);
   } catch {
     return !1;
   }
-}, nr = Object.prototype.toString, Bl = "[object Object]", Ml = "[object Function]", Dl = "[object GeneratorFunction]", Nl = "[object HTMLAllCollection]", Ul = "[object HTML document.all class]", jl = "[object HTMLCollection]", $l = typeof Symbol == "function" && !!Symbol.toStringTag, Hl = !(0 in [,]), vn = function() {
+}, nr = Object.prototype.toString, Ml = "[object Object]", Dl = "[object Function]", Nl = "[object GeneratorFunction]", Ul = "[object HTMLAllCollection]", jl = "[object HTML document.all class]", $l = "[object HTMLCollection]", Hl = typeof Symbol == "function" && !!Symbol.toStringTag, Wl = !(0 in [,]), Sn = function() {
   return !1;
 };
 if (typeof document == "object") {
-  var Wl = document.all;
-  nr.call(Wl) === nr.call(document.all) && (vn = function(e) {
-    if ((Hl || !e) && (typeof e > "u" || typeof e == "object"))
+  var ql = document.all;
+  nr.call(ql) === nr.call(document.all) && (Sn = function(e) {
+    if ((Wl || !e) && (typeof e > "u" || typeof e == "object"))
       try {
         var t = nr.call(e);
-        return (t === Nl || t === Ul || t === jl || t === Bl) && e("") == null;
+        return (t === Ul || t === jl || t === $l || t === Ml) && e("") == null;
       } catch {
       }
     return !1;
   });
 }
-var ql = yt ? function(e) {
-  if (vn(e))
+var Gl = yt ? function(e) {
+  if (Sn(e))
     return !0;
   if (!e || typeof e != "function" && typeof e != "object")
     return !1;
   try {
-    yt(e, null, bn);
+    yt(e, null, En);
   } catch (t) {
     if (t !== rr)
       return !1;
   }
-  return !En(e) && Hr(e);
+  return !vn(e) && Hr(e);
 } : function(e) {
-  if (vn(e))
+  if (Sn(e))
     return !0;
   if (!e || typeof e != "function" && typeof e != "object")
     return !1;
-  if ($l)
+  if (Hl)
     return Hr(e);
-  if (En(e))
+  if (vn(e))
     return !1;
   var t = nr.call(e);
-  return t !== Ml && t !== Dl && !/^\[object HTML/.test(t) ? !1 : Hr(e);
-}, Gl = ql, zl = Object.prototype.toString, Qo = Object.prototype.hasOwnProperty, Vl = function(e, t, n) {
+  return t !== Dl && t !== Nl && !/^\[object HTML/.test(t) ? !1 : Hr(e);
+}, zl = Gl, Vl = Object.prototype.toString, Qo = Object.prototype.hasOwnProperty, Yl = function(e, t, n) {
   for (var i = 0, a = e.length; i < a; i++)
     Qo.call(e, i) && (n == null ? t(e[i], i, e) : t.call(n, e[i], i, e));
-}, Yl = function(e, t, n) {
+}, Kl = function(e, t, n) {
   for (var i = 0, a = e.length; i < a; i++)
     n == null ? t(e.charAt(i), i, e) : t.call(n, e.charAt(i), i, e);
-}, Kl = function(e, t, n) {
+}, Jl = function(e, t, n) {
   for (var i in e)
     Qo.call(e, i) && (n == null ? t(e[i], i, e) : t.call(n, e[i], i, e));
 };
-function Jl(r) {
-  return zl.call(r) === "[object Array]";
+function Xl(r) {
+  return Vl.call(r) === "[object Array]";
 }
-var Xl = function(e, t, n) {
-  if (!Gl(t))
+var Zl = function(e, t, n) {
+  if (!zl(t))
     throw new TypeError("iterator must be a function");
   var i;
-  arguments.length >= 3 && (i = n), Jl(e) ? Vl(e, t, i) : typeof e == "string" ? Yl(e, t, i) : Kl(e, t, i);
-}, Zl = [
+  arguments.length >= 3 && (i = n), Xl(e) ? Yl(e, t, i) : typeof e == "string" ? Kl(e, t, i) : Jl(e, t, i);
+}, Ql = [
   "Float16Array",
   "Float32Array",
   "Float64Array",
@@ -4298,11 +4320,11 @@ var Xl = function(e, t, n) {
   "Uint32Array",
   "BigInt64Array",
   "BigUint64Array"
-], Wr = Zl, Ql = typeof globalThis > "u" ? xe : globalThis, ef = function() {
+], Wr = Ql, ef = typeof globalThis > "u" ? xe : globalThis, tf = function() {
   for (var e = [], t = 0; t < Wr.length; t++)
-    typeof Ql[Wr[t]] == "function" && (e[e.length] = Wr[t]);
+    typeof ef[Wr[t]] == "function" && (e[e.length] = Wr[t]);
   return e;
-}, es = { exports: {} }, Ti = vr, tf = No, ft = Nt, Ai = St, rf = function(e, t, n) {
+}, es = { exports: {} }, Ti = vr, rf = No, ft = Nt, Ai = St, nf = function(e, t, n) {
   if (!e || typeof e != "object" && typeof e != "function")
     throw new ft("`obj` must be an object or a function`");
   if (typeof t != "string" && typeof t != "symbol")
@@ -4326,30 +4348,30 @@ var Xl = function(e, t, n) {
   else if (p || !i && !a && !c)
     e[t] = n;
   else
-    throw new tf("This environment does not support defining a property as non-configurable, non-writable, or non-enumerable.");
-}, Sn = vr, ts = function() {
-  return !!Sn;
+    throw new rf("This environment does not support defining a property as non-configurable, non-writable, or non-enumerable.");
+}, Tn = vr, ts = function() {
+  return !!Tn;
 };
 ts.hasArrayLengthDefineBug = function() {
-  if (!Sn)
+  if (!Tn)
     return null;
   try {
-    return Sn([], "length", { value: 1 }).length !== 1;
+    return Tn([], "length", { value: 1 }).length !== 1;
   } catch {
     return !0;
   }
 };
-var nf = ts, of = Vo, Ri = rf, sf = nf(), Oi = St, Ci = Nt, af = of("%Math.floor%"), cf = function(e, t) {
+var of = ts, sf = Vo, Ri = nf, af = of(), Oi = St, Ci = Nt, cf = sf("%Math.floor%"), lf = function(e, t) {
   if (typeof e != "function")
     throw new Ci("`fn` is not a function");
-  if (typeof t != "number" || t < 0 || t > 4294967295 || af(t) !== t)
+  if (typeof t != "number" || t < 0 || t > 4294967295 || cf(t) !== t)
     throw new Ci("`length` must be a positive 32-bit integer");
   var n = arguments.length > 2 && !!arguments[2], i = !0, a = !0;
   if ("length" in e && Oi) {
     var c = Oi(e, "length");
     c && !c.configurable && (i = !1), c && !c.writable && (a = !1);
   }
-  return (i || a || !n) && (sf ? Ri(
+  return (i || a || !n) && (af ? Ri(
     /** @type {Parameters<define>[0]} */
     e,
     "length",
@@ -4362,11 +4384,11 @@ var nf = ts, of = Vo, Ri = rf, sf = nf(), Oi = St, Ci = Nt, af = of("%Math.floor
     "length",
     t
   )), e;
-}, lf = Ut, ff = Mn, uf = $o, hf = function() {
-  return uf(lf, ff, arguments);
+}, ff = Ut, uf = Dn, hf = $o, df = function() {
+  return hf(ff, uf, arguments);
 };
 (function(r) {
-  var e = cf, t = vr, n = Dn, i = hf;
+  var e = lf, t = vr, n = Nn, i = df;
   r.exports = function(c) {
     var p = n(arguments), h = 1 + c.length - (arguments.length - 1);
     return e(
@@ -4376,13 +4398,13 @@ var nf = ts, of = Vo, Ri = rf, sf = nf(), Oi = St, Ci = Nt, af = of("%Math.floor
     );
   }, t ? t(r.exports, "apply", { value: i }) : r.exports.apply = i;
 })(es);
-var df = es.exports, hr = Xl, pf = ef, Ii = df, Un = Ht, ir = St, Vt = Nn, yf = Un("Object.prototype.toString"), rs = Er(), xi = typeof globalThis > "u" ? xe : globalThis, Tn = pf(), jn = Un("String.prototype.slice"), gf = Un("Array.prototype.indexOf", !0) || function(e, t) {
+var pf = es.exports, hr = Zl, yf = tf, Ii = pf, jn = Ht, ir = St, Vt = Un, gf = jn("Object.prototype.toString"), rs = Er(), xi = typeof globalThis > "u" ? xe : globalThis, An = yf(), $n = jn("String.prototype.slice"), mf = jn("Array.prototype.indexOf", !0) || function(e, t) {
   for (var n = 0; n < e.length; n += 1)
     if (e[n] === t)
       return n;
   return -1;
 }, dr = { __proto__: null };
-rs && ir && Vt ? hr(Tn, function(r) {
+rs && ir && Vt ? hr(An, function(r) {
   var e = new xi[r]();
   if (Symbol.toStringTag in e && Vt) {
     var t = Vt(e), n = ir(t, Symbol.toStringTag);
@@ -4398,7 +4420,7 @@ rs && ir && Vt ? hr(Tn, function(r) {
       ] = a;
     }
   }
-}) : hr(Tn, function(r) {
+}) : hr(An, function(r) {
   var e = new xi[r](), t = e.slice || e.set;
   if (t) {
     var n = (
@@ -4412,7 +4434,7 @@ rs && ir && Vt ? hr(Tn, function(r) {
     ] = n;
   }
 });
-function mf(r) {
+function _f(r) {
   var e = !1;
   return hr(
     /** @type {Record<`$${TypedArrayName}`, Getter>} */
@@ -4422,13 +4444,13 @@ function mf(r) {
       if (!e)
         try {
           "$" + t(r) === n && (e = /** @type {TypedArrayName} */
-          jn(n, 1));
+          $n(n, 1));
         } catch {
         }
     }
   ), e;
 }
-function _f(r) {
+function wf(r) {
   var e = !1;
   return hr(
     /** @type {Record<`$${TypedArrayName}`, Getter>} */
@@ -4438,215 +4460,215 @@ function _f(r) {
       if (!e)
         try {
           t(r), e = /** @type {TypedArrayName} */
-          jn(n, 1);
+          $n(n, 1);
         } catch {
         }
     }
   ), e;
 }
-function wf(r) {
-  return gf(Tn, r) > -1;
-}
 function bf(r) {
+  return mf(An, r) > -1;
+}
+function Ef(r) {
   if (!r || typeof r != "object")
     return !1;
   if (!rs) {
-    var e = jn(yf(r), 8, -1);
-    return wf(e) ? e : e !== "Object" ? !1 : _f(r);
+    var e = $n(gf(r), 8, -1);
+    return bf(e) ? e : e !== "Object" ? !1 : wf(r);
   }
-  return ir ? mf(r) : null;
+  return ir ? _f(r) : null;
 }
-var ns = bf, Ef = ns, vf = function(e) {
-  return !!Ef(e);
+var ns = Ef, vf = ns, Sf = function(e) {
+  return !!vf(e);
 };
 (function(r) {
-  var e = dl, t = Fl, n = ns, i = vf;
-  function a(N) {
-    return N.call.bind(N);
+  var e = pl, t = Ll, n = ns, i = Sf;
+  function a(D) {
+    return D.call.bind(D);
   }
-  var c = typeof BigInt < "u", p = typeof Symbol < "u", h = a(Object.prototype.toString), y = a(Number.prototype.valueOf), m = a(String.prototype.valueOf), S = a(Boolean.prototype.valueOf);
+  var c = typeof BigInt < "u", p = typeof Symbol < "u", h = a(Object.prototype.toString), y = a(Number.prototype.valueOf), m = a(String.prototype.valueOf), v = a(Boolean.prototype.valueOf);
   if (c)
     var R = a(BigInt.prototype.valueOf);
   if (p)
-    var D = a(Symbol.prototype.valueOf);
-  function P(N, nt) {
-    if (typeof N != "object")
+    var B = a(Symbol.prototype.valueOf);
+  function P(D, nt) {
+    if (typeof D != "object")
       return !1;
     try {
-      return nt(N), !0;
+      return nt(D), !0;
     } catch {
       return !1;
     }
   }
   r.isArgumentsObject = e, r.isGeneratorFunction = t, r.isTypedArray = i;
-  function H(N) {
-    return typeof Promise < "u" && N instanceof Promise || N !== null && typeof N == "object" && typeof N.then == "function" && typeof N.catch == "function";
+  function $(D) {
+    return typeof Promise < "u" && D instanceof Promise || D !== null && typeof D == "object" && typeof D.then == "function" && typeof D.catch == "function";
   }
-  r.isPromise = H;
-  function F(N) {
-    return typeof ArrayBuffer < "u" && ArrayBuffer.isView ? ArrayBuffer.isView(N) : i(N) || L(N);
+  r.isPromise = $;
+  function U(D) {
+    return typeof ArrayBuffer < "u" && ArrayBuffer.isView ? ArrayBuffer.isView(D) : i(D) || F(D);
   }
-  r.isArrayBufferView = F;
-  function g(N) {
-    return n(N) === "Uint8Array";
+  r.isArrayBufferView = U;
+  function g(D) {
+    return n(D) === "Uint8Array";
   }
   r.isUint8Array = g;
-  function E(N) {
-    return n(N) === "Uint8ClampedArray";
+  function _(D) {
+    return n(D) === "Uint8ClampedArray";
   }
-  r.isUint8ClampedArray = E;
-  function T(N) {
-    return n(N) === "Uint16Array";
+  r.isUint8ClampedArray = _;
+  function T(D) {
+    return n(D) === "Uint16Array";
   }
   r.isUint16Array = T;
-  function I(N) {
-    return n(N) === "Uint32Array";
+  function I(D) {
+    return n(D) === "Uint32Array";
   }
   r.isUint32Array = I;
-  function A(N) {
-    return n(N) === "Int8Array";
+  function A(D) {
+    return n(D) === "Int8Array";
   }
   r.isInt8Array = A;
-  function B(N) {
-    return n(N) === "Int16Array";
+  function L(D) {
+    return n(D) === "Int16Array";
   }
-  r.isInt16Array = B;
-  function C(N) {
-    return n(N) === "Int32Array";
+  r.isInt16Array = L;
+  function O(D) {
+    return n(D) === "Int32Array";
   }
-  r.isInt32Array = C;
-  function U(N) {
-    return n(N) === "Float32Array";
+  r.isInt32Array = O;
+  function N(D) {
+    return n(D) === "Float32Array";
   }
-  r.isFloat32Array = U;
-  function j(N) {
-    return n(N) === "Float64Array";
+  r.isFloat32Array = N;
+  function j(D) {
+    return n(D) === "Float64Array";
   }
   r.isFloat64Array = j;
-  function Y(N) {
-    return n(N) === "BigInt64Array";
+  function Y(D) {
+    return n(D) === "BigInt64Array";
   }
   r.isBigInt64Array = Y;
-  function X(N) {
-    return n(N) === "BigUint64Array";
+  function X(D) {
+    return n(D) === "BigUint64Array";
   }
   r.isBigUint64Array = X;
-  function v(N) {
-    return h(N) === "[object Map]";
+  function S(D) {
+    return h(D) === "[object Map]";
   }
-  v.working = typeof Map < "u" && v(/* @__PURE__ */ new Map());
-  function Z(N) {
-    return typeof Map > "u" ? !1 : v.working ? v(N) : N instanceof Map;
+  S.working = typeof Map < "u" && S(/* @__PURE__ */ new Map());
+  function Z(D) {
+    return typeof Map > "u" ? !1 : S.working ? S(D) : D instanceof Map;
   }
   r.isMap = Z;
-  function te(N) {
-    return h(N) === "[object Set]";
+  function te(D) {
+    return h(D) === "[object Set]";
   }
   te.working = typeof Set < "u" && te(/* @__PURE__ */ new Set());
-  function oe(N) {
-    return typeof Set > "u" ? !1 : te.working ? te(N) : N instanceof Set;
+  function oe(D) {
+    return typeof Set > "u" ? !1 : te.working ? te(D) : D instanceof Set;
   }
   r.isSet = oe;
-  function de(N) {
-    return h(N) === "[object WeakMap]";
+  function de(D) {
+    return h(D) === "[object WeakMap]";
   }
   de.working = typeof WeakMap < "u" && de(/* @__PURE__ */ new WeakMap());
-  function ye(N) {
-    return typeof WeakMap > "u" ? !1 : de.working ? de(N) : N instanceof WeakMap;
+  function ye(D) {
+    return typeof WeakMap > "u" ? !1 : de.working ? de(D) : D instanceof WeakMap;
   }
   r.isWeakMap = ye;
-  function ue(N) {
-    return h(N) === "[object WeakSet]";
+  function ue(D) {
+    return h(D) === "[object WeakSet]";
   }
   ue.working = typeof WeakSet < "u" && ue(/* @__PURE__ */ new WeakSet());
-  function he(N) {
-    return ue(N);
+  function he(D) {
+    return ue(D);
   }
   r.isWeakSet = he;
-  function _e(N) {
-    return h(N) === "[object ArrayBuffer]";
+  function _e(D) {
+    return h(D) === "[object ArrayBuffer]";
   }
   _e.working = typeof ArrayBuffer < "u" && _e(new ArrayBuffer());
-  function Se(N) {
-    return typeof ArrayBuffer > "u" ? !1 : _e.working ? _e(N) : N instanceof ArrayBuffer;
+  function Se(D) {
+    return typeof ArrayBuffer > "u" ? !1 : _e.working ? _e(D) : D instanceof ArrayBuffer;
   }
   r.isArrayBuffer = Se;
-  function O(N) {
-    return h(N) === "[object DataView]";
+  function C(D) {
+    return h(D) === "[object DataView]";
   }
-  O.working = typeof ArrayBuffer < "u" && typeof DataView < "u" && O(new DataView(new ArrayBuffer(1), 0, 1));
-  function L(N) {
-    return typeof DataView > "u" ? !1 : O.working ? O(N) : N instanceof DataView;
+  C.working = typeof ArrayBuffer < "u" && typeof DataView < "u" && C(new DataView(new ArrayBuffer(1), 0, 1));
+  function F(D) {
+    return typeof DataView > "u" ? !1 : C.working ? C(D) : D instanceof DataView;
   }
-  r.isDataView = L;
+  r.isDataView = F;
   var W = typeof SharedArrayBuffer < "u" ? SharedArrayBuffer : void 0;
-  function J(N) {
-    return h(N) === "[object SharedArrayBuffer]";
+  function J(D) {
+    return h(D) === "[object SharedArrayBuffer]";
   }
-  function w(N) {
-    return typeof W > "u" ? !1 : (typeof J.working > "u" && (J.working = J(new W())), J.working ? J(N) : N instanceof W);
+  function b(D) {
+    return typeof W > "u" ? !1 : (typeof J.working > "u" && (J.working = J(new W())), J.working ? J(D) : D instanceof W);
   }
-  r.isSharedArrayBuffer = w;
-  function b(N) {
-    return h(N) === "[object AsyncFunction]";
+  r.isSharedArrayBuffer = b;
+  function E(D) {
+    return h(D) === "[object AsyncFunction]";
   }
-  r.isAsyncFunction = b;
-  function k(N) {
-    return h(N) === "[object Map Iterator]";
+  r.isAsyncFunction = E;
+  function k(D) {
+    return h(D) === "[object Map Iterator]";
   }
   r.isMapIterator = k;
-  function G(N) {
-    return h(N) === "[object Set Iterator]";
+  function G(D) {
+    return h(D) === "[object Set Iterator]";
   }
   r.isSetIterator = G;
-  function K(N) {
-    return h(N) === "[object Generator]";
+  function K(D) {
+    return h(D) === "[object Generator]";
   }
   r.isGeneratorObject = K;
-  function f(N) {
-    return h(N) === "[object WebAssembly.Module]";
+  function f(D) {
+    return h(D) === "[object WebAssembly.Module]";
   }
   r.isWebAssemblyCompiledModule = f;
-  function d(N) {
-    return P(N, y);
+  function d(D) {
+    return P(D, y);
   }
   r.isNumberObject = d;
-  function $(N) {
-    return P(N, m);
+  function H(D) {
+    return P(D, m);
   }
-  r.isStringObject = $;
-  function V(N) {
-    return P(N, S);
+  r.isStringObject = H;
+  function V(D) {
+    return P(D, v);
   }
   r.isBooleanObject = V;
-  function ae(N) {
-    return c && P(N, R);
+  function ae(D) {
+    return c && P(D, R);
   }
   r.isBigIntObject = ae;
-  function Q(N) {
-    return p && P(N, D);
+  function Q(D) {
+    return p && P(D, B);
   }
   r.isSymbolObject = Q;
-  function ce(N) {
-    return d(N) || $(N) || V(N) || ae(N) || Q(N);
+  function ce(D) {
+    return d(D) || H(D) || V(D) || ae(D) || Q(D);
   }
   r.isBoxedPrimitive = ce;
-  function Pe(N) {
-    return typeof Uint8Array < "u" && (Se(N) || w(N));
+  function Pe(D) {
+    return typeof Uint8Array < "u" && (Se(D) || b(D));
   }
-  r.isAnyArrayBuffer = Pe, ["isProxy", "isExternal", "isModuleNamespaceObject"].forEach(function(N) {
-    Object.defineProperty(r, N, {
+  r.isAnyArrayBuffer = Pe, ["isProxy", "isExternal", "isModuleNamespaceObject"].forEach(function(D) {
+    Object.defineProperty(r, D, {
       enumerable: !1,
       value: function() {
-        throw new Error(N + " is not supported in userland");
+        throw new Error(D + " is not supported in userland");
       }
     });
   });
 })(Bo);
-var Sf = function(e) {
+var Tf = function(e) {
   return e && typeof e == "object" && typeof e.copy == "function" && typeof e.fill == "function" && typeof e.readUInt8 == "function";
-}, An = { exports: {} };
-typeof Object.create == "function" ? An.exports = function(e, t) {
+}, Rn = { exports: {} };
+typeof Object.create == "function" ? Rn.exports = function(e, t) {
   t && (e.super_ = t, e.prototype = Object.create(t.prototype, {
     constructor: {
       value: e,
@@ -4655,7 +4677,7 @@ typeof Object.create == "function" ? An.exports = function(e, t) {
       configurable: !0
     }
   }));
-} : An.exports = function(e, t) {
+} : Rn.exports = function(e, t) {
   if (t) {
     e.super_ = t;
     var n = function() {
@@ -4663,22 +4685,22 @@ typeof Object.create == "function" ? An.exports = function(e, t) {
     n.prototype = t.prototype, e.prototype = new n(), e.prototype.constructor = e;
   }
 };
-var Tt = An.exports;
+var Tt = Rn.exports;
 (function(r) {
-  var e = Object.getOwnPropertyDescriptors || function(L) {
-    for (var W = Object.keys(L), J = {}, w = 0; w < W.length; w++)
-      J[W[w]] = Object.getOwnPropertyDescriptor(L, W[w]);
+  var e = Object.getOwnPropertyDescriptors || function(F) {
+    for (var W = Object.keys(F), J = {}, b = 0; b < W.length; b++)
+      J[W[b]] = Object.getOwnPropertyDescriptor(F, W[b]);
     return J;
   }, t = /%[sdj%]/g;
-  r.format = function(O) {
-    if (!A(O)) {
-      for (var L = [], W = 0; W < arguments.length; W++)
-        L.push(c(arguments[W]));
-      return L.join(" ");
+  r.format = function(C) {
+    if (!A(C)) {
+      for (var F = [], W = 0; W < arguments.length; W++)
+        F.push(c(arguments[W]));
+      return F.join(" ");
     }
-    for (var W = 1, J = arguments, w = J.length, b = String(O).replace(t, function(G) {
+    for (var W = 1, J = arguments, b = J.length, E = String(C).replace(t, function(G) {
       if (G === "%%") return "%";
-      if (W >= w) return G;
+      if (W >= b) return G;
       switch (G) {
         case "%s":
           return String(J[W++]);
@@ -4693,24 +4715,24 @@ var Tt = An.exports;
         default:
           return G;
       }
-    }), k = J[W]; W < w; k = J[++W])
-      E(k) || !j(k) ? b += " " + k : b += " " + c(k);
-    return b;
-  }, r.deprecate = function(O, L) {
+    }), k = J[W]; W < b; k = J[++W])
+      _(k) || !j(k) ? E += " " + k : E += " " + c(k);
+    return E;
+  }, r.deprecate = function(C, F) {
     if (typeof ee < "u" && ee.noDeprecation === !0)
-      return O;
+      return C;
     if (typeof ee > "u")
       return function() {
-        return r.deprecate(O, L).apply(this, arguments);
+        return r.deprecate(C, F).apply(this, arguments);
       };
     var W = !1;
     function J() {
       if (!W) {
         if (ee.throwDeprecation)
-          throw new Error(L);
-        ee.traceDeprecation ? console.trace(L) : console.error(L), W = !0;
+          throw new Error(F);
+        ee.traceDeprecation ? console.trace(F) : console.error(F), W = !0;
       }
-      return O.apply(this, arguments);
+      return C.apply(this, arguments);
     }
     return J;
   };
@@ -4719,25 +4741,25 @@ var Tt = An.exports;
     var a = ee.env.NODE_DEBUG;
     a = a.replace(/[|\\{}()[\]^$+?.]/g, "\\$&").replace(/\*/g, ".*").replace(/,/g, "$|^").toUpperCase(), i = new RegExp("^" + a + "$", "i");
   }
-  r.debuglog = function(O) {
-    if (O = O.toUpperCase(), !n[O])
-      if (i.test(O)) {
-        var L = ee.pid;
-        n[O] = function() {
+  r.debuglog = function(C) {
+    if (C = C.toUpperCase(), !n[C])
+      if (i.test(C)) {
+        var F = ee.pid;
+        n[C] = function() {
           var W = r.format.apply(r, arguments);
-          console.error("%s %d: %s", O, L, W);
+          console.error("%s %d: %s", C, F, W);
         };
       } else
-        n[O] = function() {
+        n[C] = function() {
         };
-    return n[O];
+    return n[C];
   };
-  function c(O, L) {
+  function c(C, F) {
     var W = {
       seen: [],
       stylize: h
     };
-    return arguments.length >= 3 && (W.depth = arguments[2]), arguments.length >= 4 && (W.colors = arguments[3]), g(L) ? W.showHidden = L : L && r._extend(W, L), C(W.showHidden) && (W.showHidden = !1), C(W.depth) && (W.depth = 2), C(W.colors) && (W.colors = !1), C(W.customInspect) && (W.customInspect = !0), W.colors && (W.stylize = p), m(W, O, W.depth);
+    return arguments.length >= 3 && (W.depth = arguments[2]), arguments.length >= 4 && (W.colors = arguments[3]), g(F) ? W.showHidden = F : F && r._extend(W, F), O(W.showHidden) && (W.showHidden = !1), O(W.depth) && (W.depth = 2), O(W.colors) && (W.colors = !1), O(W.customInspect) && (W.customInspect = !0), W.colors && (W.stylize = p), m(W, C, W.depth);
   }
   r.inspect = c, c.colors = {
     bold: [1, 22],
@@ -4764,101 +4786,101 @@ var Tt = An.exports;
     // "name": intentionally not styling
     regexp: "red"
   };
-  function p(O, L) {
-    var W = c.styles[L];
-    return W ? "\x1B[" + c.colors[W][0] + "m" + O + "\x1B[" + c.colors[W][1] + "m" : O;
+  function p(C, F) {
+    var W = c.styles[F];
+    return W ? "\x1B[" + c.colors[W][0] + "m" + C + "\x1B[" + c.colors[W][1] + "m" : C;
   }
-  function h(O, L) {
-    return O;
+  function h(C, F) {
+    return C;
   }
-  function y(O) {
-    var L = {};
-    return O.forEach(function(W, J) {
-      L[W] = !0;
-    }), L;
+  function y(C) {
+    var F = {};
+    return C.forEach(function(W, J) {
+      F[W] = !0;
+    }), F;
   }
-  function m(O, L, W) {
-    if (O.customInspect && L && v(L.inspect) && // Filter out the util module, it's inspect function is special
-    L.inspect !== r.inspect && // Also filter out any prototype objects using the circular check.
-    !(L.constructor && L.constructor.prototype === L)) {
-      var J = L.inspect(W, O);
-      return A(J) || (J = m(O, J, W)), J;
+  function m(C, F, W) {
+    if (C.customInspect && F && S(F.inspect) && // Filter out the util module, it's inspect function is special
+    F.inspect !== r.inspect && // Also filter out any prototype objects using the circular check.
+    !(F.constructor && F.constructor.prototype === F)) {
+      var J = F.inspect(W, C);
+      return A(J) || (J = m(C, J, W)), J;
     }
-    var w = S(O, L);
-    if (w)
-      return w;
-    var b = Object.keys(L), k = y(b);
-    if (O.showHidden && (b = Object.getOwnPropertyNames(L)), X(L) && (b.indexOf("message") >= 0 || b.indexOf("description") >= 0))
-      return R(L);
-    if (b.length === 0) {
-      if (v(L)) {
-        var G = L.name ? ": " + L.name : "";
-        return O.stylize("[Function" + G + "]", "special");
+    var b = v(C, F);
+    if (b)
+      return b;
+    var E = Object.keys(F), k = y(E);
+    if (C.showHidden && (E = Object.getOwnPropertyNames(F)), X(F) && (E.indexOf("message") >= 0 || E.indexOf("description") >= 0))
+      return R(F);
+    if (E.length === 0) {
+      if (S(F)) {
+        var G = F.name ? ": " + F.name : "";
+        return C.stylize("[Function" + G + "]", "special");
       }
-      if (U(L))
-        return O.stylize(RegExp.prototype.toString.call(L), "regexp");
-      if (Y(L))
-        return O.stylize(Date.prototype.toString.call(L), "date");
-      if (X(L))
-        return R(L);
+      if (N(F))
+        return C.stylize(RegExp.prototype.toString.call(F), "regexp");
+      if (Y(F))
+        return C.stylize(Date.prototype.toString.call(F), "date");
+      if (X(F))
+        return R(F);
     }
     var K = "", f = !1, d = ["{", "}"];
-    if (F(L) && (f = !0, d = ["[", "]"]), v(L)) {
-      var $ = L.name ? ": " + L.name : "";
-      K = " [Function" + $ + "]";
+    if (U(F) && (f = !0, d = ["[", "]"]), S(F)) {
+      var H = F.name ? ": " + F.name : "";
+      K = " [Function" + H + "]";
     }
-    if (U(L) && (K = " " + RegExp.prototype.toString.call(L)), Y(L) && (K = " " + Date.prototype.toUTCString.call(L)), X(L) && (K = " " + R(L)), b.length === 0 && (!f || L.length == 0))
+    if (N(F) && (K = " " + RegExp.prototype.toString.call(F)), Y(F) && (K = " " + Date.prototype.toUTCString.call(F)), X(F) && (K = " " + R(F)), E.length === 0 && (!f || F.length == 0))
       return d[0] + K + d[1];
     if (W < 0)
-      return U(L) ? O.stylize(RegExp.prototype.toString.call(L), "regexp") : O.stylize("[Object]", "special");
-    O.seen.push(L);
+      return N(F) ? C.stylize(RegExp.prototype.toString.call(F), "regexp") : C.stylize("[Object]", "special");
+    C.seen.push(F);
     var V;
-    return f ? V = D(O, L, W, k, b) : V = b.map(function(ae) {
-      return P(O, L, W, k, ae, f);
-    }), O.seen.pop(), H(V, K, d);
+    return f ? V = B(C, F, W, k, E) : V = E.map(function(ae) {
+      return P(C, F, W, k, ae, f);
+    }), C.seen.pop(), $(V, K, d);
   }
-  function S(O, L) {
-    if (C(L))
-      return O.stylize("undefined", "undefined");
-    if (A(L)) {
-      var W = "'" + JSON.stringify(L).replace(/^"|"$/g, "").replace(/'/g, "\\'").replace(/\\"/g, '"') + "'";
-      return O.stylize(W, "string");
+  function v(C, F) {
+    if (O(F))
+      return C.stylize("undefined", "undefined");
+    if (A(F)) {
+      var W = "'" + JSON.stringify(F).replace(/^"|"$/g, "").replace(/'/g, "\\'").replace(/\\"/g, '"') + "'";
+      return C.stylize(W, "string");
     }
-    if (I(L))
-      return O.stylize("" + L, "number");
-    if (g(L))
-      return O.stylize("" + L, "boolean");
-    if (E(L))
-      return O.stylize("null", "null");
+    if (I(F))
+      return C.stylize("" + F, "number");
+    if (g(F))
+      return C.stylize("" + F, "boolean");
+    if (_(F))
+      return C.stylize("null", "null");
   }
-  function R(O) {
-    return "[" + Error.prototype.toString.call(O) + "]";
+  function R(C) {
+    return "[" + Error.prototype.toString.call(C) + "]";
   }
-  function D(O, L, W, J, w) {
-    for (var b = [], k = 0, G = L.length; k < G; ++k)
-      ue(L, String(k)) ? b.push(P(
-        O,
-        L,
+  function B(C, F, W, J, b) {
+    for (var E = [], k = 0, G = F.length; k < G; ++k)
+      ue(F, String(k)) ? E.push(P(
+        C,
+        F,
         W,
         J,
         String(k),
         !0
-      )) : b.push("");
-    return w.forEach(function(K) {
-      K.match(/^\d+$/) || b.push(P(
-        O,
-        L,
+      )) : E.push("");
+    return b.forEach(function(K) {
+      K.match(/^\d+$/) || E.push(P(
+        C,
+        F,
         W,
         J,
         K,
         !0
       ));
-    }), b;
+    }), E;
   }
-  function P(O, L, W, J, w, b) {
+  function P(C, F, W, J, b, E) {
     var k, G, K;
-    if (K = Object.getOwnPropertyDescriptor(L, w) || { value: L[w] }, K.get ? K.set ? G = O.stylize("[Getter/Setter]", "special") : G = O.stylize("[Getter]", "special") : K.set && (G = O.stylize("[Setter]", "special")), ue(J, w) || (k = "[" + w + "]"), G || (O.seen.indexOf(K.value) < 0 ? (E(W) ? G = m(O, K.value, null) : G = m(O, K.value, W - 1), G.indexOf(`
-`) > -1 && (b ? G = G.split(`
+    if (K = Object.getOwnPropertyDescriptor(F, b) || { value: F[b] }, K.get ? K.set ? G = C.stylize("[Getter/Setter]", "special") : G = C.stylize("[Getter]", "special") : K.set && (G = C.stylize("[Setter]", "special")), ue(J, b) || (k = "[" + b + "]"), G || (C.seen.indexOf(K.value) < 0 ? (_(W) ? G = m(C, K.value, null) : G = m(C, K.value, W - 1), G.indexOf(`
+`) > -1 && (E ? G = G.split(`
 `).map(function(f) {
       return "  " + f;
     }).join(`
@@ -4867,85 +4889,85 @@ var Tt = An.exports;
 `).map(function(f) {
       return "   " + f;
     }).join(`
-`))) : G = O.stylize("[Circular]", "special")), C(k)) {
-      if (b && w.match(/^\d+$/))
+`))) : G = C.stylize("[Circular]", "special")), O(k)) {
+      if (E && b.match(/^\d+$/))
         return G;
-      k = JSON.stringify("" + w), k.match(/^"([a-zA-Z_][a-zA-Z_0-9]*)"$/) ? (k = k.slice(1, -1), k = O.stylize(k, "name")) : (k = k.replace(/'/g, "\\'").replace(/\\"/g, '"').replace(/(^"|"$)/g, "'"), k = O.stylize(k, "string"));
+      k = JSON.stringify("" + b), k.match(/^"([a-zA-Z_][a-zA-Z_0-9]*)"$/) ? (k = k.slice(1, -1), k = C.stylize(k, "name")) : (k = k.replace(/'/g, "\\'").replace(/\\"/g, '"').replace(/(^"|"$)/g, "'"), k = C.stylize(k, "string"));
     }
     return k + ": " + G;
   }
-  function H(O, L, W) {
-    var J = O.reduce(function(w, b) {
-      return b.indexOf(`
-`) >= 0, w + b.replace(/\u001b\[\d\d?m/g, "").length + 1;
+  function $(C, F, W) {
+    var J = C.reduce(function(b, E) {
+      return E.indexOf(`
+`) >= 0, b + E.replace(/\u001b\[\d\d?m/g, "").length + 1;
     }, 0);
-    return J > 60 ? W[0] + (L === "" ? "" : L + `
- `) + " " + O.join(`,
-  `) + " " + W[1] : W[0] + L + " " + O.join(", ") + " " + W[1];
+    return J > 60 ? W[0] + (F === "" ? "" : F + `
+ `) + " " + C.join(`,
+  `) + " " + W[1] : W[0] + F + " " + C.join(", ") + " " + W[1];
   }
   r.types = Bo;
-  function F(O) {
-    return Array.isArray(O);
+  function U(C) {
+    return Array.isArray(C);
   }
-  r.isArray = F;
-  function g(O) {
-    return typeof O == "boolean";
+  r.isArray = U;
+  function g(C) {
+    return typeof C == "boolean";
   }
   r.isBoolean = g;
-  function E(O) {
-    return O === null;
+  function _(C) {
+    return C === null;
   }
-  r.isNull = E;
-  function T(O) {
-    return O == null;
+  r.isNull = _;
+  function T(C) {
+    return C == null;
   }
   r.isNullOrUndefined = T;
-  function I(O) {
-    return typeof O == "number";
+  function I(C) {
+    return typeof C == "number";
   }
   r.isNumber = I;
-  function A(O) {
-    return typeof O == "string";
+  function A(C) {
+    return typeof C == "string";
   }
   r.isString = A;
-  function B(O) {
-    return typeof O == "symbol";
+  function L(C) {
+    return typeof C == "symbol";
   }
-  r.isSymbol = B;
-  function C(O) {
-    return O === void 0;
+  r.isSymbol = L;
+  function O(C) {
+    return C === void 0;
   }
-  r.isUndefined = C;
-  function U(O) {
-    return j(O) && te(O) === "[object RegExp]";
+  r.isUndefined = O;
+  function N(C) {
+    return j(C) && te(C) === "[object RegExp]";
   }
-  r.isRegExp = U, r.types.isRegExp = U;
-  function j(O) {
-    return typeof O == "object" && O !== null;
+  r.isRegExp = N, r.types.isRegExp = N;
+  function j(C) {
+    return typeof C == "object" && C !== null;
   }
   r.isObject = j;
-  function Y(O) {
-    return j(O) && te(O) === "[object Date]";
+  function Y(C) {
+    return j(C) && te(C) === "[object Date]";
   }
   r.isDate = Y, r.types.isDate = Y;
-  function X(O) {
-    return j(O) && (te(O) === "[object Error]" || O instanceof Error);
+  function X(C) {
+    return j(C) && (te(C) === "[object Error]" || C instanceof Error);
   }
   r.isError = X, r.types.isNativeError = X;
-  function v(O) {
-    return typeof O == "function";
+  function S(C) {
+    return typeof C == "function";
   }
-  r.isFunction = v;
-  function Z(O) {
-    return O === null || typeof O == "boolean" || typeof O == "number" || typeof O == "string" || typeof O == "symbol" || // ES6 symbol
-    typeof O > "u";
+  r.isFunction = S;
+  function Z(C) {
+    return C === null || typeof C == "boolean" || typeof C == "number" || typeof C == "string" || typeof C == "symbol" || // ES6 symbol
+    typeof C > "u";
   }
-  r.isPrimitive = Z, r.isBuffer = Sf;
-  function te(O) {
-    return Object.prototype.toString.call(O);
+  r.isPrimitive = Z, r.isBuffer = Tf;
+  function te(C) {
+    return Object.prototype.toString.call(C);
   }
-  function oe(O) {
-    return O < 10 ? "0" + O.toString(10) : O.toString(10);
+  function oe(C) {
+    return C < 10 ? "0" + C.toString(10) : C.toString(10);
   }
   var de = [
     "Jan",
@@ -4962,30 +4984,30 @@ var Tt = An.exports;
     "Dec"
   ];
   function ye() {
-    var O = /* @__PURE__ */ new Date(), L = [
-      oe(O.getHours()),
-      oe(O.getMinutes()),
-      oe(O.getSeconds())
+    var C = /* @__PURE__ */ new Date(), F = [
+      oe(C.getHours()),
+      oe(C.getMinutes()),
+      oe(C.getSeconds())
     ].join(":");
-    return [O.getDate(), de[O.getMonth()], L].join(" ");
+    return [C.getDate(), de[C.getMonth()], F].join(" ");
   }
   r.log = function() {
     console.log("%s - %s", ye(), r.format.apply(r, arguments));
-  }, r.inherits = Tt, r._extend = function(O, L) {
-    if (!L || !j(L)) return O;
-    for (var W = Object.keys(L), J = W.length; J--; )
-      O[W[J]] = L[W[J]];
-    return O;
+  }, r.inherits = Tt, r._extend = function(C, F) {
+    if (!F || !j(F)) return C;
+    for (var W = Object.keys(F), J = W.length; J--; )
+      C[W[J]] = F[W[J]];
+    return C;
   };
-  function ue(O, L) {
-    return Object.prototype.hasOwnProperty.call(O, L);
+  function ue(C, F) {
+    return Object.prototype.hasOwnProperty.call(C, F);
   }
   var he = typeof Symbol < "u" ? Symbol("util.promisify.custom") : void 0;
-  r.promisify = function(L) {
-    if (typeof L != "function")
+  r.promisify = function(F) {
+    if (typeof F != "function")
       throw new TypeError('The "original" argument must be of type Function');
-    if (he && L[he]) {
-      var W = L[he];
+    if (he && F[he]) {
+      var W = F[he];
       if (typeof W != "function")
         throw new TypeError('The "util.promisify.custom" argument must be of type Function');
       return Object.defineProperty(W, he, {
@@ -4996,50 +5018,50 @@ var Tt = An.exports;
       }), W;
     }
     function W() {
-      for (var J, w, b = new Promise(function(K, f) {
-        J = K, w = f;
+      for (var J, b, E = new Promise(function(K, f) {
+        J = K, b = f;
       }), k = [], G = 0; G < arguments.length; G++)
         k.push(arguments[G]);
       k.push(function(K, f) {
-        K ? w(K) : J(f);
+        K ? b(K) : J(f);
       });
       try {
-        L.apply(this, k);
+        F.apply(this, k);
       } catch (K) {
-        w(K);
+        b(K);
       }
-      return b;
+      return E;
     }
-    return Object.setPrototypeOf(W, Object.getPrototypeOf(L)), he && Object.defineProperty(W, he, {
+    return Object.setPrototypeOf(W, Object.getPrototypeOf(F)), he && Object.defineProperty(W, he, {
       value: W,
       enumerable: !1,
       writable: !1,
       configurable: !0
     }), Object.defineProperties(
       W,
-      e(L)
+      e(F)
     );
   }, r.promisify.custom = he;
-  function _e(O, L) {
-    if (!O) {
+  function _e(C, F) {
+    if (!C) {
       var W = new Error("Promise was rejected with a falsy value");
-      W.reason = O, O = W;
+      W.reason = C, C = W;
     }
-    return L(O);
+    return F(C);
   }
-  function Se(O) {
-    if (typeof O != "function")
+  function Se(C) {
+    if (typeof C != "function")
       throw new TypeError('The "original" argument must be of type Function');
-    function L() {
+    function F() {
       for (var W = [], J = 0; J < arguments.length; J++)
         W.push(arguments[J]);
-      var w = W.pop();
-      if (typeof w != "function")
+      var b = W.pop();
+      if (typeof b != "function")
         throw new TypeError("The last argument must be of type Function");
-      var b = this, k = function() {
-        return w.apply(b, arguments);
+      var E = this, k = function() {
+        return b.apply(E, arguments);
       };
-      O.apply(this, W).then(
+      C.apply(this, W).then(
         function(G) {
           ee.nextTick(k.bind(null, null, G));
         },
@@ -5048,71 +5070,71 @@ var Tt = An.exports;
         }
       );
     }
-    return Object.setPrototypeOf(L, Object.getPrototypeOf(O)), Object.defineProperties(
-      L,
-      e(O)
-    ), L;
+    return Object.setPrototypeOf(F, Object.getPrototypeOf(C)), Object.defineProperties(
+      F,
+      e(C)
+    ), F;
   }
   r.callbackify = Se;
-})(Ln);
+})(Bn);
 var qr, Pi;
-function Tf() {
+function Af() {
   if (Pi) return qr;
   Pi = 1;
-  function r(P, H) {
-    var F = Object.keys(P);
+  function r(P, $) {
+    var U = Object.keys(P);
     if (Object.getOwnPropertySymbols) {
       var g = Object.getOwnPropertySymbols(P);
-      H && (g = g.filter(function(E) {
-        return Object.getOwnPropertyDescriptor(P, E).enumerable;
-      })), F.push.apply(F, g);
+      $ && (g = g.filter(function(_) {
+        return Object.getOwnPropertyDescriptor(P, _).enumerable;
+      })), U.push.apply(U, g);
     }
-    return F;
+    return U;
   }
   function e(P) {
-    for (var H = 1; H < arguments.length; H++) {
-      var F = arguments[H] != null ? arguments[H] : {};
-      H % 2 ? r(Object(F), !0).forEach(function(g) {
-        t(P, g, F[g]);
-      }) : Object.getOwnPropertyDescriptors ? Object.defineProperties(P, Object.getOwnPropertyDescriptors(F)) : r(Object(F)).forEach(function(g) {
-        Object.defineProperty(P, g, Object.getOwnPropertyDescriptor(F, g));
+    for (var $ = 1; $ < arguments.length; $++) {
+      var U = arguments[$] != null ? arguments[$] : {};
+      $ % 2 ? r(Object(U), !0).forEach(function(g) {
+        t(P, g, U[g]);
+      }) : Object.getOwnPropertyDescriptors ? Object.defineProperties(P, Object.getOwnPropertyDescriptors(U)) : r(Object(U)).forEach(function(g) {
+        Object.defineProperty(P, g, Object.getOwnPropertyDescriptor(U, g));
       });
     }
     return P;
   }
-  function t(P, H, F) {
-    return H = c(H), H in P ? Object.defineProperty(P, H, { value: F, enumerable: !0, configurable: !0, writable: !0 }) : P[H] = F, P;
+  function t(P, $, U) {
+    return $ = c($), $ in P ? Object.defineProperty(P, $, { value: U, enumerable: !0, configurable: !0, writable: !0 }) : P[$] = U, P;
   }
-  function n(P, H) {
-    if (!(P instanceof H))
+  function n(P, $) {
+    if (!(P instanceof $))
       throw new TypeError("Cannot call a class as a function");
   }
-  function i(P, H) {
-    for (var F = 0; F < H.length; F++) {
-      var g = H[F];
+  function i(P, $) {
+    for (var U = 0; U < $.length; U++) {
+      var g = $[U];
       g.enumerable = g.enumerable || !1, g.configurable = !0, "value" in g && (g.writable = !0), Object.defineProperty(P, c(g.key), g);
     }
   }
-  function a(P, H, F) {
-    return H && i(P.prototype, H), Object.defineProperty(P, "prototype", { writable: !1 }), P;
+  function a(P, $, U) {
+    return $ && i(P.prototype, $), Object.defineProperty(P, "prototype", { writable: !1 }), P;
   }
   function c(P) {
-    var H = p(P, "string");
-    return typeof H == "symbol" ? H : String(H);
+    var $ = p(P, "string");
+    return typeof $ == "symbol" ? $ : String($);
   }
-  function p(P, H) {
+  function p(P, $) {
     if (typeof P != "object" || P === null) return P;
-    var F = P[Symbol.toPrimitive];
-    if (F !== void 0) {
-      var g = F.call(P, H);
+    var U = P[Symbol.toPrimitive];
+    if (U !== void 0) {
+      var g = U.call(P, $);
       if (typeof g != "object") return g;
       throw new TypeError("@@toPrimitive must return a primitive value.");
     }
     return String(P);
   }
-  var h = tt, y = h.Buffer, m = Ln, S = m.inspect, R = S && S.custom || "inspect";
-  function D(P, H, F) {
-    y.prototype.copy.call(P, H, F);
+  var h = tt, y = h.Buffer, m = Bn, v = m.inspect, R = v && v.custom || "inspect";
+  function B(P, $, U) {
+    y.prototype.copy.call(P, $, U);
   }
   return qr = /* @__PURE__ */ function() {
     function P() {
@@ -5120,18 +5142,18 @@ function Tf() {
     }
     return a(P, [{
       key: "push",
-      value: function(F) {
+      value: function(U) {
         var g = {
-          data: F,
+          data: U,
           next: null
         };
         this.length > 0 ? this.tail.next = g : this.head = g, this.tail = g, ++this.length;
       }
     }, {
       key: "unshift",
-      value: function(F) {
+      value: function(U) {
         var g = {
-          data: F,
+          data: U,
           next: this.head
         };
         this.length === 0 && (this.tail = g), this.head = g, ++this.length;
@@ -5140,8 +5162,8 @@ function Tf() {
       key: "shift",
       value: function() {
         if (this.length !== 0) {
-          var F = this.head.data;
-          return this.length === 1 ? this.head = this.tail = null : this.head = this.head.next, --this.length, F;
+          var U = this.head.data;
+          return this.length === 1 ? this.head = this.tail = null : this.head = this.head.next, --this.length, U;
         }
       }
     }, {
@@ -5151,25 +5173,25 @@ function Tf() {
       }
     }, {
       key: "join",
-      value: function(F) {
+      value: function(U) {
         if (this.length === 0) return "";
-        for (var g = this.head, E = "" + g.data; g = g.next; ) E += F + g.data;
-        return E;
+        for (var g = this.head, _ = "" + g.data; g = g.next; ) _ += U + g.data;
+        return _;
       }
     }, {
       key: "concat",
-      value: function(F) {
+      value: function(U) {
         if (this.length === 0) return y.alloc(0);
-        for (var g = y.allocUnsafe(F >>> 0), E = this.head, T = 0; E; )
-          D(E.data, g, T), T += E.data.length, E = E.next;
+        for (var g = y.allocUnsafe(U >>> 0), _ = this.head, T = 0; _; )
+          B(_.data, g, T), T += _.data.length, _ = _.next;
         return g;
       }
       // Consumes a specified amount of bytes or characters from the buffered data.
     }, {
       key: "consume",
-      value: function(F, g) {
-        var E;
-        return F < this.head.data.length ? (E = this.head.data.slice(0, F), this.head.data = this.head.data.slice(F)) : F === this.head.data.length ? E = this.shift() : E = g ? this._getString(F) : this._getBuffer(F), E;
+      value: function(U, g) {
+        var _;
+        return U < this.head.data.length ? (_ = this.head.data.slice(0, U), this.head.data = this.head.data.slice(U)) : U === this.head.data.length ? _ = this.shift() : _ = g ? this._getString(U) : this._getBuffer(U), _;
       }
     }, {
       key: "first",
@@ -5179,27 +5201,27 @@ function Tf() {
       // Consumes a specified amount of characters from the buffered data.
     }, {
       key: "_getString",
-      value: function(F) {
-        var g = this.head, E = 1, T = g.data;
-        for (F -= T.length; g = g.next; ) {
-          var I = g.data, A = F > I.length ? I.length : F;
-          if (A === I.length ? T += I : T += I.slice(0, F), F -= A, F === 0) {
-            A === I.length ? (++E, g.next ? this.head = g.next : this.head = this.tail = null) : (this.head = g, g.data = I.slice(A));
+      value: function(U) {
+        var g = this.head, _ = 1, T = g.data;
+        for (U -= T.length; g = g.next; ) {
+          var I = g.data, A = U > I.length ? I.length : U;
+          if (A === I.length ? T += I : T += I.slice(0, U), U -= A, U === 0) {
+            A === I.length ? (++_, g.next ? this.head = g.next : this.head = this.tail = null) : (this.head = g, g.data = I.slice(A));
             break;
           }
-          ++E;
+          ++_;
         }
-        return this.length -= E, T;
+        return this.length -= _, T;
       }
       // Consumes a specified amount of bytes from the buffered data.
     }, {
       key: "_getBuffer",
-      value: function(F) {
-        var g = y.allocUnsafe(F), E = this.head, T = 1;
-        for (E.data.copy(g), F -= E.data.length; E = E.next; ) {
-          var I = E.data, A = F > I.length ? I.length : F;
-          if (I.copy(g, g.length - F, 0, A), F -= A, F === 0) {
-            A === I.length ? (++T, E.next ? this.head = E.next : this.head = this.tail = null) : (this.head = E, E.data = I.slice(A));
+      value: function(U) {
+        var g = y.allocUnsafe(U), _ = this.head, T = 1;
+        for (_.data.copy(g), U -= _.data.length; _ = _.next; ) {
+          var I = _.data, A = U > I.length ? I.length : U;
+          if (I.copy(g, g.length - U, 0, A), U -= A, U === 0) {
+            A === I.length ? (++T, _.next ? this.head = _.next : this.head = this.tail = null) : (this.head = _, _.data = I.slice(A));
             break;
           }
           ++T;
@@ -5209,8 +5231,8 @@ function Tf() {
       // Make sure the linked list only shows the minimal necessary information.
     }, {
       key: R,
-      value: function(F, g) {
-        return S(this, e(e({}, g), {}, {
+      value: function(U, g) {
+        return v(this, e(e({}, g), {}, {
           // Only inspect one level.
           depth: 0,
           // It should not recurse.
@@ -5220,34 +5242,34 @@ function Tf() {
     }]), P;
   }(), qr;
 }
-function Af(r, e) {
+function Rf(r, e) {
   var t = this, n = this._readableState && this._readableState.destroyed, i = this._writableState && this._writableState.destroyed;
-  return n || i ? (e ? e(r) : r && (this._writableState ? this._writableState.errorEmitted || (this._writableState.errorEmitted = !0, ee.nextTick(Rn, this, r)) : ee.nextTick(Rn, this, r)), this) : (this._readableState && (this._readableState.destroyed = !0), this._writableState && (this._writableState.destroyed = !0), this._destroy(r || null, function(a) {
+  return n || i ? (e ? e(r) : r && (this._writableState ? this._writableState.errorEmitted || (this._writableState.errorEmitted = !0, ee.nextTick(On, this, r)) : ee.nextTick(On, this, r)), this) : (this._readableState && (this._readableState.destroyed = !0), this._writableState && (this._writableState.destroyed = !0), this._destroy(r || null, function(a) {
     !e && a ? t._writableState ? t._writableState.errorEmitted ? ee.nextTick(or, t) : (t._writableState.errorEmitted = !0, ee.nextTick(ki, t, a)) : ee.nextTick(ki, t, a) : e ? (ee.nextTick(or, t), e(a)) : ee.nextTick(or, t);
   }), this);
 }
 function ki(r, e) {
-  Rn(r, e), or(r);
+  On(r, e), or(r);
 }
 function or(r) {
   r._writableState && !r._writableState.emitClose || r._readableState && !r._readableState.emitClose || r.emit("close");
 }
-function Rf() {
+function Of() {
   this._readableState && (this._readableState.destroyed = !1, this._readableState.reading = !1, this._readableState.ended = !1, this._readableState.endEmitted = !1), this._writableState && (this._writableState.destroyed = !1, this._writableState.ended = !1, this._writableState.ending = !1, this._writableState.finalCalled = !1, this._writableState.prefinished = !1, this._writableState.finished = !1, this._writableState.errorEmitted = !1);
 }
-function Rn(r, e) {
+function On(r, e) {
   r.emit("error", e);
 }
-function Of(r, e) {
+function Cf(r, e) {
   var t = r._readableState, n = r._writableState;
   t && t.autoDestroy || n && n.autoDestroy ? r.destroy(e) : r.emit("error", e);
 }
 var is = {
-  destroy: Af,
-  undestroy: Rf,
-  errorOrDestroy: Of
+  destroy: Rf,
+  undestroy: Of,
+  errorOrDestroy: Cf
 }, rt = {};
-function Cf(r, e) {
+function If(r, e) {
   r.prototype = Object.create(e.prototype), r.prototype.constructor = r, r.__proto__ = e;
 }
 var os = {};
@@ -5257,7 +5279,7 @@ function Oe(r, e, t) {
     return typeof e == "string" ? e : e(a, c, p);
   }
   var i = /* @__PURE__ */ function(a) {
-    Cf(c, a);
+    If(c, a);
     function c(p, h, y) {
       return a.call(this, n(p, h, y)) || this;
     }
@@ -5274,13 +5296,13 @@ function Fi(r, e) {
   } else
     return "of ".concat(e, " ").concat(String(r));
 }
-function If(r, e, t) {
+function xf(r, e, t) {
   return r.substr(0, e.length) === e;
 }
-function xf(r, e, t) {
+function Pf(r, e, t) {
   return (t === void 0 || t > r.length) && (t = r.length), r.substring(t - e.length, t) === e;
 }
-function Pf(r, e, t) {
+function kf(r, e, t) {
   return typeof t != "number" && (t = 0), t + e.length > r.length ? !1 : r.indexOf(e, t) !== -1;
 }
 Oe("ERR_INVALID_OPT_VALUE", function(r, e) {
@@ -5288,12 +5310,12 @@ Oe("ERR_INVALID_OPT_VALUE", function(r, e) {
 }, TypeError);
 Oe("ERR_INVALID_ARG_TYPE", function(r, e, t) {
   var n;
-  typeof e == "string" && If(e, "not ") ? (n = "must not be", e = e.replace(/^not /, "")) : n = "must be";
+  typeof e == "string" && xf(e, "not ") ? (n = "must not be", e = e.replace(/^not /, "")) : n = "must be";
   var i;
-  if (xf(r, " argument"))
+  if (Pf(r, " argument"))
     i = "The ".concat(r, " ").concat(n, " ").concat(Fi(e, "type"));
   else {
-    var a = Pf(r, ".") ? "property" : "argument";
+    var a = kf(r, ".") ? "property" : "argument";
     i = 'The "'.concat(r, '" ').concat(a, " ").concat(n, " ").concat(Fi(e, "type"));
   }
   return i += ". Received type ".concat(typeof t), i;
@@ -5315,25 +5337,25 @@ Oe("ERR_UNKNOWN_ENCODING", function(r) {
 }, TypeError);
 Oe("ERR_STREAM_UNSHIFT_AFTER_END_EVENT", "stream.unshift() after end event");
 rt.codes = os;
-var kf = rt.codes.ERR_INVALID_OPT_VALUE;
-function Ff(r, e, t) {
+var Ff = rt.codes.ERR_INVALID_OPT_VALUE;
+function Lf(r, e, t) {
   return r.highWaterMark != null ? r.highWaterMark : e ? r[t] : null;
 }
-function Lf(r, e, t, n) {
-  var i = Ff(e, n, t);
+function Bf(r, e, t, n) {
+  var i = Lf(e, n, t);
   if (i != null) {
     if (!(isFinite(i) && Math.floor(i) === i) || i < 0) {
       var a = n ? t : "highWaterMark";
-      throw new kf(a, i);
+      throw new Ff(a, i);
     }
     return Math.floor(i);
   }
   return r.objectMode ? 16 : 16 * 1024;
 }
 var ss = {
-  getHighWaterMark: Lf
-}, Bf = Mf;
-function Mf(r, e) {
+  getHighWaterMark: Bf
+}, Mf = Df;
+function Df(r, e) {
   if (Gr("noDeprecation"))
     return r;
   var t = !1;
@@ -5359,43 +5381,43 @@ function Gr(r) {
 var zr, Li;
 function as() {
   if (Li) return zr;
-  Li = 1, zr = U;
-  function r(w) {
-    var b = this;
+  Li = 1, zr = N;
+  function r(b) {
+    var E = this;
     this.next = null, this.entry = null, this.finish = function() {
-      J(b, w);
+      J(E, b);
     };
   }
   var e;
-  U.WritableState = B;
+  N.WritableState = L;
   var t = {
-    deprecate: Bf
+    deprecate: Mf
   }, n = Lo, i = tt.Buffer, a = (typeof xe < "u" ? xe : typeof window < "u" ? window : typeof self < "u" ? self : {}).Uint8Array || function() {
   };
-  function c(w) {
-    return i.from(w);
+  function c(b) {
+    return i.from(b);
   }
-  function p(w) {
-    return i.isBuffer(w) || w instanceof a;
+  function p(b) {
+    return i.isBuffer(b) || b instanceof a;
   }
-  var h = is, y = ss, m = y.getHighWaterMark, S = rt.codes, R = S.ERR_INVALID_ARG_TYPE, D = S.ERR_METHOD_NOT_IMPLEMENTED, P = S.ERR_MULTIPLE_CALLBACK, H = S.ERR_STREAM_CANNOT_PIPE, F = S.ERR_STREAM_DESTROYED, g = S.ERR_STREAM_NULL_VALUES, E = S.ERR_STREAM_WRITE_AFTER_END, T = S.ERR_UNKNOWN_ENCODING, I = h.errorOrDestroy;
-  Tt(U, n);
+  var h = is, y = ss, m = y.getHighWaterMark, v = rt.codes, R = v.ERR_INVALID_ARG_TYPE, B = v.ERR_METHOD_NOT_IMPLEMENTED, P = v.ERR_MULTIPLE_CALLBACK, $ = v.ERR_STREAM_CANNOT_PIPE, U = v.ERR_STREAM_DESTROYED, g = v.ERR_STREAM_NULL_VALUES, _ = v.ERR_STREAM_WRITE_AFTER_END, T = v.ERR_UNKNOWN_ENCODING, I = h.errorOrDestroy;
+  Tt(N, n);
   function A() {
   }
-  function B(w, b, k) {
-    e = e || Et(), w = w || {}, typeof k != "boolean" && (k = b instanceof e), this.objectMode = !!w.objectMode, k && (this.objectMode = this.objectMode || !!w.writableObjectMode), this.highWaterMark = m(this, w, "writableHighWaterMark", k), this.finalCalled = !1, this.needDrain = !1, this.ending = !1, this.ended = !1, this.finished = !1, this.destroyed = !1;
-    var G = w.decodeStrings === !1;
-    this.decodeStrings = !G, this.defaultEncoding = w.defaultEncoding || "utf8", this.length = 0, this.writing = !1, this.corked = 0, this.sync = !0, this.bufferProcessing = !1, this.onwrite = function(K) {
-      de(b, K);
-    }, this.writecb = null, this.writelen = 0, this.bufferedRequest = null, this.lastBufferedRequest = null, this.pendingcb = 0, this.prefinished = !1, this.errorEmitted = !1, this.emitClose = w.emitClose !== !1, this.autoDestroy = !!w.autoDestroy, this.bufferedRequestCount = 0, this.corkedRequestsFree = new r(this);
+  function L(b, E, k) {
+    e = e || Et(), b = b || {}, typeof k != "boolean" && (k = E instanceof e), this.objectMode = !!b.objectMode, k && (this.objectMode = this.objectMode || !!b.writableObjectMode), this.highWaterMark = m(this, b, "writableHighWaterMark", k), this.finalCalled = !1, this.needDrain = !1, this.ending = !1, this.ended = !1, this.finished = !1, this.destroyed = !1;
+    var G = b.decodeStrings === !1;
+    this.decodeStrings = !G, this.defaultEncoding = b.defaultEncoding || "utf8", this.length = 0, this.writing = !1, this.corked = 0, this.sync = !0, this.bufferProcessing = !1, this.onwrite = function(K) {
+      de(E, K);
+    }, this.writecb = null, this.writelen = 0, this.bufferedRequest = null, this.lastBufferedRequest = null, this.pendingcb = 0, this.prefinished = !1, this.errorEmitted = !1, this.emitClose = b.emitClose !== !1, this.autoDestroy = !!b.autoDestroy, this.bufferedRequestCount = 0, this.corkedRequestsFree = new r(this);
   }
-  B.prototype.getBuffer = function() {
-    for (var b = this.bufferedRequest, k = []; b; )
-      k.push(b), b = b.next;
+  L.prototype.getBuffer = function() {
+    for (var E = this.bufferedRequest, k = []; E; )
+      k.push(E), E = E.next;
     return k;
   }, function() {
     try {
-      Object.defineProperty(B.prototype, "buffer", {
+      Object.defineProperty(L.prototype, "buffer", {
         get: t.deprecate(function() {
           return this.getBuffer();
         }, "_writableState.buffer is deprecated. Use _writableState.getBuffer instead.", "DEP0003")
@@ -5403,43 +5425,43 @@ function as() {
     } catch {
     }
   }();
-  var C;
-  typeof Symbol == "function" && Symbol.hasInstance && typeof Function.prototype[Symbol.hasInstance] == "function" ? (C = Function.prototype[Symbol.hasInstance], Object.defineProperty(U, Symbol.hasInstance, {
-    value: function(b) {
-      return C.call(this, b) ? !0 : this !== U ? !1 : b && b._writableState instanceof B;
+  var O;
+  typeof Symbol == "function" && Symbol.hasInstance && typeof Function.prototype[Symbol.hasInstance] == "function" ? (O = Function.prototype[Symbol.hasInstance], Object.defineProperty(N, Symbol.hasInstance, {
+    value: function(E) {
+      return O.call(this, E) ? !0 : this !== N ? !1 : E && E._writableState instanceof L;
     }
-  })) : C = function(b) {
-    return b instanceof this;
+  })) : O = function(E) {
+    return E instanceof this;
   };
-  function U(w) {
+  function N(b) {
     e = e || Et();
-    var b = this instanceof e;
-    if (!b && !C.call(U, this)) return new U(w);
-    this._writableState = new B(w, this, b), this.writable = !0, w && (typeof w.write == "function" && (this._write = w.write), typeof w.writev == "function" && (this._writev = w.writev), typeof w.destroy == "function" && (this._destroy = w.destroy), typeof w.final == "function" && (this._final = w.final)), n.call(this);
+    var E = this instanceof e;
+    if (!E && !O.call(N, this)) return new N(b);
+    this._writableState = new L(b, this, E), this.writable = !0, b && (typeof b.write == "function" && (this._write = b.write), typeof b.writev == "function" && (this._writev = b.writev), typeof b.destroy == "function" && (this._destroy = b.destroy), typeof b.final == "function" && (this._final = b.final)), n.call(this);
   }
-  U.prototype.pipe = function() {
-    I(this, new H());
+  N.prototype.pipe = function() {
+    I(this, new $());
   };
-  function j(w, b) {
-    var k = new E();
-    I(w, k), ee.nextTick(b, k);
+  function j(b, E) {
+    var k = new _();
+    I(b, k), ee.nextTick(E, k);
   }
-  function Y(w, b, k, G) {
+  function Y(b, E, k, G) {
     var K;
-    return k === null ? K = new g() : typeof k != "string" && !b.objectMode && (K = new R("chunk", ["string", "Buffer"], k)), K ? (I(w, K), ee.nextTick(G, K), !1) : !0;
+    return k === null ? K = new g() : typeof k != "string" && !E.objectMode && (K = new R("chunk", ["string", "Buffer"], k)), K ? (I(b, K), ee.nextTick(G, K), !1) : !0;
   }
-  U.prototype.write = function(w, b, k) {
-    var G = this._writableState, K = !1, f = !G.objectMode && p(w);
-    return f && !i.isBuffer(w) && (w = c(w)), typeof b == "function" && (k = b, b = null), f ? b = "buffer" : b || (b = G.defaultEncoding), typeof k != "function" && (k = A), G.ending ? j(this, k) : (f || Y(this, G, w, k)) && (G.pendingcb++, K = v(this, G, f, w, b, k)), K;
-  }, U.prototype.cork = function() {
+  N.prototype.write = function(b, E, k) {
+    var G = this._writableState, K = !1, f = !G.objectMode && p(b);
+    return f && !i.isBuffer(b) && (b = c(b)), typeof E == "function" && (k = E, E = null), f ? E = "buffer" : E || (E = G.defaultEncoding), typeof k != "function" && (k = A), G.ending ? j(this, k) : (f || Y(this, G, b, k)) && (G.pendingcb++, K = S(this, G, f, b, E, k)), K;
+  }, N.prototype.cork = function() {
     this._writableState.corked++;
-  }, U.prototype.uncork = function() {
-    var w = this._writableState;
-    w.corked && (w.corked--, !w.writing && !w.corked && !w.bufferProcessing && w.bufferedRequest && he(this, w));
-  }, U.prototype.setDefaultEncoding = function(b) {
-    if (typeof b == "string" && (b = b.toLowerCase()), !(["hex", "utf8", "utf-8", "ascii", "binary", "base64", "ucs2", "ucs-2", "utf16le", "utf-16le", "raw"].indexOf((b + "").toLowerCase()) > -1)) throw new T(b);
-    return this._writableState.defaultEncoding = b, this;
-  }, Object.defineProperty(U.prototype, "writableBuffer", {
+  }, N.prototype.uncork = function() {
+    var b = this._writableState;
+    b.corked && (b.corked--, !b.writing && !b.corked && !b.bufferProcessing && b.bufferedRequest && he(this, b));
+  }, N.prototype.setDefaultEncoding = function(E) {
+    if (typeof E == "string" && (E = E.toLowerCase()), !(["hex", "utf8", "utf-8", "ascii", "binary", "base64", "ucs2", "ucs-2", "utf16le", "utf-16le", "raw"].indexOf((E + "").toLowerCase()) > -1)) throw new T(E);
+    return this._writableState.defaultEncoding = E, this;
+  }, Object.defineProperty(N.prototype, "writableBuffer", {
     // making it explicit this property is not enumerable
     // because otherwise some prototype manipulation in
     // userland will fail
@@ -5448,10 +5470,10 @@ function as() {
       return this._writableState && this._writableState.getBuffer();
     }
   });
-  function X(w, b, k) {
-    return !w.objectMode && w.decodeStrings !== !1 && typeof b == "string" && (b = i.from(b, k)), b;
+  function X(b, E, k) {
+    return !b.objectMode && b.decodeStrings !== !1 && typeof E == "string" && (E = i.from(E, k)), E;
   }
-  Object.defineProperty(U.prototype, "writableHighWaterMark", {
+  Object.defineProperty(N.prototype, "writableHighWaterMark", {
     // making it explicit this property is not enumerable
     // because otherwise some prototype manipulation in
     // userland will fail
@@ -5460,76 +5482,76 @@ function as() {
       return this._writableState.highWaterMark;
     }
   });
-  function v(w, b, k, G, K, f) {
+  function S(b, E, k, G, K, f) {
     if (!k) {
-      var d = X(b, G, K);
+      var d = X(E, G, K);
       G !== d && (k = !0, K = "buffer", G = d);
     }
-    var $ = b.objectMode ? 1 : G.length;
-    b.length += $;
-    var V = b.length < b.highWaterMark;
-    if (V || (b.needDrain = !0), b.writing || b.corked) {
-      var ae = b.lastBufferedRequest;
-      b.lastBufferedRequest = {
+    var H = E.objectMode ? 1 : G.length;
+    E.length += H;
+    var V = E.length < E.highWaterMark;
+    if (V || (E.needDrain = !0), E.writing || E.corked) {
+      var ae = E.lastBufferedRequest;
+      E.lastBufferedRequest = {
         chunk: G,
         encoding: K,
         isBuf: k,
         callback: f,
         next: null
-      }, ae ? ae.next = b.lastBufferedRequest : b.bufferedRequest = b.lastBufferedRequest, b.bufferedRequestCount += 1;
+      }, ae ? ae.next = E.lastBufferedRequest : E.bufferedRequest = E.lastBufferedRequest, E.bufferedRequestCount += 1;
     } else
-      Z(w, b, !1, $, G, K, f);
+      Z(b, E, !1, H, G, K, f);
     return V;
   }
-  function Z(w, b, k, G, K, f, d) {
-    b.writelen = G, b.writecb = d, b.writing = !0, b.sync = !0, b.destroyed ? b.onwrite(new F("write")) : k ? w._writev(K, b.onwrite) : w._write(K, f, b.onwrite), b.sync = !1;
+  function Z(b, E, k, G, K, f, d) {
+    E.writelen = G, E.writecb = d, E.writing = !0, E.sync = !0, E.destroyed ? E.onwrite(new U("write")) : k ? b._writev(K, E.onwrite) : b._write(K, f, E.onwrite), E.sync = !1;
   }
-  function te(w, b, k, G, K) {
-    --b.pendingcb, k ? (ee.nextTick(K, G), ee.nextTick(L, w, b), w._writableState.errorEmitted = !0, I(w, G)) : (K(G), w._writableState.errorEmitted = !0, I(w, G), L(w, b));
+  function te(b, E, k, G, K) {
+    --E.pendingcb, k ? (ee.nextTick(K, G), ee.nextTick(F, b, E), b._writableState.errorEmitted = !0, I(b, G)) : (K(G), b._writableState.errorEmitted = !0, I(b, G), F(b, E));
   }
-  function oe(w) {
-    w.writing = !1, w.writecb = null, w.length -= w.writelen, w.writelen = 0;
+  function oe(b) {
+    b.writing = !1, b.writecb = null, b.length -= b.writelen, b.writelen = 0;
   }
-  function de(w, b) {
-    var k = w._writableState, G = k.sync, K = k.writecb;
+  function de(b, E) {
+    var k = b._writableState, G = k.sync, K = k.writecb;
     if (typeof K != "function") throw new P();
-    if (oe(k), b) te(w, k, G, b, K);
+    if (oe(k), E) te(b, k, G, E, K);
     else {
-      var f = _e(k) || w.destroyed;
-      !f && !k.corked && !k.bufferProcessing && k.bufferedRequest && he(w, k), G ? ee.nextTick(ye, w, k, f, K) : ye(w, k, f, K);
+      var f = _e(k) || b.destroyed;
+      !f && !k.corked && !k.bufferProcessing && k.bufferedRequest && he(b, k), G ? ee.nextTick(ye, b, k, f, K) : ye(b, k, f, K);
     }
   }
-  function ye(w, b, k, G) {
-    k || ue(w, b), b.pendingcb--, G(), L(w, b);
+  function ye(b, E, k, G) {
+    k || ue(b, E), E.pendingcb--, G(), F(b, E);
   }
-  function ue(w, b) {
-    b.length === 0 && b.needDrain && (b.needDrain = !1, w.emit("drain"));
+  function ue(b, E) {
+    E.length === 0 && E.needDrain && (E.needDrain = !1, b.emit("drain"));
   }
-  function he(w, b) {
-    b.bufferProcessing = !0;
-    var k = b.bufferedRequest;
-    if (w._writev && k && k.next) {
-      var G = b.bufferedRequestCount, K = new Array(G), f = b.corkedRequestsFree;
+  function he(b, E) {
+    E.bufferProcessing = !0;
+    var k = E.bufferedRequest;
+    if (b._writev && k && k.next) {
+      var G = E.bufferedRequestCount, K = new Array(G), f = E.corkedRequestsFree;
       f.entry = k;
-      for (var d = 0, $ = !0; k; )
-        K[d] = k, k.isBuf || ($ = !1), k = k.next, d += 1;
-      K.allBuffers = $, Z(w, b, !0, b.length, K, "", f.finish), b.pendingcb++, b.lastBufferedRequest = null, f.next ? (b.corkedRequestsFree = f.next, f.next = null) : b.corkedRequestsFree = new r(b), b.bufferedRequestCount = 0;
+      for (var d = 0, H = !0; k; )
+        K[d] = k, k.isBuf || (H = !1), k = k.next, d += 1;
+      K.allBuffers = H, Z(b, E, !0, E.length, K, "", f.finish), E.pendingcb++, E.lastBufferedRequest = null, f.next ? (E.corkedRequestsFree = f.next, f.next = null) : E.corkedRequestsFree = new r(E), E.bufferedRequestCount = 0;
     } else {
       for (; k; ) {
-        var V = k.chunk, ae = k.encoding, Q = k.callback, ce = b.objectMode ? 1 : V.length;
-        if (Z(w, b, !1, ce, V, ae, Q), k = k.next, b.bufferedRequestCount--, b.writing)
+        var V = k.chunk, ae = k.encoding, Q = k.callback, ce = E.objectMode ? 1 : V.length;
+        if (Z(b, E, !1, ce, V, ae, Q), k = k.next, E.bufferedRequestCount--, E.writing)
           break;
       }
-      k === null && (b.lastBufferedRequest = null);
+      k === null && (E.lastBufferedRequest = null);
     }
-    b.bufferedRequest = k, b.bufferProcessing = !1;
+    E.bufferedRequest = k, E.bufferProcessing = !1;
   }
-  U.prototype._write = function(w, b, k) {
-    k(new D("_write()"));
-  }, U.prototype._writev = null, U.prototype.end = function(w, b, k) {
+  N.prototype._write = function(b, E, k) {
+    k(new B("_write()"));
+  }, N.prototype._writev = null, N.prototype.end = function(b, E, k) {
     var G = this._writableState;
-    return typeof w == "function" ? (k = w, w = null, b = null) : typeof b == "function" && (k = b, b = null), w != null && this.write(w, b), G.corked && (G.corked = 1, this.uncork()), G.ending || W(this, G, k), this;
-  }, Object.defineProperty(U.prototype, "writableLength", {
+    return typeof b == "function" ? (k = b, b = null, E = null) : typeof E == "function" && (k = E, E = null), b != null && this.write(b, E), G.corked && (G.corked = 1, this.uncork()), G.ending || W(this, G, k), this;
+  }, Object.defineProperty(N.prototype, "writableLength", {
     // making it explicit this property is not enumerable
     // because otherwise some prototype manipulation in
     // userland will fail
@@ -5538,37 +5560,37 @@ function as() {
       return this._writableState.length;
     }
   });
-  function _e(w) {
-    return w.ending && w.length === 0 && w.bufferedRequest === null && !w.finished && !w.writing;
+  function _e(b) {
+    return b.ending && b.length === 0 && b.bufferedRequest === null && !b.finished && !b.writing;
   }
-  function Se(w, b) {
-    w._final(function(k) {
-      b.pendingcb--, k && I(w, k), b.prefinished = !0, w.emit("prefinish"), L(w, b);
+  function Se(b, E) {
+    b._final(function(k) {
+      E.pendingcb--, k && I(b, k), E.prefinished = !0, b.emit("prefinish"), F(b, E);
     });
   }
-  function O(w, b) {
-    !b.prefinished && !b.finalCalled && (typeof w._final == "function" && !b.destroyed ? (b.pendingcb++, b.finalCalled = !0, ee.nextTick(Se, w, b)) : (b.prefinished = !0, w.emit("prefinish")));
+  function C(b, E) {
+    !E.prefinished && !E.finalCalled && (typeof b._final == "function" && !E.destroyed ? (E.pendingcb++, E.finalCalled = !0, ee.nextTick(Se, b, E)) : (E.prefinished = !0, b.emit("prefinish")));
   }
-  function L(w, b) {
-    var k = _e(b);
-    if (k && (O(w, b), b.pendingcb === 0 && (b.finished = !0, w.emit("finish"), b.autoDestroy))) {
-      var G = w._readableState;
-      (!G || G.autoDestroy && G.endEmitted) && w.destroy();
+  function F(b, E) {
+    var k = _e(E);
+    if (k && (C(b, E), E.pendingcb === 0 && (E.finished = !0, b.emit("finish"), E.autoDestroy))) {
+      var G = b._readableState;
+      (!G || G.autoDestroy && G.endEmitted) && b.destroy();
     }
     return k;
   }
-  function W(w, b, k) {
-    b.ending = !0, L(w, b), k && (b.finished ? ee.nextTick(k) : w.once("finish", k)), b.ended = !0, w.writable = !1;
+  function W(b, E, k) {
+    E.ending = !0, F(b, E), k && (E.finished ? ee.nextTick(k) : b.once("finish", k)), E.ended = !0, b.writable = !1;
   }
-  function J(w, b, k) {
-    var G = w.entry;
-    for (w.entry = null; G; ) {
+  function J(b, E, k) {
+    var G = b.entry;
+    for (b.entry = null; G; ) {
       var K = G.callback;
-      b.pendingcb--, K(k), G = G.next;
+      E.pendingcb--, K(k), G = G.next;
     }
-    b.corkedRequestsFree.next = w;
+    E.corkedRequestsFree.next = b;
   }
-  return Object.defineProperty(U.prototype, "destroyed", {
+  return Object.defineProperty(N.prototype, "destroyed", {
     // making it explicit this property is not enumerable
     // because otherwise some prototype manipulation in
     // userland will fail
@@ -5576,11 +5598,11 @@ function as() {
     get: function() {
       return this._writableState === void 0 ? !1 : this._writableState.destroyed;
     },
-    set: function(b) {
-      this._writableState && (this._writableState.destroyed = b);
+    set: function(E) {
+      this._writableState && (this._writableState.destroyed = E);
     }
-  }), U.prototype.destroy = h.destroy, U.prototype._undestroy = h.undestroy, U.prototype._destroy = function(w, b) {
-    b(w);
+  }), N.prototype.destroy = h.destroy, N.prototype._undestroy = h.undestroy, N.prototype._destroy = function(b, E) {
+    E(b);
   }, zr;
 }
 var Vr, Bi;
@@ -5589,7 +5611,7 @@ function Et() {
   Bi = 1;
   var r = Object.keys || function(y) {
     var m = [];
-    for (var S in y) m.push(S);
+    for (var v in y) m.push(v);
     return m;
   };
   Vr = c;
@@ -5671,7 +5693,7 @@ function Di() {
   };
   function t(g) {
     if (!g) return "utf8";
-    for (var E; ; )
+    for (var _; ; )
       switch (g) {
         case "utf8":
         case "utf-8":
@@ -5689,44 +5711,44 @@ function Di() {
         case "hex":
           return g;
         default:
-          if (E) return;
-          g = ("" + g).toLowerCase(), E = !0;
+          if (_) return;
+          g = ("" + g).toLowerCase(), _ = !0;
       }
   }
   function n(g) {
-    var E = t(g);
-    if (typeof E != "string" && (r.isEncoding === e || !e(g))) throw new Error("Unknown encoding: " + g);
-    return E || g;
+    var _ = t(g);
+    if (typeof _ != "string" && (r.isEncoding === e || !e(g))) throw new Error("Unknown encoding: " + g);
+    return _ || g;
   }
   Yr.StringDecoder = i;
   function i(g) {
     this.encoding = n(g);
-    var E;
+    var _;
     switch (this.encoding) {
       case "utf16le":
-        this.text = S, this.end = R, E = 4;
+        this.text = v, this.end = R, _ = 4;
         break;
       case "utf8":
-        this.fillLast = h, E = 4;
+        this.fillLast = h, _ = 4;
         break;
       case "base64":
-        this.text = D, this.end = P, E = 3;
+        this.text = B, this.end = P, _ = 3;
         break;
       default:
-        this.write = H, this.end = F;
+        this.write = $, this.end = U;
         return;
     }
-    this.lastNeed = 0, this.lastTotal = 0, this.lastChar = r.allocUnsafe(E);
+    this.lastNeed = 0, this.lastTotal = 0, this.lastChar = r.allocUnsafe(_);
   }
   i.prototype.write = function(g) {
     if (g.length === 0) return "";
-    var E, T;
+    var _, T;
     if (this.lastNeed) {
-      if (E = this.fillLast(g), E === void 0) return "";
+      if (_ = this.fillLast(g), _ === void 0) return "";
       T = this.lastNeed, this.lastNeed = 0;
     } else
       T = 0;
-    return T < g.length ? E ? E + this.text(g, T) : this.text(g, T) : E || "";
+    return T < g.length ? _ ? _ + this.text(g, T) : this.text(g, T) : _ || "";
   }, i.prototype.end = m, i.prototype.text = y, i.prototype.fillLast = function(g) {
     if (this.lastNeed <= g.length)
       return g.copy(this.lastChar, this.lastTotal - this.lastNeed, 0, this.lastNeed), this.lastChar.toString(this.encoding, 0, this.lastTotal);
@@ -5735,43 +5757,43 @@ function Di() {
   function a(g) {
     return g <= 127 ? 0 : g >> 5 === 6 ? 2 : g >> 4 === 14 ? 3 : g >> 3 === 30 ? 4 : g >> 6 === 2 ? -1 : -2;
   }
-  function c(g, E, T) {
-    var I = E.length - 1;
+  function c(g, _, T) {
+    var I = _.length - 1;
     if (I < T) return 0;
-    var A = a(E[I]);
-    return A >= 0 ? (A > 0 && (g.lastNeed = A - 1), A) : --I < T || A === -2 ? 0 : (A = a(E[I]), A >= 0 ? (A > 0 && (g.lastNeed = A - 2), A) : --I < T || A === -2 ? 0 : (A = a(E[I]), A >= 0 ? (A > 0 && (A === 2 ? A = 0 : g.lastNeed = A - 3), A) : 0));
+    var A = a(_[I]);
+    return A >= 0 ? (A > 0 && (g.lastNeed = A - 1), A) : --I < T || A === -2 ? 0 : (A = a(_[I]), A >= 0 ? (A > 0 && (g.lastNeed = A - 2), A) : --I < T || A === -2 ? 0 : (A = a(_[I]), A >= 0 ? (A > 0 && (A === 2 ? A = 0 : g.lastNeed = A - 3), A) : 0));
   }
-  function p(g, E, T) {
-    if ((E[0] & 192) !== 128)
+  function p(g, _, T) {
+    if ((_[0] & 192) !== 128)
       return g.lastNeed = 0, "�";
-    if (g.lastNeed > 1 && E.length > 1) {
-      if ((E[1] & 192) !== 128)
+    if (g.lastNeed > 1 && _.length > 1) {
+      if ((_[1] & 192) !== 128)
         return g.lastNeed = 1, "�";
-      if (g.lastNeed > 2 && E.length > 2 && (E[2] & 192) !== 128)
+      if (g.lastNeed > 2 && _.length > 2 && (_[2] & 192) !== 128)
         return g.lastNeed = 2, "�";
     }
   }
   function h(g) {
-    var E = this.lastTotal - this.lastNeed, T = p(this, g);
+    var _ = this.lastTotal - this.lastNeed, T = p(this, g);
     if (T !== void 0) return T;
     if (this.lastNeed <= g.length)
-      return g.copy(this.lastChar, E, 0, this.lastNeed), this.lastChar.toString(this.encoding, 0, this.lastTotal);
-    g.copy(this.lastChar, E, 0, g.length), this.lastNeed -= g.length;
+      return g.copy(this.lastChar, _, 0, this.lastNeed), this.lastChar.toString(this.encoding, 0, this.lastTotal);
+    g.copy(this.lastChar, _, 0, g.length), this.lastNeed -= g.length;
   }
-  function y(g, E) {
-    var T = c(this, g, E);
-    if (!this.lastNeed) return g.toString("utf8", E);
+  function y(g, _) {
+    var T = c(this, g, _);
+    if (!this.lastNeed) return g.toString("utf8", _);
     this.lastTotal = T;
     var I = g.length - (T - this.lastNeed);
-    return g.copy(this.lastChar, 0, I), g.toString("utf8", E, I);
+    return g.copy(this.lastChar, 0, I), g.toString("utf8", _, I);
   }
   function m(g) {
-    var E = g && g.length ? this.write(g) : "";
-    return this.lastNeed ? E + "�" : E;
+    var _ = g && g.length ? this.write(g) : "";
+    return this.lastNeed ? _ + "�" : _;
   }
-  function S(g, E) {
-    if ((g.length - E) % 2 === 0) {
-      var T = g.toString("utf16le", E);
+  function v(g, _) {
+    if ((g.length - _) % 2 === 0) {
+      var T = g.toString("utf16le", _);
       if (T) {
         var I = T.charCodeAt(T.length - 1);
         if (I >= 55296 && I <= 56319)
@@ -5779,34 +5801,34 @@ function Di() {
       }
       return T;
     }
-    return this.lastNeed = 1, this.lastTotal = 2, this.lastChar[0] = g[g.length - 1], g.toString("utf16le", E, g.length - 1);
+    return this.lastNeed = 1, this.lastTotal = 2, this.lastChar[0] = g[g.length - 1], g.toString("utf16le", _, g.length - 1);
   }
   function R(g) {
-    var E = g && g.length ? this.write(g) : "";
+    var _ = g && g.length ? this.write(g) : "";
     if (this.lastNeed) {
       var T = this.lastTotal - this.lastNeed;
-      return E + this.lastChar.toString("utf16le", 0, T);
+      return _ + this.lastChar.toString("utf16le", 0, T);
     }
-    return E;
+    return _;
   }
-  function D(g, E) {
-    var T = (g.length - E) % 3;
-    return T === 0 ? g.toString("base64", E) : (this.lastNeed = 3 - T, this.lastTotal = 3, T === 1 ? this.lastChar[0] = g[g.length - 1] : (this.lastChar[0] = g[g.length - 2], this.lastChar[1] = g[g.length - 1]), g.toString("base64", E, g.length - T));
+  function B(g, _) {
+    var T = (g.length - _) % 3;
+    return T === 0 ? g.toString("base64", _) : (this.lastNeed = 3 - T, this.lastTotal = 3, T === 1 ? this.lastChar[0] = g[g.length - 1] : (this.lastChar[0] = g[g.length - 2], this.lastChar[1] = g[g.length - 1]), g.toString("base64", _, g.length - T));
   }
   function P(g) {
-    var E = g && g.length ? this.write(g) : "";
-    return this.lastNeed ? E + this.lastChar.toString("base64", 0, 3 - this.lastNeed) : E;
+    var _ = g && g.length ? this.write(g) : "";
+    return this.lastNeed ? _ + this.lastChar.toString("base64", 0, 3 - this.lastNeed) : _;
   }
-  function H(g) {
+  function $(g) {
     return g.toString(this.encoding);
   }
-  function F(g) {
+  function U(g) {
     return g && g.length ? this.write(g) : "";
   }
   return Yr;
 }
 var Ni = rt.codes.ERR_STREAM_PREMATURE_CLOSE;
-function Df(r) {
+function Nf(r) {
   var e = !1;
   return function() {
     if (!e) {
@@ -5817,14 +5839,14 @@ function Df(r) {
     }
   };
 }
-function Nf() {
+function Uf() {
 }
-function Uf(r) {
+function jf(r) {
   return r.setHeader && typeof r.abort == "function";
 }
 function cs(r, e, t) {
   if (typeof e == "function") return cs(r, null, e);
-  e || (e = {}), t = Df(t || Nf);
+  e || (e = {}), t = Nf(t || Uf);
   var n = e.readable || e.readable !== !1 && r.readable, i = e.writable || e.writable !== !1 && r.writable, a = function() {
     r.writable || p();
   }, c = r._writableState && r._writableState.finished, p = function() {
@@ -5833,7 +5855,7 @@ function cs(r, e, t) {
     n = !1, h = !0, i || t.call(r);
   }, m = function(P) {
     t.call(r, P);
-  }, S = function() {
+  }, v = function() {
     var P;
     if (n && !h)
       return (!r._readableState || !r._readableState.ended) && (P = new Ni()), t.call(r, P);
@@ -5842,12 +5864,12 @@ function cs(r, e, t) {
   }, R = function() {
     r.req.on("finish", p);
   };
-  return Uf(r) ? (r.on("complete", p), r.on("abort", S), r.req ? R() : r.on("request", R)) : i && !r._writableState && (r.on("end", a), r.on("close", a)), r.on("end", y), r.on("finish", p), e.error !== !1 && r.on("error", m), r.on("close", S), function() {
-    r.removeListener("complete", p), r.removeListener("abort", S), r.removeListener("request", R), r.req && r.req.removeListener("finish", p), r.removeListener("end", a), r.removeListener("close", a), r.removeListener("finish", p), r.removeListener("end", y), r.removeListener("error", m), r.removeListener("close", S);
+  return jf(r) ? (r.on("complete", p), r.on("abort", v), r.req ? R() : r.on("request", R)) : i && !r._writableState && (r.on("end", a), r.on("close", a)), r.on("end", y), r.on("finish", p), e.error !== !1 && r.on("error", m), r.on("close", v), function() {
+    r.removeListener("complete", p), r.removeListener("abort", v), r.removeListener("request", R), r.req && r.req.removeListener("finish", p), r.removeListener("end", a), r.removeListener("close", a), r.removeListener("finish", p), r.removeListener("end", y), r.removeListener("error", m), r.removeListener("close", v);
   };
 }
-var $n = cs, Kr, Ui;
-function jf() {
+var Hn = cs, Kr, Ui;
+function $f() {
   if (Ui) return Kr;
   Ui = 1;
   var r;
@@ -5862,44 +5884,44 @@ function jf() {
     if (typeof T != "object" || T === null) return T;
     var A = T[Symbol.toPrimitive];
     if (A !== void 0) {
-      var B = A.call(T, I);
-      if (typeof B != "object") return B;
+      var L = A.call(T, I);
+      if (typeof L != "object") return L;
       throw new TypeError("@@toPrimitive must return a primitive value.");
     }
     return (I === "string" ? String : Number)(T);
   }
-  var i = $n, a = Symbol("lastResolve"), c = Symbol("lastReject"), p = Symbol("error"), h = Symbol("ended"), y = Symbol("lastPromise"), m = Symbol("handlePromise"), S = Symbol("stream");
+  var i = Hn, a = Symbol("lastResolve"), c = Symbol("lastReject"), p = Symbol("error"), h = Symbol("ended"), y = Symbol("lastPromise"), m = Symbol("handlePromise"), v = Symbol("stream");
   function R(T, I) {
     return {
       value: T,
       done: I
     };
   }
-  function D(T) {
+  function B(T) {
     var I = T[a];
     if (I !== null) {
-      var A = T[S].read();
+      var A = T[v].read();
       A !== null && (T[y] = null, T[a] = null, T[c] = null, I(R(A, !1)));
     }
   }
   function P(T) {
-    ee.nextTick(D, T);
+    ee.nextTick(B, T);
   }
-  function H(T, I) {
-    return function(A, B) {
+  function $(T, I) {
+    return function(A, L) {
       T.then(function() {
         if (I[h]) {
           A(R(void 0, !0));
           return;
         }
-        I[m](A, B);
-      }, B);
+        I[m](A, L);
+      }, L);
     };
   }
-  var F = Object.getPrototypeOf(function() {
+  var U = Object.getPrototypeOf(function() {
   }), g = Object.setPrototypeOf((r = {
     get stream() {
-      return this[S];
+      return this[v];
     },
     next: function() {
       var I = this, A = this[p];
@@ -5907,38 +5929,38 @@ function jf() {
         return Promise.reject(A);
       if (this[h])
         return Promise.resolve(R(void 0, !0));
-      if (this[S].destroyed)
+      if (this[v].destroyed)
         return new Promise(function(j, Y) {
           ee.nextTick(function() {
             I[p] ? Y(I[p]) : j(R(void 0, !0));
           });
         });
-      var B = this[y], C;
-      if (B)
-        C = new Promise(H(B, this));
+      var L = this[y], O;
+      if (L)
+        O = new Promise($(L, this));
       else {
-        var U = this[S].read();
-        if (U !== null)
-          return Promise.resolve(R(U, !1));
-        C = new Promise(this[m]);
+        var N = this[v].read();
+        if (N !== null)
+          return Promise.resolve(R(N, !1));
+        O = new Promise(this[m]);
       }
-      return this[y] = C, C;
+      return this[y] = O, O;
     }
   }, e(r, Symbol.asyncIterator, function() {
     return this;
   }), e(r, "return", function() {
     var I = this;
-    return new Promise(function(A, B) {
-      I[S].destroy(null, function(C) {
-        if (C) {
-          B(C);
+    return new Promise(function(A, L) {
+      I[v].destroy(null, function(O) {
+        if (O) {
+          L(O);
           return;
         }
         A(R(void 0, !0));
       });
     });
-  }), r), F), E = function(I) {
-    var A, B = Object.create(g, (A = {}, e(A, S, {
+  }), r), U), _ = function(I) {
+    var A, L = Object.create(g, (A = {}, e(A, v, {
       value: I,
       writable: !0
     }), e(A, a, {
@@ -5954,26 +5976,26 @@ function jf() {
       value: I._readableState.endEmitted,
       writable: !0
     }), e(A, m, {
-      value: function(U, j) {
-        var Y = B[S].read();
-        Y ? (B[y] = null, B[a] = null, B[c] = null, U(R(Y, !1))) : (B[a] = U, B[c] = j);
+      value: function(N, j) {
+        var Y = L[v].read();
+        Y ? (L[y] = null, L[a] = null, L[c] = null, N(R(Y, !1))) : (L[a] = N, L[c] = j);
       },
       writable: !0
     }), A));
-    return B[y] = null, i(I, function(C) {
-      if (C && C.code !== "ERR_STREAM_PREMATURE_CLOSE") {
-        var U = B[c];
-        U !== null && (B[y] = null, B[a] = null, B[c] = null, U(C)), B[p] = C;
+    return L[y] = null, i(I, function(O) {
+      if (O && O.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+        var N = L[c];
+        N !== null && (L[y] = null, L[a] = null, L[c] = null, N(O)), L[p] = O;
         return;
       }
-      var j = B[a];
-      j !== null && (B[y] = null, B[a] = null, B[c] = null, j(R(void 0, !0))), B[h] = !0;
-    }), I.on("readable", P.bind(null, B)), B;
+      var j = L[a];
+      j !== null && (L[y] = null, L[a] = null, L[c] = null, j(R(void 0, !0))), L[h] = !0;
+    }), I.on("readable", P.bind(null, L)), L;
   };
-  return Kr = E, Kr;
+  return Kr = _, Kr;
 }
 var Jr, ji;
-function $f() {
+function Hf() {
   return ji || (ji = 1, Jr = function() {
     throw new Error("Readable.from is not available in the browser");
   }), Jr;
@@ -5983,9 +6005,9 @@ function ls() {
   if ($i) return Xr;
   $i = 1, Xr = j;
   var r;
-  j.ReadableState = U, wr.EventEmitter;
-  var e = function(d, $) {
-    return d.listeners($).length;
+  j.ReadableState = N, wr.EventEmitter;
+  var e = function(d, H) {
+    return d.listeners(H).length;
   }, t = Lo, n = tt.Buffer, i = (typeof xe < "u" ? xe : typeof window < "u" ? window : typeof self < "u" ? self : {}).Uint8Array || function() {
   };
   function a(f) {
@@ -5994,23 +6016,23 @@ function ls() {
   function c(f) {
     return n.isBuffer(f) || f instanceof i;
   }
-  var p = Ln, h;
+  var p = Bn, h;
   p && p.debuglog ? h = p.debuglog("stream") : h = function() {
   };
-  var y = Tf(), m = is, S = ss, R = S.getHighWaterMark, D = rt.codes, P = D.ERR_INVALID_ARG_TYPE, H = D.ERR_STREAM_PUSH_AFTER_EOF, F = D.ERR_METHOD_NOT_IMPLEMENTED, g = D.ERR_STREAM_UNSHIFT_AFTER_END_EVENT, E, T, I;
+  var y = Af(), m = is, v = ss, R = v.getHighWaterMark, B = rt.codes, P = B.ERR_INVALID_ARG_TYPE, $ = B.ERR_STREAM_PUSH_AFTER_EOF, U = B.ERR_METHOD_NOT_IMPLEMENTED, g = B.ERR_STREAM_UNSHIFT_AFTER_END_EVENT, _, T, I;
   Tt(j, t);
-  var A = m.errorOrDestroy, B = ["error", "close", "destroy", "pause", "resume"];
-  function C(f, d, $) {
-    if (typeof f.prependListener == "function") return f.prependListener(d, $);
-    !f._events || !f._events[d] ? f.on(d, $) : Array.isArray(f._events[d]) ? f._events[d].unshift($) : f._events[d] = [$, f._events[d]];
+  var A = m.errorOrDestroy, L = ["error", "close", "destroy", "pause", "resume"];
+  function O(f, d, H) {
+    if (typeof f.prependListener == "function") return f.prependListener(d, H);
+    !f._events || !f._events[d] ? f.on(d, H) : Array.isArray(f._events[d]) ? f._events[d].unshift(H) : f._events[d] = [H, f._events[d]];
   }
-  function U(f, d, $) {
-    r = r || Et(), f = f || {}, typeof $ != "boolean" && ($ = d instanceof r), this.objectMode = !!f.objectMode, $ && (this.objectMode = this.objectMode || !!f.readableObjectMode), this.highWaterMark = R(this, f, "readableHighWaterMark", $), this.buffer = new y(), this.length = 0, this.pipes = null, this.pipesCount = 0, this.flowing = null, this.ended = !1, this.endEmitted = !1, this.reading = !1, this.sync = !0, this.needReadable = !1, this.emittedReadable = !1, this.readableListening = !1, this.resumeScheduled = !1, this.paused = !0, this.emitClose = f.emitClose !== !1, this.autoDestroy = !!f.autoDestroy, this.destroyed = !1, this.defaultEncoding = f.defaultEncoding || "utf8", this.awaitDrain = 0, this.readingMore = !1, this.decoder = null, this.encoding = null, f.encoding && (E || (E = Di().StringDecoder), this.decoder = new E(f.encoding), this.encoding = f.encoding);
+  function N(f, d, H) {
+    r = r || Et(), f = f || {}, typeof H != "boolean" && (H = d instanceof r), this.objectMode = !!f.objectMode, H && (this.objectMode = this.objectMode || !!f.readableObjectMode), this.highWaterMark = R(this, f, "readableHighWaterMark", H), this.buffer = new y(), this.length = 0, this.pipes = null, this.pipesCount = 0, this.flowing = null, this.ended = !1, this.endEmitted = !1, this.reading = !1, this.sync = !0, this.needReadable = !1, this.emittedReadable = !1, this.readableListening = !1, this.resumeScheduled = !1, this.paused = !0, this.emitClose = f.emitClose !== !1, this.autoDestroy = !!f.autoDestroy, this.destroyed = !1, this.defaultEncoding = f.defaultEncoding || "utf8", this.awaitDrain = 0, this.readingMore = !1, this.decoder = null, this.encoding = null, f.encoding && (_ || (_ = Di().StringDecoder), this.decoder = new _(f.encoding), this.encoding = f.encoding);
   }
   function j(f) {
     if (r = r || Et(), !(this instanceof j)) return new j(f);
     var d = this instanceof r;
-    this._readableState = new U(f, this, d), this.readable = !0, f && (typeof f.read == "function" && (this._read = f.read), typeof f.destroy == "function" && (this._destroy = f.destroy)), t.call(this);
+    this._readableState = new N(f, this, d), this.readable = !0, f && (typeof f.read == "function" && (this._read = f.read), typeof f.destroy == "function" && (this._destroy = f.destroy)), t.call(this);
   }
   Object.defineProperty(j.prototype, "destroyed", {
     // making it explicit this property is not enumerable
@@ -6026,49 +6048,49 @@ function ls() {
   }), j.prototype.destroy = m.destroy, j.prototype._undestroy = m.undestroy, j.prototype._destroy = function(f, d) {
     d(f);
   }, j.prototype.push = function(f, d) {
-    var $ = this._readableState, V;
-    return $.objectMode ? V = !0 : typeof f == "string" && (d = d || $.defaultEncoding, d !== $.encoding && (f = n.from(f, d), d = ""), V = !0), Y(this, f, d, !1, V);
+    var H = this._readableState, V;
+    return H.objectMode ? V = !0 : typeof f == "string" && (d = d || H.defaultEncoding, d !== H.encoding && (f = n.from(f, d), d = ""), V = !0), Y(this, f, d, !1, V);
   }, j.prototype.unshift = function(f) {
     return Y(this, f, null, !0, !1);
   };
-  function Y(f, d, $, V, ae) {
+  function Y(f, d, H, V, ae) {
     h("readableAddChunk", d);
     var Q = f._readableState;
     if (d === null)
       Q.reading = !1, de(f, Q);
     else {
       var ce;
-      if (ae || (ce = v(Q, d)), ce)
+      if (ae || (ce = S(Q, d)), ce)
         A(f, ce);
       else if (Q.objectMode || d && d.length > 0)
         if (typeof d != "string" && !Q.objectMode && Object.getPrototypeOf(d) !== n.prototype && (d = a(d)), V)
           Q.endEmitted ? A(f, new g()) : X(f, Q, d, !0);
         else if (Q.ended)
-          A(f, new H());
+          A(f, new $());
         else {
           if (Q.destroyed)
             return !1;
-          Q.reading = !1, Q.decoder && !$ ? (d = Q.decoder.write(d), Q.objectMode || d.length !== 0 ? X(f, Q, d, !1) : he(f, Q)) : X(f, Q, d, !1);
+          Q.reading = !1, Q.decoder && !H ? (d = Q.decoder.write(d), Q.objectMode || d.length !== 0 ? X(f, Q, d, !1) : he(f, Q)) : X(f, Q, d, !1);
         }
       else V || (Q.reading = !1, he(f, Q));
     }
     return !Q.ended && (Q.length < Q.highWaterMark || Q.length === 0);
   }
-  function X(f, d, $, V) {
-    d.flowing && d.length === 0 && !d.sync ? (d.awaitDrain = 0, f.emit("data", $)) : (d.length += d.objectMode ? 1 : $.length, V ? d.buffer.unshift($) : d.buffer.push($), d.needReadable && ye(f)), he(f, d);
+  function X(f, d, H, V) {
+    d.flowing && d.length === 0 && !d.sync ? (d.awaitDrain = 0, f.emit("data", H)) : (d.length += d.objectMode ? 1 : H.length, V ? d.buffer.unshift(H) : d.buffer.push(H), d.needReadable && ye(f)), he(f, d);
   }
-  function v(f, d) {
-    var $;
-    return !c(d) && typeof d != "string" && d !== void 0 && !f.objectMode && ($ = new P("chunk", ["string", "Buffer", "Uint8Array"], d)), $;
+  function S(f, d) {
+    var H;
+    return !c(d) && typeof d != "string" && d !== void 0 && !f.objectMode && (H = new P("chunk", ["string", "Buffer", "Uint8Array"], d)), H;
   }
   j.prototype.isPaused = function() {
     return this._readableState.flowing === !1;
   }, j.prototype.setEncoding = function(f) {
-    E || (E = Di().StringDecoder);
-    var d = new E(f);
+    _ || (_ = Di().StringDecoder);
+    var d = new _(f);
     this._readableState.decoder = d, this._readableState.encoding = this._readableState.decoder.encoding;
-    for (var $ = this._readableState.buffer.head, V = ""; $ !== null; )
-      V += d.write($.data), $ = $.next;
+    for (var H = this._readableState.buffer.head, V = ""; H !== null; )
+      V += d.write(H.data), H = H.next;
     return this._readableState.buffer.clear(), V !== "" && this._readableState.buffer.push(V), this._readableState.length = V.length, this;
   };
   var Z = 1073741824;
@@ -6080,21 +6102,21 @@ function ls() {
   }
   j.prototype.read = function(f) {
     h("read", f), f = parseInt(f, 10);
-    var d = this._readableState, $ = f;
+    var d = this._readableState, H = f;
     if (f !== 0 && (d.emittedReadable = !1), f === 0 && d.needReadable && ((d.highWaterMark !== 0 ? d.length >= d.highWaterMark : d.length > 0) || d.ended))
       return h("read: emitReadable", d.length, d.ended), d.length === 0 && d.ended ? k(this) : ye(this), null;
     if (f = oe(f, d), f === 0 && d.ended)
       return d.length === 0 && k(this), null;
     var V = d.needReadable;
-    h("need readable", V), (d.length === 0 || d.length - f < d.highWaterMark) && (V = !0, h("length less than watermark", V)), d.ended || d.reading ? (V = !1, h("reading or ended", V)) : V && (h("do read"), d.reading = !0, d.sync = !0, d.length === 0 && (d.needReadable = !0), this._read(d.highWaterMark), d.sync = !1, d.reading || (f = oe($, d)));
+    h("need readable", V), (d.length === 0 || d.length - f < d.highWaterMark) && (V = !0, h("length less than watermark", V)), d.ended || d.reading ? (V = !1, h("reading or ended", V)) : V && (h("do read"), d.reading = !0, d.sync = !0, d.length === 0 && (d.needReadable = !0), this._read(d.highWaterMark), d.sync = !1, d.reading || (f = oe(H, d)));
     var ae;
-    return f > 0 ? ae = b(f, d) : ae = null, ae === null ? (d.needReadable = d.length <= d.highWaterMark, f = 0) : (d.length -= f, d.awaitDrain = 0), d.length === 0 && (d.ended || (d.needReadable = !0), $ !== f && d.ended && k(this)), ae !== null && this.emit("data", ae), ae;
+    return f > 0 ? ae = E(f, d) : ae = null, ae === null ? (d.needReadable = d.length <= d.highWaterMark, f = 0) : (d.length -= f, d.awaitDrain = 0), d.length === 0 && (d.ended || (d.needReadable = !0), H !== f && d.ended && k(this)), ae !== null && this.emit("data", ae), ae;
   };
   function de(f, d) {
     if (h("onEofChunk"), !d.ended) {
       if (d.decoder) {
-        var $ = d.decoder.end();
-        $ && $.length && (d.buffer.push($), d.length += d.objectMode ? 1 : $.length);
+        var H = d.decoder.end();
+        H && H.length && (d.buffer.push(H), d.length += d.objectMode ? 1 : H.length);
       }
       d.ended = !0, d.sync ? ye(f) : (d.needReadable = !1, d.emittedReadable || (d.emittedReadable = !0, ue(f)));
     }
@@ -6105,23 +6127,23 @@ function ls() {
   }
   function ue(f) {
     var d = f._readableState;
-    h("emitReadable_", d.destroyed, d.length, d.ended), !d.destroyed && (d.length || d.ended) && (f.emit("readable"), d.emittedReadable = !1), d.needReadable = !d.flowing && !d.ended && d.length <= d.highWaterMark, w(f);
+    h("emitReadable_", d.destroyed, d.length, d.ended), !d.destroyed && (d.length || d.ended) && (f.emit("readable"), d.emittedReadable = !1), d.needReadable = !d.flowing && !d.ended && d.length <= d.highWaterMark, b(f);
   }
   function he(f, d) {
     d.readingMore || (d.readingMore = !0, ee.nextTick(_e, f, d));
   }
   function _e(f, d) {
     for (; !d.reading && !d.ended && (d.length < d.highWaterMark || d.flowing && d.length === 0); ) {
-      var $ = d.length;
-      if (h("maybeReadMore read 0"), f.read(0), $ === d.length)
+      var H = d.length;
+      if (h("maybeReadMore read 0"), f.read(0), H === d.length)
         break;
     }
     d.readingMore = !1;
   }
   j.prototype._read = function(f) {
-    A(this, new F("_read()"));
+    A(this, new U("_read()"));
   }, j.prototype.pipe = function(f, d) {
-    var $ = this, V = this._readableState;
+    var H = this, V = this._readableState;
     switch (V.pipesCount) {
       case 0:
         V.pipes = f;
@@ -6135,29 +6157,29 @@ function ls() {
     }
     V.pipesCount += 1, h("pipe count=%d opts=%j", V.pipesCount, d);
     var ae = (!d || d.end !== !1) && f !== ee.stdout && f !== ee.stderr, Q = ae ? Pe : ze;
-    V.endEmitted ? ee.nextTick(Q) : $.once("end", Q), f.on("unpipe", ce);
+    V.endEmitted ? ee.nextTick(Q) : H.once("end", Q), f.on("unpipe", ce);
     function ce(De, Ne) {
-      h("onunpipe"), De === $ && Ne && Ne.hasUnpiped === !1 && (Ne.hasUnpiped = !0, Wt());
+      h("onunpipe"), De === H && Ne && Ne.hasUnpiped === !1 && (Ne.hasUnpiped = !0, Wt());
     }
     function Pe() {
       h("onend"), f.end();
     }
-    var N = Se($);
-    f.on("drain", N);
+    var D = Se(H);
+    f.on("drain", D);
     var nt = !1;
     function Wt() {
-      h("cleanup"), f.removeListener("close", it), f.removeListener("finish", ot), f.removeListener("drain", N), f.removeListener("error", Ee), f.removeListener("unpipe", ce), $.removeListener("end", Pe), $.removeListener("end", ze), $.removeListener("data", we), nt = !0, V.awaitDrain && (!f._writableState || f._writableState.needDrain) && N();
+      h("cleanup"), f.removeListener("close", it), f.removeListener("finish", ot), f.removeListener("drain", D), f.removeListener("error", Ee), f.removeListener("unpipe", ce), H.removeListener("end", Pe), H.removeListener("end", ze), H.removeListener("data", we), nt = !0, V.awaitDrain && (!f._writableState || f._writableState.needDrain) && D();
     }
-    $.on("data", we);
+    H.on("data", we);
     function we(De) {
       h("ondata");
       var Ne = f.write(De);
-      h("dest.write", Ne), Ne === !1 && ((V.pipesCount === 1 && V.pipes === f || V.pipesCount > 1 && K(V.pipes, f) !== -1) && !nt && (h("false write response, pause", V.awaitDrain), V.awaitDrain++), $.pause());
+      h("dest.write", Ne), Ne === !1 && ((V.pipesCount === 1 && V.pipes === f || V.pipesCount > 1 && K(V.pipes, f) !== -1) && !nt && (h("false write response, pause", V.awaitDrain), V.awaitDrain++), H.pause());
     }
     function Ee(De) {
       h("onerror", De), ze(), f.removeListener("error", Ee), e(f, "error") === 0 && A(f, De);
     }
-    C(f, "error", Ee);
+    O(f, "error", Ee);
     function it() {
       f.removeListener("finish", ot), ze();
     }
@@ -6167,23 +6189,23 @@ function ls() {
     }
     f.once("finish", ot);
     function ze() {
-      h("unpipe"), $.unpipe(f);
+      h("unpipe"), H.unpipe(f);
     }
-    return f.emit("pipe", $), V.flowing || (h("pipe resume"), $.resume()), f;
+    return f.emit("pipe", H), V.flowing || (h("pipe resume"), H.resume()), f;
   };
   function Se(f) {
     return function() {
-      var $ = f._readableState;
-      h("pipeOnDrain", $.awaitDrain), $.awaitDrain && $.awaitDrain--, $.awaitDrain === 0 && e(f, "data") && ($.flowing = !0, w(f));
+      var H = f._readableState;
+      h("pipeOnDrain", H.awaitDrain), H.awaitDrain && H.awaitDrain--, H.awaitDrain === 0 && e(f, "data") && (H.flowing = !0, b(f));
     };
   }
   j.prototype.unpipe = function(f) {
-    var d = this._readableState, $ = {
+    var d = this._readableState, H = {
       hasUnpiped: !1
     };
     if (d.pipesCount === 0) return this;
     if (d.pipesCount === 1)
-      return f && f !== d.pipes ? this : (f || (f = d.pipes), d.pipes = null, d.pipesCount = 0, d.flowing = !1, f && f.emit("unpipe", this, $), this);
+      return f && f !== d.pipes ? this : (f || (f = d.pipes), d.pipes = null, d.pipesCount = 0, d.flowing = !1, f && f.emit("unpipe", this, H), this);
     if (!f) {
       var V = d.pipes, ae = d.pipesCount;
       d.pipes = null, d.pipesCount = 0, d.flowing = !1;
@@ -6193,22 +6215,22 @@ function ls() {
       return this;
     }
     var ce = K(d.pipes, f);
-    return ce === -1 ? this : (d.pipes.splice(ce, 1), d.pipesCount -= 1, d.pipesCount === 1 && (d.pipes = d.pipes[0]), f.emit("unpipe", this, $), this);
+    return ce === -1 ? this : (d.pipes.splice(ce, 1), d.pipesCount -= 1, d.pipesCount === 1 && (d.pipes = d.pipes[0]), f.emit("unpipe", this, H), this);
   }, j.prototype.on = function(f, d) {
-    var $ = t.prototype.on.call(this, f, d), V = this._readableState;
-    return f === "data" ? (V.readableListening = this.listenerCount("readable") > 0, V.flowing !== !1 && this.resume()) : f === "readable" && !V.endEmitted && !V.readableListening && (V.readableListening = V.needReadable = !0, V.flowing = !1, V.emittedReadable = !1, h("on readable", V.length, V.reading), V.length ? ye(this) : V.reading || ee.nextTick(L, this)), $;
+    var H = t.prototype.on.call(this, f, d), V = this._readableState;
+    return f === "data" ? (V.readableListening = this.listenerCount("readable") > 0, V.flowing !== !1 && this.resume()) : f === "readable" && !V.endEmitted && !V.readableListening && (V.readableListening = V.needReadable = !0, V.flowing = !1, V.emittedReadable = !1, h("on readable", V.length, V.reading), V.length ? ye(this) : V.reading || ee.nextTick(F, this)), H;
   }, j.prototype.addListener = j.prototype.on, j.prototype.removeListener = function(f, d) {
-    var $ = t.prototype.removeListener.call(this, f, d);
-    return f === "readable" && ee.nextTick(O, this), $;
+    var H = t.prototype.removeListener.call(this, f, d);
+    return f === "readable" && ee.nextTick(C, this), H;
   }, j.prototype.removeAllListeners = function(f) {
     var d = t.prototype.removeAllListeners.apply(this, arguments);
-    return (f === "readable" || f === void 0) && ee.nextTick(O, this), d;
+    return (f === "readable" || f === void 0) && ee.nextTick(C, this), d;
   };
-  function O(f) {
+  function C(f) {
     var d = f._readableState;
     d.readableListening = f.listenerCount("readable") > 0, d.resumeScheduled && !d.paused ? d.flowing = !0 : f.listenerCount("data") > 0 && f.resume();
   }
-  function L(f) {
+  function F(f) {
     h("readable nexttick read 0"), f.read(0);
   }
   j.prototype.resume = function() {
@@ -6219,25 +6241,25 @@ function ls() {
     d.resumeScheduled || (d.resumeScheduled = !0, ee.nextTick(J, f, d));
   }
   function J(f, d) {
-    h("resume", d.reading), d.reading || f.read(0), d.resumeScheduled = !1, f.emit("resume"), w(f), d.flowing && !d.reading && f.read(0);
+    h("resume", d.reading), d.reading || f.read(0), d.resumeScheduled = !1, f.emit("resume"), b(f), d.flowing && !d.reading && f.read(0);
   }
   j.prototype.pause = function() {
     return h("call pause flowing=%j", this._readableState.flowing), this._readableState.flowing !== !1 && (h("pause"), this._readableState.flowing = !1, this.emit("pause")), this._readableState.paused = !0, this;
   };
-  function w(f) {
+  function b(f) {
     var d = f._readableState;
     for (h("flow", d.flowing); d.flowing && f.read() !== null; ) ;
   }
   j.prototype.wrap = function(f) {
-    var d = this, $ = this._readableState, V = !1;
+    var d = this, H = this._readableState, V = !1;
     f.on("end", function() {
-      if (h("wrapped end"), $.decoder && !$.ended) {
-        var ce = $.decoder.end();
+      if (h("wrapped end"), H.decoder && !H.ended) {
+        var ce = H.decoder.end();
         ce && ce.length && d.push(ce);
       }
       d.push(null);
     }), f.on("data", function(ce) {
-      if (h("wrapped data"), $.decoder && (ce = $.decoder.write(ce)), !($.objectMode && ce == null) && !(!$.objectMode && (!ce || !ce.length))) {
+      if (h("wrapped data"), H.decoder && (ce = H.decoder.write(ce)), !(H.objectMode && ce == null) && !(!H.objectMode && (!ce || !ce.length))) {
         var Pe = d.push(ce);
         Pe || (V = !0, f.pause());
       }
@@ -6248,13 +6270,13 @@ function ls() {
           return f[Pe].apply(f, arguments);
         };
       }(ae));
-    for (var Q = 0; Q < B.length; Q++)
-      f.on(B[Q], this.emit.bind(this, B[Q]));
+    for (var Q = 0; Q < L.length; Q++)
+      f.on(L[Q], this.emit.bind(this, L[Q]));
     return this._read = function(ce) {
       h("wrapped _read", ce), V && (V = !1, f.resume());
     }, this;
   }, typeof Symbol == "function" && (j.prototype[Symbol.asyncIterator] = function() {
-    return T === void 0 && (T = jf()), T(this);
+    return T === void 0 && (T = $f()), T(this);
   }), Object.defineProperty(j.prototype, "readableHighWaterMark", {
     // making it explicit this property is not enumerable
     // because otherwise some prototype manipulation in
@@ -6282,7 +6304,7 @@ function ls() {
     set: function(d) {
       this._readableState && (this._readableState.flowing = d);
     }
-  }), j._fromList = b, Object.defineProperty(j.prototype, "readableLength", {
+  }), j._fromList = E, Object.defineProperty(j.prototype, "readableLength", {
     // making it explicit this property is not enumerable
     // because otherwise some prototype manipulation in
     // userland will fail
@@ -6291,10 +6313,10 @@ function ls() {
       return this._readableState.length;
     }
   });
-  function b(f, d) {
+  function E(f, d) {
     if (d.length === 0) return null;
-    var $;
-    return d.objectMode ? $ = d.buffer.shift() : !f || f >= d.length ? (d.decoder ? $ = d.buffer.join("") : d.buffer.length === 1 ? $ = d.buffer.first() : $ = d.buffer.concat(d.length), d.buffer.clear()) : $ = d.buffer.consume(f, d.decoder), $;
+    var H;
+    return d.objectMode ? H = d.buffer.shift() : !f || f >= d.length ? (d.decoder ? H = d.buffer.join("") : d.buffer.length === 1 ? H = d.buffer.first() : H = d.buffer.concat(d.length), d.buffer.clear()) : H = d.buffer.consume(f, d.decoder), H;
   }
   function k(f) {
     var d = f._readableState;
@@ -6302,28 +6324,28 @@ function ls() {
   }
   function G(f, d) {
     if (h("endReadableNT", f.endEmitted, f.length), !f.endEmitted && f.length === 0 && (f.endEmitted = !0, d.readable = !1, d.emit("end"), f.autoDestroy)) {
-      var $ = d._writableState;
-      (!$ || $.autoDestroy && $.finished) && d.destroy();
+      var H = d._writableState;
+      (!H || H.autoDestroy && H.finished) && d.destroy();
     }
   }
   typeof Symbol == "function" && (j.from = function(f, d) {
-    return I === void 0 && (I = $f()), I(j, f, d);
+    return I === void 0 && (I = Hf()), I(j, f, d);
   });
   function K(f, d) {
-    for (var $ = 0, V = f.length; $ < V; $++)
-      if (f[$] === d) return $;
+    for (var H = 0, V = f.length; H < V; H++)
+      if (f[H] === d) return H;
     return -1;
   }
   return Xr;
 }
-var fs = qe, Tr = rt.codes, Hf = Tr.ERR_METHOD_NOT_IMPLEMENTED, Wf = Tr.ERR_MULTIPLE_CALLBACK, qf = Tr.ERR_TRANSFORM_ALREADY_TRANSFORMING, Gf = Tr.ERR_TRANSFORM_WITH_LENGTH_0, Ar = Et();
+var fs = qe, Tr = rt.codes, Wf = Tr.ERR_METHOD_NOT_IMPLEMENTED, qf = Tr.ERR_MULTIPLE_CALLBACK, Gf = Tr.ERR_TRANSFORM_ALREADY_TRANSFORMING, zf = Tr.ERR_TRANSFORM_WITH_LENGTH_0, Ar = Et();
 Tt(qe, Ar);
-function zf(r, e) {
+function Vf(r, e) {
   var t = this._transformState;
   t.transforming = !1;
   var n = t.writecb;
   if (n === null)
-    return this.emit("error", new Wf());
+    return this.emit("error", new qf());
   t.writechunk = null, t.writecb = null, e != null && this.push(e), n(r);
   var i = this._readableState;
   i.reading = !1, (i.needReadable || i.length < i.highWaterMark) && this._read(i.highWaterMark);
@@ -6331,15 +6353,15 @@ function zf(r, e) {
 function qe(r) {
   if (!(this instanceof qe)) return new qe(r);
   Ar.call(this, r), this._transformState = {
-    afterTransform: zf.bind(this),
+    afterTransform: Vf.bind(this),
     needTransform: !1,
     transforming: !1,
     writecb: null,
     writechunk: null,
     writeencoding: null
-  }, this._readableState.needReadable = !0, this._readableState.sync = !1, r && (typeof r.transform == "function" && (this._transform = r.transform), typeof r.flush == "function" && (this._flush = r.flush)), this.on("prefinish", Vf);
+  }, this._readableState.needReadable = !0, this._readableState.sync = !1, r && (typeof r.transform == "function" && (this._transform = r.transform), typeof r.flush == "function" && (this._flush = r.flush)), this.on("prefinish", Yf);
 }
-function Vf() {
+function Yf() {
   var r = this;
   typeof this._flush == "function" && !this._readableState.destroyed ? this._flush(function(e, t) {
     Hi(r, e, t);
@@ -6349,7 +6371,7 @@ qe.prototype.push = function(r, e) {
   return this._transformState.needTransform = !1, Ar.prototype.push.call(this, r, e);
 };
 qe.prototype._transform = function(r, e, t) {
-  t(new Hf("_transform()"));
+  t(new Wf("_transform()"));
 };
 qe.prototype._write = function(r, e, t) {
   var n = this._transformState;
@@ -6369,11 +6391,11 @@ qe.prototype._destroy = function(r, e) {
 };
 function Hi(r, e, t) {
   if (e) return r.emit("error", e);
-  if (t != null && r.push(t), r._writableState.length) throw new Gf();
-  if (r._transformState.transforming) throw new qf();
+  if (t != null && r.push(t), r._writableState.length) throw new zf();
+  if (r._transformState.transforming) throw new Gf();
   return r.push(null);
 }
-var Yf = Dt, us = fs;
+var Kf = Dt, us = fs;
 Tt(Dt, us);
 function Dt(r) {
   if (!(this instanceof Dt)) return new Dt(r);
@@ -6383,25 +6405,25 @@ Dt.prototype._transform = function(r, e, t) {
   t(null, r);
 };
 var Zr;
-function Kf(r) {
+function Jf(r) {
   var e = !1;
   return function() {
     e || (e = !0, r.apply(void 0, arguments));
   };
 }
-var hs = rt.codes, Jf = hs.ERR_MISSING_ARGS, Xf = hs.ERR_STREAM_DESTROYED;
+var hs = rt.codes, Xf = hs.ERR_MISSING_ARGS, Zf = hs.ERR_STREAM_DESTROYED;
 function Wi(r) {
   if (r) throw r;
 }
-function Zf(r) {
+function Qf(r) {
   return r.setHeader && typeof r.abort == "function";
 }
-function Qf(r, e, t, n) {
-  n = Kf(n);
+function eu(r, e, t, n) {
+  n = Jf(n);
   var i = !1;
   r.on("close", function() {
     i = !0;
-  }), Zr === void 0 && (Zr = $n), Zr(r, {
+  }), Zr === void 0 && (Zr = Hn), Zr(r, {
     readable: e,
     writable: t
   }, function(c) {
@@ -6411,40 +6433,40 @@ function Qf(r, e, t, n) {
   var a = !1;
   return function(c) {
     if (!i && !a) {
-      if (a = !0, Zf(r)) return r.abort();
+      if (a = !0, Qf(r)) return r.abort();
       if (typeof r.destroy == "function") return r.destroy();
-      n(c || new Xf("pipe"));
+      n(c || new Zf("pipe"));
     }
   };
 }
 function qi(r) {
   r();
 }
-function eu(r, e) {
+function tu(r, e) {
   return r.pipe(e);
 }
-function tu(r) {
+function ru(r) {
   return !r.length || typeof r[r.length - 1] != "function" ? Wi : r.pop();
 }
-function ru() {
+function nu() {
   for (var r = arguments.length, e = new Array(r), t = 0; t < r; t++)
     e[t] = arguments[t];
-  var n = tu(e);
+  var n = ru(e);
   if (Array.isArray(e[0]) && (e = e[0]), e.length < 2)
-    throw new Jf("streams");
+    throw new Xf("streams");
   var i, a = e.map(function(c, p) {
     var h = p < e.length - 1, y = p > 0;
-    return Qf(c, h, y, function(m) {
+    return eu(c, h, y, function(m) {
       i || (i = m), m && a.forEach(qi), !h && (a.forEach(qi), n(i));
     });
   });
-  return e.reduce(eu);
+  return e.reduce(tu);
 }
-var nu = ru;
+var iu = nu;
 (function(r, e) {
-  e = r.exports = ls(), e.Stream = e, e.Readable = e, e.Writable = as(), e.Duplex = Et(), e.Transform = fs, e.PassThrough = Yf, e.finished = $n, e.pipeline = nu;
-})(mn, mn.exports);
-var ds = mn.exports;
+  e = r.exports = ls(), e.Stream = e, e.Readable = e, e.Writable = as(), e.Duplex = Et(), e.Transform = fs, e.PassThrough = Kf, e.finished = Hn, e.pipeline = iu;
+})(_n, _n.exports);
+var ds = _n.exports;
 function Gi(r, e) {
   for (const t in e)
     Object.defineProperty(r, t, {
@@ -6454,7 +6476,7 @@ function Gi(r, e) {
     });
   return r;
 }
-function iu(r, e, t) {
+function ou(r, e, t) {
   if (!r || typeof r == "string")
     throw new TypeError("Please pass an Error to err-code");
   t || (t = {}), typeof e == "object" && (t = e, e = ""), e && (t.code = e);
@@ -6467,20 +6489,20 @@ function iu(r, e, t) {
     return i.prototype = Object.create(Object.getPrototypeOf(r)), Gi(new i(), t);
   }
 }
-var ou = iu;
+var su = ou;
 /*! simple-peer. MIT License. Feross Aboukhadijeh <https://feross.org/opensource> */
-const su = mr("simple-peer"), ps = Ga, zi = Fn, au = ds, Qr = br, ie = ou, { Buffer: cu } = tt, en = 64 * 1024, lu = 5 * 1e3, fu = 5 * 1e3;
+const au = mr("simple-peer"), ps = za, zi = Ln, cu = ds, Qr = br, ie = su, { Buffer: lu } = tt, en = 64 * 1024, fu = 5 * 1e3, uu = 5 * 1e3;
 function Vi(r) {
   return r.replace(/a=ice-options:trickle\s\n/g, "");
 }
-function uu(r) {
+function hu(r) {
   console.warn(r);
 }
-let Rr = class On extends au.Duplex {
+let Rr = class Cn extends cu.Duplex {
   constructor(e) {
     if (e = Object.assign({
       allowHalfOpen: !1
-    }, e), super(e), this._id = zi(4).toString("hex").slice(0, 7), this._debug("new peer %o", e), this.channelName = e.initiator ? e.channelName || zi(20).toString("hex") : null, this.initiator = e.initiator || !1, this.channelConfig = e.channelConfig || On.channelConfig, this.channelNegotiated = this.channelConfig.negotiated, this.config = Object.assign({}, On.config, e.config), this.offerOptions = e.offerOptions || {}, this.answerOptions = e.answerOptions || {}, this.sdpTransform = e.sdpTransform || ((t) => t), this.streams = e.streams || (e.stream ? [e.stream] : []), this.trickle = e.trickle !== void 0 ? e.trickle : !0, this.allowHalfTrickle = e.allowHalfTrickle !== void 0 ? e.allowHalfTrickle : !1, this.iceCompleteTimeout = e.iceCompleteTimeout || lu, this.destroyed = !1, this.destroying = !1, this._connected = !1, this.remoteAddress = void 0, this.remoteFamily = void 0, this.remotePort = void 0, this.localAddress = void 0, this.localFamily = void 0, this.localPort = void 0, this._wrtc = e.wrtc && typeof e.wrtc == "object" ? e.wrtc : ps(), !this._wrtc)
+    }, e), super(e), this._id = zi(4).toString("hex").slice(0, 7), this._debug("new peer %o", e), this.channelName = e.initiator ? e.channelName || zi(20).toString("hex") : null, this.initiator = e.initiator || !1, this.channelConfig = e.channelConfig || Cn.channelConfig, this.channelNegotiated = this.channelConfig.negotiated, this.config = Object.assign({}, Cn.config, e.config), this.offerOptions = e.offerOptions || {}, this.answerOptions = e.answerOptions || {}, this.sdpTransform = e.sdpTransform || ((t) => t), this.streams = e.streams || (e.stream ? [e.stream] : []), this.trickle = e.trickle !== void 0 ? e.trickle : !0, this.allowHalfTrickle = e.allowHalfTrickle !== void 0 ? e.allowHalfTrickle : !1, this.iceCompleteTimeout = e.iceCompleteTimeout || fu, this.destroyed = !1, this.destroying = !1, this._connected = !1, this.remoteAddress = void 0, this.remoteFamily = void 0, this.remotePort = void 0, this.localAddress = void 0, this.localFamily = void 0, this.localPort = void 0, this._wrtc = e.wrtc && typeof e.wrtc == "object" ? e.wrtc : ps(), !this._wrtc)
       throw ie(typeof window > "u" ? new Error("No WebRTC support: Specify `opts.wrtc` option in this environment") : new Error("No WebRTC support: Not a supported browser"), "ERR_WEBRTC_SUPPORT");
     this._pcReady = !1, this._channelReady = !1, this._iceComplete = !1, this._iceCompleteTimer = null, this._channel = null, this._pendingCandidates = [], this._isNegotiating = !1, this._firstNegotiation = !0, this._batchedNegotiation = !1, this._queuedNegotiation = !1, this._sendersAwaitingStable = [], this._senderMap = /* @__PURE__ */ new Map(), this._closingInterval = null, this._remoteTracks = [], this._remoteStreams = [], this._chunk = null, this._cb = null, this._interval = null;
     try {
@@ -6545,7 +6567,7 @@ let Rr = class On extends au.Duplex {
   _addIceCandidate(e) {
     const t = new this._wrtc.RTCIceCandidate(e);
     this._pc.addIceCandidate(t).catch((n) => {
-      !t.address || t.address.endsWith(".local") ? uu("Ignoring unsupported ICE candidate.") : this.destroy(ie(n, "ERR_ADD_ICE_CANDIDATE"));
+      !t.address || t.address.endsWith(".local") ? hu("Ignoring unsupported ICE candidate.") : this.destroy(ie(n, "ERR_ADD_ICE_CANDIDATE"));
     });
   }
   /**
@@ -6714,7 +6736,7 @@ let Rr = class On extends au.Duplex {
     let t = !1;
     this._closingInterval = setInterval(() => {
       this._channel && this._channel.readyState === "closing" ? (t && this._onChannelClose(), t = !0) : t = !1;
-    }, fu);
+    }, uu);
   }
   _read() {
   }
@@ -6839,8 +6861,8 @@ let Rr = class On extends au.Duplex {
           p = !0;
           let m = a[y.localCandidateId];
           m && (m.ip || m.address) ? (this.localAddress = m.ip || m.address, this.localPort = Number(m.port)) : m && m.ipAddress ? (this.localAddress = m.ipAddress, this.localPort = Number(m.portNumber)) : typeof y.googLocalAddress == "string" && (m = y.googLocalAddress.split(":"), this.localAddress = m[0], this.localPort = Number(m[1])), this.localAddress && (this.localFamily = this.localAddress.includes(":") ? "IPv6" : "IPv4");
-          let S = i[y.remoteCandidateId];
-          S && (S.ip || S.address) ? (this.remoteAddress = S.ip || S.address, this.remotePort = Number(S.port)) : S && S.ipAddress ? (this.remoteAddress = S.ipAddress, this.remotePort = Number(S.portNumber)) : typeof y.googRemoteAddress == "string" && (S = y.googRemoteAddress.split(":"), this.remoteAddress = S[0], this.remotePort = Number(S[1])), this.remoteAddress && (this.remoteFamily = this.remoteAddress.includes(":") ? "IPv6" : "IPv4"), this._debug(
+          let v = i[y.remoteCandidateId];
+          v && (v.ip || v.address) ? (this.remoteAddress = v.ip || v.address, this.remotePort = Number(v.port)) : v && v.ipAddress ? (this.remoteAddress = v.ipAddress, this.remotePort = Number(v.portNumber)) : typeof y.googRemoteAddress == "string" && (v = y.googRemoteAddress.split(":"), this.remoteAddress = v[0], this.remotePort = Number(v[1])), this.remoteAddress && (this.remoteFamily = this.remoteAddress.includes(":") ? "IPv6" : "IPv4"), this._debug(
             "connect local: %s:%s remote: %s:%s",
             this.localAddress,
             this.localPort,
@@ -6891,7 +6913,7 @@ let Rr = class On extends au.Duplex {
   _onChannelMessage(e) {
     if (this.destroyed) return;
     let t = e.data;
-    t instanceof ArrayBuffer && (t = cu.from(t)), this.push(t);
+    t instanceof ArrayBuffer && (t = lu.from(t)), this.push(t);
   }
   _onChannelBufferedAmountLow() {
     if (this.destroyed || !this._cb) return;
@@ -6917,7 +6939,7 @@ let Rr = class On extends au.Duplex {
   }
   _debug() {
     const e = [].slice.call(arguments);
-    e[0] = "[" + this._id + "] " + e[0], su.apply(null, e);
+    e[0] = "[" + this._id + "] " + e[0], au.apply(null, e);
   }
 };
 Rr.WEBRTC_SUPPORT = !!ps();
@@ -6933,11 +6955,11 @@ Rr.config = {
   sdpSemantics: "unified-plan"
 };
 Rr.channelConfig = {};
-var ys = Rr, Hn = {};
-const hu = {}, du = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+var ys = Rr, Wn = {};
+const du = {}, pu = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   __proto__: null,
-  default: hu
-}, Symbol.toStringTag, { value: "Module" })), At = /* @__PURE__ */ Ra(du);
+  default: du
+}, Symbol.toStringTag, { value: "Module" })), At = /* @__PURE__ */ Oa(pu);
 (function(r) {
   r.DEFAULT_ANNOUNCE_PEERS = 50, r.MAX_ANNOUNCE_PEERS = 82, r.binaryToHex = (t) => (typeof t != "string" && (t = String(t)), Ae.from(t, "binary").toString("hex")), r.hexToBinary = (t) => (typeof t != "string" && (t = String(t)), Ae.from(t, "hex").toString("binary")), r.parseUrl = (t) => {
     const n = new URL(t.replace(/^udp:/, "http:"));
@@ -6947,12 +6969,12 @@ const hu = {}, du = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineP
       origin: { value: n.origin.replace(/^http/, "udp") }
     }), n;
   }, Object.assign(r, At);
-})(Hn);
+})(Wn);
 var gs = { exports: {} };
 (function(r) {
   var e = function() {
-    function t(R, D) {
-      return D != null && R instanceof D;
+    function t(R, B) {
+      return B != null && R instanceof B;
     }
     var n;
     try {
@@ -6975,82 +6997,82 @@ var gs = { exports: {} };
       a = function() {
       };
     }
-    function c(R, D, P, H, F) {
-      typeof D == "object" && (P = D.depth, H = D.prototype, F = D.includeNonEnumerable, D = D.circular);
-      var g = [], E = [], T = typeof Ae < "u";
-      typeof D > "u" && (D = !0), typeof P > "u" && (P = 1 / 0);
-      function I(A, B) {
+    function c(R, B, P, $, U) {
+      typeof B == "object" && (P = B.depth, $ = B.prototype, U = B.includeNonEnumerable, B = B.circular);
+      var g = [], _ = [], T = typeof Ae < "u";
+      typeof B > "u" && (B = !0), typeof P > "u" && (P = 1 / 0);
+      function I(A, L) {
         if (A === null)
           return null;
-        if (B === 0)
+        if (L === 0)
           return A;
-        var C, U;
+        var O, N;
         if (typeof A != "object")
           return A;
         if (t(A, n))
-          C = new n();
+          O = new n();
         else if (t(A, i))
-          C = new i();
+          O = new i();
         else if (t(A, a))
-          C = new a(function(ye, ue) {
+          O = new a(function(ye, ue) {
             A.then(function(he) {
-              ye(I(he, B - 1));
+              ye(I(he, L - 1));
             }, function(he) {
-              ue(I(he, B - 1));
+              ue(I(he, L - 1));
             });
           });
         else if (c.__isArray(A))
-          C = [];
+          O = [];
         else if (c.__isRegExp(A))
-          C = new RegExp(A.source, S(A)), A.lastIndex && (C.lastIndex = A.lastIndex);
+          O = new RegExp(A.source, v(A)), A.lastIndex && (O.lastIndex = A.lastIndex);
         else if (c.__isDate(A))
-          C = new Date(A.getTime());
+          O = new Date(A.getTime());
         else {
           if (T && Ae.isBuffer(A))
-            return Ae.allocUnsafe ? C = Ae.allocUnsafe(A.length) : C = new Ae(A.length), A.copy(C), C;
-          t(A, Error) ? C = Object.create(A) : typeof H > "u" ? (U = Object.getPrototypeOf(A), C = Object.create(U)) : (C = Object.create(H), U = H);
+            return Ae.allocUnsafe ? O = Ae.allocUnsafe(A.length) : O = new Ae(A.length), A.copy(O), O;
+          t(A, Error) ? O = Object.create(A) : typeof $ > "u" ? (N = Object.getPrototypeOf(A), O = Object.create(N)) : (O = Object.create($), N = $);
         }
-        if (D) {
+        if (B) {
           var j = g.indexOf(A);
           if (j != -1)
-            return E[j];
-          g.push(A), E.push(C);
+            return _[j];
+          g.push(A), _.push(O);
         }
         t(A, n) && A.forEach(function(ye, ue) {
-          var he = I(ue, B - 1), _e = I(ye, B - 1);
-          C.set(he, _e);
+          var he = I(ue, L - 1), _e = I(ye, L - 1);
+          O.set(he, _e);
         }), t(A, i) && A.forEach(function(ye) {
-          var ue = I(ye, B - 1);
-          C.add(ue);
+          var ue = I(ye, L - 1);
+          O.add(ue);
         });
         for (var Y in A) {
           var X;
-          U && (X = Object.getOwnPropertyDescriptor(U, Y)), !(X && X.set == null) && (C[Y] = I(A[Y], B - 1));
+          N && (X = Object.getOwnPropertyDescriptor(N, Y)), !(X && X.set == null) && (O[Y] = I(A[Y], L - 1));
         }
         if (Object.getOwnPropertySymbols)
-          for (var v = Object.getOwnPropertySymbols(A), Y = 0; Y < v.length; Y++) {
-            var Z = v[Y], te = Object.getOwnPropertyDescriptor(A, Z);
-            te && !te.enumerable && !F || (C[Z] = I(A[Z], B - 1), te.enumerable || Object.defineProperty(C, Z, {
+          for (var S = Object.getOwnPropertySymbols(A), Y = 0; Y < S.length; Y++) {
+            var Z = S[Y], te = Object.getOwnPropertyDescriptor(A, Z);
+            te && !te.enumerable && !U || (O[Z] = I(A[Z], L - 1), te.enumerable || Object.defineProperty(O, Z, {
               enumerable: !1
             }));
           }
-        if (F)
+        if (U)
           for (var oe = Object.getOwnPropertyNames(A), Y = 0; Y < oe.length; Y++) {
             var de = oe[Y], te = Object.getOwnPropertyDescriptor(A, de);
-            te && te.enumerable || (C[de] = I(A[de], B - 1), Object.defineProperty(C, de, {
+            te && te.enumerable || (O[de] = I(A[de], L - 1), Object.defineProperty(O, de, {
               enumerable: !1
             }));
           }
-        return C;
+        return O;
       }
       return I(R, P);
     }
-    c.clonePrototype = function(D) {
-      if (D === null)
+    c.clonePrototype = function(B) {
+      if (B === null)
         return null;
       var P = function() {
       };
-      return P.prototype = D, new P();
+      return P.prototype = B, new P();
     };
     function p(R) {
       return Object.prototype.toString.call(R);
@@ -7068,17 +7090,17 @@ var gs = { exports: {} };
       return typeof R == "object" && p(R) === "[object RegExp]";
     }
     c.__isRegExp = m;
-    function S(R) {
-      var D = "";
-      return R.global && (D += "g"), R.ignoreCase && (D += "i"), R.multiline && (D += "m"), D;
+    function v(R) {
+      var B = "";
+      return R.global && (B += "g"), R.ignoreCase && (B += "i"), R.multiline && (B += "m"), B;
     }
-    return c.__getRegExpFlags = S, c;
+    return c.__getRegExpFlags = v, c;
   }();
   r.exports && (r.exports = e);
 })(gs);
-var pu = gs.exports;
-const yu = mr("simple-websocket"), gu = Fn, mu = ds, Yi = br, kt = At, xt = typeof kt != "function" ? WebSocket : kt, Ki = 64 * 1024;
-let ms = class extends mu.Duplex {
+var yu = gs.exports;
+const gu = mr("simple-websocket"), mu = Ln, _u = ds, Yi = br, kt = At, xt = typeof kt != "function" ? WebSocket : kt, Ki = 64 * 1024;
+let ms = class extends _u.Duplex {
   constructor(e = {}) {
     if (typeof e == "string" && (e = { url: e }), e = Object.assign({
       allowHalfOpen: !1
@@ -7086,7 +7108,7 @@ let ms = class extends mu.Duplex {
       throw new Error("Missing required `url` or `socket` option");
     if (e.url != null && e.socket != null)
       throw new Error("Must specify either `url` or `socket` option, not both");
-    if (this._id = gu(4).toString("hex").slice(0, 7), this._debug("new websocket: %o", e), this.connected = !1, this.destroyed = !1, this._chunk = null, this._cb = null, this._interval = null, e.socket)
+    if (this._id = mu(4).toString("hex").slice(0, 7), this._debug("new websocket: %o", e), this.connected = !1, this.destroyed = !1, this._chunk = null, this._cb = null, this._interval = null, e.socket)
       this.url = e.socket.url, this._ws = e.socket, this.connected = e.socket.readyState === xt.OPEN;
     else {
       this.url = e.url;
@@ -7195,13 +7217,13 @@ let ms = class extends mu.Duplex {
   }
   _debug() {
     const e = [].slice.call(arguments);
-    e[0] = "[" + this._id + "] " + e[0], yu.apply(null, e);
+    e[0] = "[" + this._id + "] " + e[0], gu.apply(null, e);
   }
 };
 ms.WEBSOCKET_SUPPORT = !!xt;
-var _u = ms;
-const wu = wr;
-let bu = class extends wu {
+var wu = ms;
+const bu = wr;
+let Eu = class extends bu {
   constructor(e, t) {
     super(), this.client = e, this.announceUrl = t, this.interval = null, this.destroyed = !1;
   }
@@ -7211,9 +7233,9 @@ let bu = class extends wu {
     }, e), this.interval.unref && this.interval.unref());
   }
 };
-var Eu = bu;
-const vu = pu, Ce = mr("bittorrent-tracker:websocket-tracker"), Su = ys, Tu = Fn, Au = _u, Ru = At, Je = Hn, Ou = Eu, je = {}, Cu = 10 * 1e3, Iu = 60 * 60 * 1e3, xu = 5 * 60 * 1e3, Pu = 50 * 1e3;
-let Wn = class extends Ou {
+var vu = Eu;
+const Su = yu, Ce = mr("bittorrent-tracker:websocket-tracker"), Tu = ys, Au = Ln, Ru = wu, Ou = At, Je = Wn, Cu = vu, je = {}, Iu = 10 * 1e3, xu = 60 * 60 * 1e3, Pu = 5 * 60 * 1e3, ku = 50 * 1e3;
+let qn = class extends Cu {
   constructor(e, t) {
     super(e, t), Ce("new websocket tracker %s", t), this.peers = {}, this.socket = null, this.reconnecting = !1, this.retries = 0, this.reconnectTimer = null, this.expectingResponse = !1, this._openSocket();
   }
@@ -7284,7 +7306,7 @@ let Wn = class extends Ou {
     else {
       const e = new URL(this.announceUrl);
       let t;
-      this.client._proxyOpts && (t = e.protocol === "wss:" ? this.client._proxyOpts.httpsAgent : this.client._proxyOpts.httpAgent, !t && this.client._proxyOpts.socksProxy && (t = new Ru.Agent(vu(this.client._proxyOpts.socksProxy), e.protocol === "wss:"))), this.socket = je[this.announceUrl] = new Au({ url: this.announceUrl, agent: t }), this.socket.consumers = 1, this.socket.once("connect", this._onSocketConnectBound);
+      this.client._proxyOpts && (t = e.protocol === "wss:" ? this.client._proxyOpts.httpsAgent : this.client._proxyOpts.httpAgent, !t && this.client._proxyOpts.socksProxy && (t = new Ou.Agent(Su(this.client._proxyOpts.socksProxy), e.protocol === "wss:"))), this.socket = je[this.announceUrl] = new Ru({ url: this.announceUrl, agent: t }), this.socket.consumers = 1, this.socket.once("connect", this._onSocketConnectBound);
     }
     this.socket.on("data", this._onSocketDataBound), this.socket.once("close", this._onSocketCloseBound), this.socket.once("error", this._onSocketErrorBound);
   }
@@ -7373,7 +7395,7 @@ let Wn = class extends Ou {
     this.destroyed || (this.destroy(), this.client.emit("warning", e), this._startReconnectTimer());
   }
   _startReconnectTimer() {
-    const e = Math.floor(Math.random() * xu) + Math.min(Math.pow(2, this.retries) * Cu, Iu);
+    const e = Math.floor(Math.random() * Pu) + Math.min(Math.pow(2, this.retries) * Iu, xu);
     this.reconnecting = !0, clearTimeout(this.reconnectTimer), this.reconnectTimer = setTimeout(() => {
       this.retries++, this._openSocket();
     }, e), this.reconnectTimer.unref && this.reconnectTimer.unref(), Ce("reconnecting socket in %s ms", e);
@@ -7391,7 +7413,7 @@ let Wn = class extends Ou {
       a();
     c();
     function a() {
-      const p = Tu(20).toString("hex");
+      const p = Au(20).toString("hex");
       Ce("creating peer (from _generateOffers)");
       const h = n.peers[p] = n._createPeer({ initiator: !0 });
       h.once("signal", (y) => {
@@ -7401,7 +7423,7 @@ let Wn = class extends Ou {
         }), c();
       }), h.trackerTimeout = setTimeout(() => {
         Ce("tracker timeout: destroying peer"), h.trackerTimeout = null, delete n.peers[p], h.destroy();
-      }, Pu), h.trackerTimeout.unref && h.trackerTimeout.unref();
+      }, ku), h.trackerTimeout.unref && h.trackerTimeout.unref();
     }
     function c() {
       i.length === e && (Ce("generated %s offers", e), t(i));
@@ -7414,7 +7436,7 @@ let Wn = class extends Ou {
       config: t.client._rtcConfig,
       wrtc: t.client._wrtc
     }, e);
-    const n = new Su(e);
+    const n = new Tu(e);
     return n.once("error", i), n.once("connect", a), n;
     function i(c) {
       t.client.emit("warning", new Error(`Connection error: ${c.message}`)), n.destroy();
@@ -7424,13 +7446,13 @@ let Wn = class extends Ou {
     }
   }
 };
-Wn.prototype.DEFAULT_ANNOUNCE_INTERVAL = 30 * 1e3;
-Wn._socketPool = je;
+qn.prototype.DEFAULT_ANNOUNCE_INTERVAL = 30 * 1e3;
+qn._socketPool = je;
 function Ji() {
 }
-var ku = Wn;
-const Xe = mr("bittorrent-tracker:client"), Fu = wr, Lu = $a, Bu = Ha, Mu = ys, Du = br, Xi = Hn, Zi = At, Qi = At, Nu = ku;
-let Cn = class extends Fu {
+var Fu = qn;
+const Xe = mr("bittorrent-tracker:client"), Lu = wr, Bu = Ha, Mu = Wa, Du = ys, Nu = br, Xi = Wn, Zi = At, Qi = At, Uu = Fu;
+let In = class extends Lu {
   constructor(e = {}) {
     if (super(), !e.peerId) throw new Error("Option `peerId` is required");
     if (!e.infoHash) throw new Error("Option `infoHash` is required");
@@ -7439,8 +7461,8 @@ let Cn = class extends Fu {
     this.peerId = typeof e.peerId == "string" ? e.peerId : e.peerId.toString("hex"), this._peerIdBuffer = Ae.from(this.peerId, "hex"), this._peerIdBinary = this._peerIdBuffer.toString("binary"), this.infoHash = typeof e.infoHash == "string" ? e.infoHash.toLowerCase() : e.infoHash.toString("hex"), this._infoHashBuffer = Ae.from(this.infoHash, "hex"), this._infoHashBinary = this._infoHashBuffer.toString("binary"), Xe("new client %s", this.infoHash), this.destroyed = !1, this._port = e.port, this._getAnnounceOpts = e.getAnnounceOpts, this._rtcConfig = e.rtcConfig, this._userAgent = e.userAgent, this._proxyOpts = e.proxyOpts, this._wrtc = typeof e.wrtc == "function" ? e.wrtc() : e.wrtc;
     let t = typeof e.announce == "string" ? [e.announce] : e.announce == null ? [] : e.announce;
     t = t.map((a) => (a = a.toString(), a[a.length - 1] === "/" && (a = a.substring(0, a.length - 1)), a)), t = Array.from(new Set(t));
-    const n = this._wrtc !== !1 && (!!this._wrtc || Mu.WEBRTC_SUPPORT), i = (a) => {
-      Du(() => {
+    const n = this._wrtc !== !1 && (!!this._wrtc || Du.WEBRTC_SUPPORT), i = (a) => {
+      Nu(() => {
         this.emit("warning", a);
       });
     };
@@ -7455,7 +7477,7 @@ let Cn = class extends Fu {
       if (p < 0 || p > 65535)
         return i(new Error(`Invalid tracker port: ${a}`)), null;
       const h = c.protocol;
-      return (h === "http:" || h === "https:") && typeof Zi == "function" ? new Zi(this, a) : h === "udp:" && typeof Qi == "function" ? new Qi(this, a) : (h === "ws:" || h === "wss:") && n ? h === "ws:" && typeof window < "u" && window.location.protocol === "https:" ? (i(new Error(`Unsupported tracker protocol: ${a}`)), null) : new Nu(this, a) : (i(new Error(`Unsupported tracker protocol: ${a}`)), null);
+      return (h === "http:" || h === "https:") && typeof Zi == "function" ? new Zi(this, a) : h === "udp:" && typeof Qi == "function" ? new Qi(this, a) : (h === "ws:" || h === "wss:") && n ? h === "ws:" && typeof window < "u" && window.location.protocol === "https:" ? (i(new Error(`Unsupported tracker protocol: ${a}`)), null) : new Uu(this, a) : (i(new Error(`Unsupported tracker protocol: ${a}`)), null);
     }).filter(Boolean);
   }
   /**
@@ -7528,14 +7550,14 @@ let Cn = class extends Fu {
     const t = this._trackers.map((n) => (i) => {
       n.destroy(i);
     });
-    Bu(t, e), this._trackers = [], this._getAnnounceOpts = null;
+    Mu(t, e), this._trackers = [], this._getAnnounceOpts = null;
   }
   _defaultAnnounceOpts(e = {}) {
     return e.numwant == null && (e.numwant = Xi.DEFAULT_ANNOUNCE_PEERS), e.uploaded == null && (e.uploaded = 0), e.downloaded == null && (e.downloaded = 0), this._getAnnounceOpts && (e = Object.assign({}, e, this._getAnnounceOpts())), e;
   }
 };
-Cn.scrape = (r, e) => {
-  if (e = Lu(e), !r.infoHash) throw new Error("Option `infoHash` is required");
+In.scrape = (r, e) => {
+  if (e = Bu(e), !r.infoHash) throw new Error("Option `infoHash` is required");
   if (!r.announce) throw new Error("Option `announce` is required");
   const t = Object.assign({}, r, {
     infoHash: Array.isArray(r.infoHash) ? r.infoHash[0] : r.infoHash,
@@ -7543,7 +7565,7 @@ Cn.scrape = (r, e) => {
     // dummy value
     port: 6881
     // dummy value
-  }), n = new Cn(t);
+  }), n = new In(t);
   n.once("error", e), n.once("warning", e);
   let i = Array.isArray(r.infoHash) ? r.infoHash.length : 1;
   const a = {};
@@ -7555,20 +7577,20 @@ Cn.scrape = (r, e) => {
     }
   }), r.infoHash = Array.isArray(r.infoHash) ? r.infoHash.map((c) => Ae.from(c, "hex")) : Ae.from(r.infoHash, "hex"), n.scrape({ infoHash: r.infoHash }), n;
 };
-var Uu = Cn;
+var ju = In;
 /*! bittorrent-tracker. MIT License. WebTorrent LLC <https://webtorrent.io/opensource> */
-const _s = Uu, ju = At;
+const _s = ju, $u = At;
 gr.exports = _s;
 gr.exports.Client = _s;
-gr.exports.Server = ju;
-var $u = gr.exports;
-const Hu = /* @__PURE__ */ mo($u), Ze = vt("tracker"), eo = (r) => {
+gr.exports.Server = $u;
+var Hu = gr.exports;
+const Wu = /* @__PURE__ */ mo(Hu), Ze = vt("tracker"), eo = (r) => {
   if (r instanceof q) return r;
   const e = new q("TRACKER_FAILED", r && r.message ? r.message : String(r));
   return e.cause = r, e;
 };
-function Wu(r, e, t, n) {
-  const i = new Hu({
+function qu(r, e, t, n) {
+  const i = new Wu({
     infoHash: e,
     peerId: t,
     announce: r.opts.trackers,
@@ -7579,7 +7601,7 @@ function Wu(r, e, t, n) {
     // quantas ofertas WebRTC gerar (ver Swarm.offersWanted).
     getAnnounceOpts: () => n.announceOpts()
   }), a = r._trackerSockets;
-  a && a.attach(i, n), qu(r, i, n);
+  a && a.attach(i, n), Gu(r, i, n);
   const c = i.destroy;
   return i.destroy = function(...p) {
     try {
@@ -7589,7 +7611,7 @@ function Wu(r, e, t, n) {
     }
   }, i.start(), i;
 }
-function qu(r, e, t = r._room) {
+function Gu(r, e, t = r._room) {
   e.on("error", (a) => {
     Ze("erro: %s", a && a.message), r.emit("error", eo(a));
   }), e.on("warning", (a) => {
@@ -7623,8 +7645,8 @@ function qu(r, e, t = r._room) {
     Ze("novo peer %s", Ie(a.id)), new r.PeerHandle(r, a, t);
   });
 }
-const Yt = vt("swarm"), to = 2e3, tn = 3e4, Ft = 5, Gu = 3e3, zu = 1e4;
-class In {
+const Yt = vt("swarm"), to = 2e3, tn = 3e4, Ft = 5, zu = 3e3, Vu = 1e4;
+class xn {
   // secret: string, null, ou uma função que o devolve (a sala lê o opts.secret
   // atual). Autentica as conexões que chegam por este swarm (HELLO/AUTH).
   constructor(e, { mode: t = "room", secret: n = null } = {}) {
@@ -7649,7 +7671,7 @@ class In {
   // Entra no swarm `infoHash` com um cliente de tracker novo (substituindo o
   // anterior, se houver) e começa os anúncios. Retorna o cliente.
   start(e) {
-    return this.stop(), this.infoHash = e, this._offeredAt = -1 / 0, Yt("start (%s): infoHash %s", this.mode, e.slice(0, 8)), this.client = Wu(this.core, e, this.core.id, this), this.kickAnnounce(), this.client;
+    return this.stop(), this.infoHash = e, this._offeredAt = -1 / 0, Yt("start (%s): infoHash %s", this.mode, e.slice(0, 8)), this.client = qu(this.core, e, this.core.id, this), this.kickAnnounce(), this.client;
   }
   // Sai do swarm: avisa o tracker, para os anúncios e esquece as contagens.
   stop() {
@@ -7702,7 +7724,7 @@ class In {
           } catch {
           }
         }
-      }, Gu)));
+      }, zu)));
     }
   }
   // Resposta de anúncio de um tracker: guarda quantos OUTROS peers há no swarm
@@ -7733,7 +7755,7 @@ class In {
   _dialOffersAllowed() {
     if (this.connectedCount() > 0 || this.counts.size === 0) return 0;
     const e = Math.max(...this.counts.values());
-    return e === 0 || Date.now() - this._offeredAt < zu ? 0 : Math.min(Ft, e);
+    return e === 0 || Date.now() - this._offeredAt < Vu ? 0 : Math.min(Ft, e);
   }
   _dialOffers() {
     const e = this._dialOffersAllowed();
@@ -7776,20 +7798,20 @@ class In {
     }
   }
 }
-const Vu = "peerlink-direct|", Yu = 24 * 60 * 60 * 1e3, Ku = 15 * 60 * 1e3, qn = (r, e) => Math.floor(r / e);
+const Yu = "peerlink-direct|", Ku = 24 * 60 * 60 * 1e3, Ju = 15 * 60 * 1e3, Gn = (r, e) => Math.floor(r / e);
 async function ws(r, e, t) {
-  return (await r.hmacSha256(e, Vu + t)).slice(0, 40);
-}
-function Ju(r, e, t) {
-  const n = qn(r, e), i = [n];
-  return r - n * e < t && i.unshift(n - 1), (n + 1) * e - r <= t && i.push(n + 1), i;
+  return (await r.hmacSha256(e, Yu + t)).slice(0, 40);
 }
 function Xu(r, e, t) {
-  const n = qn(r, e), i = [n * e + t, (n + 1) * e - t, (n + 1) * e + t];
+  const n = Gn(r, e), i = [n];
+  return r - n * e < t && i.unshift(n - 1), (n + 1) * e - r <= t && i.push(n + 1), i;
+}
+function Zu(r, e, t) {
+  const n = Gn(r, e), i = [n * e + t, (n + 1) * e - t, (n + 1) * e + t];
   return Math.min(...i.filter((a) => a > r));
 }
-const Zu = (r = null) => xn(32, r), rn = vt("dial"), bs = 3e4;
-class Qu {
+const Qu = (r = null) => Pn(32, r), rn = vt("dial"), bs = 3e4;
+class eh {
   constructor(e, { secret: t, expectId: n = null, onEnd: i = null }) {
     this.core = e, this.secret = t, this.expectId = n, this._onEnd = i, this.waiters = /* @__PURE__ */ new Set(), this.swarm = null, this.done = !1, this._rotateTimer = null;
   }
@@ -7801,10 +7823,10 @@ class Qu {
   async _join() {
     if (this.done) return;
     clearTimeout(this._rotateTimer), this._rotateTimer = null;
-    const e = this.core.opts.addressPeriod, t = qn(Date.now(), e), n = await ws(this.core.opts.cryptoAdapter, this.secret, t);
+    const e = this.core.opts.addressPeriod, t = Gn(Date.now(), e), n = await ws(this.core.opts.cryptoAdapter, this.secret, t);
     if (this.done) return;
     this.swarm && this.swarm.stop();
-    const i = new In(this.core, { mode: "dial", secret: this.secret });
+    const i = new xn(this.core, { mode: "dial", secret: this.secret });
     i.acceptPeer = (a) => this._accept(a), i.onPeerConnect = (a) => this._finish(a), i.onDuplicate = (a) => {
       this._matches(a) && this._finish(a);
     }, this.swarm = i, rn("discando (época %d)%s", t, this.expectId ? " para " + Ie(this.expectId) : ""), i.start(n), this._rotateTimer = Re(setTimeout(
@@ -7854,11 +7876,11 @@ class Qu {
   }
 }
 const ut = vt("tracker"), Es = Object.freeze({ min: 1e3, max: 3e4, timeout: 15e3 });
-function eh(r, e, t, n = Math.random) {
+function th(r, e, t, n = Math.random) {
   const i = Math.min(t, e * 2 ** Math.min(r, 30));
   return Math.max(1, Math.round(i * (0.5 + n() * 0.5)));
 }
-const th = [
+const rh = [
   "_startReconnectTimer",
   "_openSocket",
   "_onSocketConnect",
@@ -7867,9 +7889,9 @@ const th = [
   "_onSocketData",
   "_send",
   "destroy"
-], rh = (r) => !!r && typeof r.announceUrl == "string" && /^wss?:/i.test(r.announceUrl), nh = (r) => th.every((e) => typeof r[e] == "function") && "reconnecting" in r, ih = () => typeof navigator < "u" && !!navigator && navigator.onLine === !1, nn = (r) => r.reconnecting && r.destroyed && !r._peerlink.released, ht = /* @__PURE__ */ new Map();
-function ro(r) {
-  clearTimeout(r.reconnectTimer), r.reconnectTimer = null, r.retries = 0, r._openSocket();
+], nh = (r) => !!r && typeof r.announceUrl == "string" && /^wss?:/i.test(r.announceUrl), ih = (r) => rh.every((e) => typeof r[e] == "function") && "reconnecting" in r, oh = () => typeof navigator < "u" && !!navigator && navigator.onLine === !1, nn = (r) => r.reconnecting && r.destroyed && !r._peerlink.released, ht = /* @__PURE__ */ new Map();
+function ro(r, e = 0) {
+  clearTimeout(r.reconnectTimer), r.reconnectTimer = null, r.retries = e, r._openSocket();
 }
 function on(r) {
   clearTimeout(r.probe), r.probe = null;
@@ -7882,7 +7904,7 @@ function sn(r) {
     }
   r.watched = null, r.onWatchedConnect = null;
 }
-class oh {
+class sh {
   constructor(e) {
     this.core = e, this.trackers = /* @__PURE__ */ new Set(), this._listening = !1, this._onOnline = () => this._wake("online"), this._onVisibility = () => {
       globalThis.document && globalThis.document.visibilityState === "visible" && this._wake("visible");
@@ -7895,8 +7917,8 @@ class oh {
   attach(e, t) {
     const n = e && Array.isArray(e._trackers) ? e._trackers : [];
     for (const i of n)
-      if (!(!rh(i) || i._peerlink)) {
-        if (!nh(i)) {
+      if (!(!nh(i) || i._peerlink)) {
+        if (!ih(i)) {
           ut("internos do bittorrent-tracker mudaram: %s fica com a reconexão original", i.announceUrl);
           continue;
         }
@@ -7990,16 +8012,16 @@ class oh {
     };
     e._startReconnectTimer = function() {
       if (this.reconnecting = !0, clearTimeout(this.reconnectTimer), this.reconnectTimer = null, c.released) return;
-      const { min: y, max: m } = i.config, S = eh(this.retries, y, m);
-      ut("reconectando a %s em %d ms (tentativa %d)", a, S, this.retries + 1), this.reconnectTimer = Re(setTimeout(() => {
+      const { min: y, max: m } = i.config, v = th(this.retries, y, m);
+      ut("reconectando a %s em %d ms (tentativa %d)", a, v, this.retries + 1), this.reconnectTimer = Re(setTimeout(() => {
         if (this.reconnectTimer = null, !(c.released || !nn(this))) {
-          if (this.retries++, ih()) {
+          if (this.retries++, oh()) {
             this._startReconnectTimer();
             return;
           }
           this._openSocket();
         }
-      }, S));
+      }, v));
     }, e._openSocket = function() {
       sn(c), p.open.call(this);
       const y = this.socket;
@@ -8009,32 +8031,32 @@ class oh {
     }, e._onSocketConnect = function() {
       if (this.destroyed || c.connectedSocket === this.socket) return;
       c.connectedSocket = this.socket, c.lastData = Date.now();
-      const y = this.reconnecting;
-      if (p.connect.call(this), !(!y || c.released)) {
+      const y = this.reconnecting, m = this.retries;
+      if (p.connect.call(this), y && (this.retries = m), !(!y || c.released)) {
         ut("reconectado a %s", a);
-        for (const m of [...ht.get(a) || []])
-          m !== this && nn(m) && ro(m);
+        for (const v of [...ht.get(a) || []])
+          v !== this && nn(v) && ro(v, Math.max(v.retries, this.retries));
         c.swarm && typeof c.swarm.kickAnnounce == "function" && c.swarm.kickAnnounce();
       }
     };
     const h = (y) => function(...m) {
-      const S = !this.destroyed && !c.released;
+      const v = !this.destroyed && !c.released;
       on(c), sn(c), c.connectedSocket = null;
       const R = y.apply(this, m);
-      return S && t.emit("trackerdisconnect", a), R;
+      return v && t.emit("trackerdisconnect", a), R;
     };
     e._onSocketClose = h(p.close), e._onSocketError = h(p.error), e._onSocketData = function(y) {
-      return on(c), c.lastData = Date.now(), p.data.call(this, y);
+      return on(c), c.lastData = Date.now(), this.destroyed || (this.retries = 0), p.data.call(this, y);
     }, e._send = function(y) {
       p.send.call(this, y);
       const { timeout: m } = i.config;
       if (!m || this.destroyed || c.released || c.probe || !y || y.action !== "announce" || y.answer || y.event === "stopped" || y.event === "completed") return;
-      const S = this.socket;
+      const v = this.socket;
       c.probe = Re(setTimeout(() => {
-        if (c.probe = null, !(c.released || this.destroyed || this.socket !== S || !S)) {
+        if (c.probe = null, !(c.released || this.destroyed || this.socket !== v || !v)) {
           ut("%s não respondeu ao anúncio em %d ms: fechando o socket", a, m), t.emit("warning", new Error(`Tracker did not respond in ${m} ms: ${a}`));
           try {
-            S.destroy();
+            v.destroy();
           } catch {
           }
         }
@@ -8042,8 +8064,8 @@ class oh {
     };
   }
 }
-const dt = vt("core"), no = 1024, vs = /^[0-9a-f]{40}$/i, sh = 2e3;
-function ah(r) {
+const dt = vt("core"), no = 1024, vs = /^[0-9a-f]{40}$/i, ah = 2e3;
+function ch(r) {
   const e = (a) => Number.isSafeInteger(a) && a > 0;
   if (!e(r.chunkSize) || r.chunkSize < no || r.chunkSize > cr)
     throw new RangeError(`chunkSize must be an integer between ${no} and ${cr}`);
@@ -8087,7 +8109,7 @@ function ah(r) {
       throw new TypeError("secret requires a cryptoAdapter with hmacSha256");
   }
 }
-let ch = class extends Lt {
+let lh = class extends Lt {
   constructor(e = {}) {
     super(), this.opts = {
       trackers: ["wss://tracker.openwebtorrent.com", "wss://tracker.webtorrent.dev"],
@@ -8101,9 +8123,9 @@ let ch = class extends Lt {
       // ofertas por anúncio/tracker quando já há peers (0 a 5)
       targetPeers: 1 / 0,
       // com tantos peers, anuncia sem ofertas (ex.: 1 numa DM)
-      addressPeriod: Yu,
+      addressPeriod: Ku,
       // modo direto: o endereço muda a cada 24 h
-      addressSkew: Ku,
+      addressSkew: Ju,
       // ...e perto da virada vale também o vizinho (15 min)
       ...e,
       fileOptions: {
@@ -8121,12 +8143,12 @@ let ch = class extends Lt {
         ...Es,
         ...e.trackerReconnect
       }
-    }, ah(this.opts), this.id = this.opts.id != null ? this.opts.id.toLowerCase() : this.randomHex(20), this.peers = /* @__PURE__ */ new Map(), this.PeerHandle = Aa, this._startTimer = null, this._startFinish = null, this._room = new In(this, { mode: "room", secret: () => this.opts.secret }), this._roomWanted = !1, this._listen = null, this._listenSync = Promise.resolve(), this._dials = /* @__PURE__ */ new Map(), this._handles = /* @__PURE__ */ new Set(), this.paused = !1, this.destroyed = !1, this._trackerSockets = new oh(this), this.onListenerError = (t, n) => this._reportListenerError(t, n);
+    }, ch(this.opts), this.id = this.opts.id != null ? this.opts.id.toLowerCase() : this.randomHex(20), this.peers = /* @__PURE__ */ new Map(), this.PeerHandle = Ra, this._startTimer = null, this._startFinish = null, this._room = new xn(this, { mode: "room", secret: () => this.opts.secret }), this._roomWanted = !1, this._listen = null, this._listenSync = Promise.resolve(), this._dials = /* @__PURE__ */ new Map(), this._handles = /* @__PURE__ */ new Set(), this.paused = !1, this.destroyed = !1, this._trackerSockets = new sh(this), this.onListenerError = (t, n) => this._reportListenerError(t, n);
   }
   // Hex aleatório criptográfico (peerId, nonces do handshake).
   randomHex(e) {
     const t = this.opts.cryptoAdapter;
-    return xn(e, t && t.randomBytes ? t.randomBytes : null);
+    return Pn(e, t && t.randomBytes ? t.randomBytes : null);
   }
   _reportListenerError(e, t) {
     if (t === "error" || this.listenerCount("error") === 0) {
@@ -8177,7 +8199,7 @@ let ch = class extends Lt {
   // Segredo de contato novo (32 bytes aleatórios em hex). Quem o recebe pode
   // discar para quem escuta com ele.
   static generateSecret() {
-    return Zu();
+    return Qu();
   }
   get listening() {
     return !!this._listen;
@@ -8215,19 +8237,19 @@ let ch = class extends Lt {
     const e = this._listen;
     if (!e || this.destroyed || this.paused) return;
     clearTimeout(e.timer), e.timer = null;
-    const { addressPeriod: t, addressSkew: n } = this.opts, i = Ju(Date.now(), t, n);
+    const { addressPeriod: t, addressSkew: n } = this.opts, i = Xu(Date.now(), t, n);
     for (const [c, p] of e.swarms)
       i.includes(c) || (p.stop(), e.swarms.delete(c));
     for (const c of i) {
       if (e.swarms.has(c)) continue;
       const p = await ws(this.opts.cryptoAdapter, e.secret, c);
       if (this._listen !== e || this.destroyed || this.paused) return;
-      const h = new In(this, { mode: "listen", secret: e.secret });
+      const h = new xn(this, { mode: "listen", secret: e.secret });
       e.swarms.set(c, h), h.start(p);
     }
     dt("escutando nas épocas %o", i);
     const a = Date.now();
-    e.timer = Re(setTimeout(() => this._syncListen(), Math.max(0, Xu(a, t, n) - a)));
+    e.timer = Re(setTimeout(() => this._syncListen(), Math.max(0, Zu(a, t, n) - a)));
   }
   // --- Modo direto: discagem --------------------------------------------------
   // Conecta a quem escuta (listen()) com `secret`. Resolve com o PeerHandle
@@ -8258,7 +8280,7 @@ let ch = class extends Lt {
     }
     const p = e + "|" + (c || "");
     let h = this._dials.get(p);
-    return h || (h = new Qu(this, {
+    return h || (h = new eh(this, {
       secret: e,
       expectId: c,
       onEnd: (y) => {
@@ -8323,7 +8345,7 @@ let ch = class extends Lt {
       const i = () => {
         clearTimeout(n), t.removeListener ? t.removeListener("update", i) : t.off("update", i), e(this.peers);
       };
-      t.on("update", i), n = Re(setTimeout(i, sh));
+      t.on("update", i), n = Re(setTimeout(i, ah));
       try {
         this._room.update({ force: !0 });
       } catch {
@@ -8346,7 +8368,7 @@ let ch = class extends Lt {
     return e.media.sendMedia(t, n);
   }
 };
-const an = (r) => Pt(new Uint8Array(r)), cn = () => globalThis.crypto && globalThis.crypto.subtle || null, lh = (r) => {
+const an = (r) => Pt(new Uint8Array(r)), cn = () => globalThis.crypto && globalThis.crypto.subtle || null, fh = (r) => {
   if (r !== "sha256") throw new Error(`Unsupported hash algorithm: ${r}`);
   const e = fn.create();
   return {
@@ -8358,7 +8380,7 @@ const an = (r) => Pt(new Uint8Array(r)), cn = () => globalThis.crypto && globalT
       return t === "hex" ? Pt(n) : n;
     }
   };
-}, fh = {
+}, uh = {
   sha1: async (r) => {
     const e = cn();
     return e ? an(await e.digest("SHA-1", ct(r))) : Pt(zs(ct(r)));
@@ -8376,20 +8398,20 @@ const an = (r) => Pt(new Uint8Array(r)), cn = () => globalThis.crypto && globalT
     }
     return Pt(Vs(fn, ct(r), ct(e)));
   },
-  createHash: lh
+  createHash: fh
 };
-class _h extends ch {
+class wh extends lh {
   constructor(e = {}) {
     super({
       ...e,
       env: "browser",
       wrtc: void 0,
       // uses native WebRTC
-      cryptoAdapter: fh
+      cryptoAdapter: uh
     });
   }
 }
 export {
   q as PeerlinkError,
-  _h as default
+  wh as default
 };

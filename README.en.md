@@ -41,7 +41,7 @@ You run no server of your own: the tracker only introduces peers, and data goes 
 ## 📦 Installation
 
 ```bash
-npm install peerlink
+npm install @kalmonv/peerlink
 ```
 
 **Browser:** works with any bundler (Vite, webpack, …), which picks `dist/browser.js` automatically. Without a bundler:
@@ -53,13 +53,13 @@ npm install peerlink
 </script>
 
 <!-- or a classic script: window.Peerlink -->
-<script src="https://unpkg.com/peerlink/dist/peerlink.iife.js"></script>
+<script src="https://unpkg.com/@kalmonv/peerlink/dist/peerlink.iife.js"></script>
 ```
 
 **Node.js (18+):** Node has no built-in WebRTC, so also install [`@roamhq/wrtc`](https://www.npmjs.com/package/@roamhq/wrtc):
 
 ```bash
-npm install peerlink @roamhq/wrtc
+npm install @kalmonv/peerlink @roamhq/wrtc
 ```
 
 `@roamhq/wrtc` ships binaries for Linux, macOS and Windows x64, but not for Windows ARM64. Without it, `start()` fails with `WRTC_MISSING`. You can pass another implementation in `options.wrtc`.
@@ -79,7 +79,7 @@ npm install peerlink @roamhq/wrtc
 ### Connect and exchange messages
 
 ```javascript
-import Peerlink from 'peerlink';
+import Peerlink from '@kalmonv/peerlink';
 
 const p = new Peerlink({ identifier: 'my-room' });
 
@@ -241,7 +241,7 @@ await offer.accept(partial, have > 0 && offer.resumable && have < offer.size
 - **Destination:** with a path or a `FileSystemFileHandle`, the file is cut at `offset` and writing continues from there, keeping the beginning. In Node, the path must have at least `offset` bytes (otherwise `RangeError`, without touching it), and the rest is written to a temporary copy: the destination only changes once the whole file has been checked. With a `WritableStream` or `Writable`, positioning the destination is up to the application. The `stream` (and `blob()`) delivers only the bytes from `offset` on.
 - **`keepPartial: true`:** on an interruption (`PEER_CLOSED`, `ABORTED`, `TIMEOUT`), the destination is closed instead of aborted, and what arrived stays written. In OPFS this is required, because `abort()` discards the whole session. Invalid content (`HASH_MISMATCH`) still aborts the destination. For a Node path, this is the only case where the partial goes to the final name. Use a temporary name (`.part`): the partial has not been verified.
 - `progress` (on both sides) reports absolute values: `received`/`sent` already include the `offset`.
-- **A corrupted prefix is only detected at the end**, with `HASH_MISMATCH`, after downloading the rest. In that case discard the partial and start over. With OPFS and `keepPartial`, the old partial is still in the file (`abort()` only discards the current session): delete it.
+- **A corrupted prefix is only detected at the end**, with `HASH_MISMATCH`, after downloading the rest. With `keepPartial`, when resuming into a Node path or a `FileSystemFileHandle`, the destination is emptied (0 bytes) and the error carries `partialDiscarded: true`: the next attempt starts over instead of downloading the rest and failing again. In other cases, discard the partial yourself.
 - **On a resumed transfer, a `HASH_MISMATCH` does not identify which peer sent the bad content.** The prefix may have come from another peer, in an earlier attempt. Discard the partial and decide, in the application, whether to avoid any of the peers involved. Finding the bad block (and the peer) would need per-block hashes, which is out of scope.
 - **Compatibility:** resuming uses protocol version 3 (peerlink 1.2+). With a 1.1 peer (protocol v2) the connection works as before, without resuming: a 1.1 sender never marks `resumable`, and a 1.2 peer never marks `resumable` for a 1.1 receiver.
 
@@ -281,7 +281,7 @@ p.on('media', (peer, stream, meta) => {
 ### Node.js
 
 ```javascript
-import Peerlink, { toNodeReadable } from 'peerlink';   // CommonJS: require('peerlink').default
+import Peerlink, { toNodeReadable } from '@kalmonv/peerlink';   // CommonJS: require('@kalmonv/peerlink').default
 
 const p = new Peerlink({ identifier: 'my-room' });
 p.on('peerconnect', (peer) => p.sendFile(peer, './report.pdf'));

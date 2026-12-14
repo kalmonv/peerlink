@@ -359,6 +359,7 @@ const settledSafely = (promise) => {
   return promise;
 };
 const MAX_INCOMPLETE_MESSAGES = 64;
+const MAX_OUTGOING_MULTIFRAME = MAX_INCOMPLETE_MESSAGES / 2;
 const MAX_DISCARDED = 256;
 class MessagingHandler {
   constructor(peer) {
@@ -369,6 +370,23 @@ class MessagingHandler {
     this.pendingBytes = 0;
     this.outgoing = /* @__PURE__ */ new Map();
     this.lastReceivedId = null;
+    this.multiActive = 0;
+    this.multiWaiters = [];
+  }
+  // Vaga para enviar uma mensagem de vários frames (ver MAX_OUTGOING_MULTIFRAME).
+  async _acquireMultiSlot() {
+    if (this.multiActive < MAX_OUTGOING_MULTIFRAME) {
+      this.multiActive++;
+      return;
+    }
+    const got = await new Promise((resolve) => this.multiWaiters.push(resolve));
+    if (!got) throw new PeerlinkError("PEER_CLOSED", "Peer closed");
+  }
+  // Passa a vaga para o próximo da fila (sem decrementar) ou a devolve.
+  _releaseMultiSlot() {
+    const next = this.multiWaiters.shift();
+    if (next) next(true);
+    else this.multiActive--;
   }
   send(data, opts = {}) {
     return settledSafely(this._send(TYPES.MSG, data, null, opts));
@@ -478,6 +496,8 @@ class MessagingHandler {
       throw new PeerlinkError("TOO_LARGE", `Message too large: ${payload.length} bytes (maxMessageSize ${max}). Use sendFile or createStream.`);
     }
     const cs = this.peer.core.opts.chunkSize;
+    const multiFrame = payload.length > cs - 1 - (replyTo !== null ? 4 : 0);
+    if (multiFrame) await this._acquireMultiSlot();
     this.peer.flow.open(channelId);
     try {
       await this._sendFrames(type, channelId, payload, subType, replyTo, cs);
@@ -486,6 +506,7 @@ class MessagingHandler {
       throw e;
     } finally {
       this.peer.flow.release(channelId);
+      if (multiFrame) this._releaseMultiSlot();
     }
   }
   // ABORT do receptor para uma mensagem nossa (durante ou após o envio).
@@ -661,6 +682,7 @@ class MessagingHandler {
       req.reject(new PeerlinkError("PEER_CLOSED", "Peer closed"));
     }
     this.inFlight.clear();
+    for (const wake of this.multiWaiters.splice(0)) wake(false);
     this.recvBuffers.clear();
     this.pendingBytes = 0;
     this.discarded.clear();
@@ -674,9 +696,15 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow, onFinish }
   let waiting = null;
   let ended = false;
   let finished = false;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (onFinish) onFinish();
+  };
   const finish = () => {
     finished = true;
-    if (onFinish) onFinish();
+    release();
   };
   const wake = () => {
     if (!waiting) return;
@@ -689,6 +717,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow, onFinish }
     queuedBytes -= chunk.length;
     controller.enqueue(chunk);
     if (!ended) peer.flow.grant(channelId, chunk.length);
+    else if (queue.length === 0) release();
   };
   const fail = (err) => {
     if (finished) return;
@@ -749,6 +778,7 @@ function createInboundStream(peer, channelId, { onCancel, onOverflow, onFinish }
       if (finished || ended) return;
       ended = true;
       peer.flow.forget(channelId);
+      if (queue.length === 0) release();
       if (waiting && queue.length === 0) {
         finish();
         controller.close();
@@ -1139,6 +1169,14 @@ class FileHandler {
             if (keep) await writable.close();
             else await writable.abort(err);
           } catch (e) {
+          }
+          if (keepPartial && at > 0 && err && err.code === "HASH_MISMATCH" && (kind === "path" || kind === "handle")) {
+            try {
+              if (kind === "path") await fs2.truncate(dest, 0);
+              else await (await dest.createWritable()).close();
+              err.partialDiscarded = true;
+            } catch (e) {
+            }
           }
           throw err;
         }
@@ -2670,10 +2708,10 @@ const hasInternals = (t) => REQUIRED.every((k) => typeof t[k] === "function") &&
 const isOffline = () => typeof navigator !== "undefined" && !!navigator && navigator.onLine === false;
 const isWaiting = (t) => t.reconnecting && t.destroyed && !t._peerlink.released;
 const byUrl = /* @__PURE__ */ new Map();
-function reopen(t) {
+function reopen(t, retries = 0) {
   clearTimeout(t.reconnectTimer);
   t.reconnectTimer = null;
-  t.retries = 0;
+  t.retries = retries;
   t._openSocket();
 }
 function clearProbe(state) {
@@ -2867,11 +2905,13 @@ class TrackerSockets {
       state.connectedSocket = this.socket;
       state.lastData = Date.now();
       const wasDown = this.reconnecting;
+      const retries = this.retries;
       orig.connect.call(this);
+      if (wasDown) this.retries = retries;
       if (!wasDown || state.released) return;
       debug$1("reconectado a %s", url);
       for (const other of [...byUrl.get(url) || []]) {
-        if (other !== this && isWaiting(other)) reopen(other);
+        if (other !== this && isWaiting(other)) reopen(other, Math.max(other.retries, this.retries));
       }
       if (state.swarm && typeof state.swarm.kickAnnounce === "function") state.swarm.kickAnnounce();
     };
@@ -2889,6 +2929,7 @@ class TrackerSockets {
     t._onSocketData = function(data) {
       clearProbe(state);
       state.lastData = Date.now();
+      if (!this.destroyed) this.retries = 0;
       return orig.data.call(this, data);
     };
     t._send = function(params) {
@@ -3378,6 +3419,8 @@ class Peerlink2 extends Peerlink$1 {
         // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
         fromNodeWritable: (w) => node_stream.Writable.toWeb(w),
         fromNodeReadable: (s) => node_stream.Readable.toWeb(s),
+        // Esvazia um parcial inválido (retomada com HASH_MISMATCH, ver files.js).
+        truncate: (p, n) => fsp.truncate(p, n),
         statSync: fs.statSync
       },
       cryptoAdapter: {

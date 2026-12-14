@@ -75,6 +75,8 @@ export default class Peerlink extends PeerlinkCore {
         // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
         fromNodeWritable: (w) => Writable.toWeb(w),
         fromNodeReadable: (s) => Readable.toWeb(s),
+        // Esvazia um parcial inválido (retomada com HASH_MISMATCH, ver files.js).
+        truncate: (p, n) => fsp.truncate(p, n),
         statSync: fs.statSync
       },
       cryptoAdapter: {

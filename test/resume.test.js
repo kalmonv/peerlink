@@ -209,7 +209,7 @@ describe('resume', () => {
     }
   });
 
-  test('corrupted prefix: HASH_MISMATCH at the end, writable aborted even with keepPartial', async () => {
+  test('corrupted prefix: HASH_MISMATCH at the end, session aborted and the partial emptied with keepPartial', async () => {
     const { a, b, handleA } = await setup();
     const bad = Buffer.from(DATA.subarray(0, OFF));
     bad[1234] ^= 0xff;
@@ -218,11 +218,50 @@ describe('resume', () => {
       expectedHash: HASH, offset: OFF, prefix: await handle.getFile(), keepPartial: true,
     }).then(() => null, e => e));
     const sendErr = await a.sendFile(handleA, DATA, { name: 'f.bin' }).promise.catch(e => e);
-    expect((await got).code).toBe('HASH_MISMATCH');
+    const err = await got;
+    expect(err.code).toBe('HASH_MISMATCH');
     expect(sendErr.code).toBe('HASH_MISMATCH');
     expect(handle.aborts).toBe(1);
+    // A sessão da retomada é abortada; uma sessão nova e vazia esvazia o parcial
+    // (senão cada retomada baixaria o resto e falharia de novo).
+    expect(handle.commits).toBe(1);
+    expect(handle.content.length).toBe(0);
+    expect(err.partialDiscarded).toBe(true);
+    a.destroy(); b.destroy();
+  });
+
+  test('corrupted prefix into a Node path with keepPartial: the partial is emptied, no temp file left', async () => {
+    const { a, b, handleA } = await setup();
+    const dir = fs.mkdtempSync(path.join(tmpDir, 'poison-'));
+    const dest = path.join(dir, 'f.bin');
+    const bad = Buffer.from(DATA.subarray(0, OFF));
+    bad[1234] ^= 0xff;
+    fs.writeFileSync(dest, bad);
+    const got = onFile(b, (offer) => offer.accept(dest, {
+      expectedHash: HASH, offset: OFF, prefix: new Blob([bad]), keepPartial: true,
+    }).then(() => null, e => e));
+    await a.sendFile(handleA, new Blob([DATA]), { name: 'f.bin' }).promise.catch(() => {});
+    const err = await got;
+    expect(err.code).toBe('HASH_MISMATCH');
+    expect(err.partialDiscarded).toBe(true);
+    expect(fs.statSync(dest).size).toBe(0);
+    expect(fs.readdirSync(dir)).toEqual(['f.bin']);
+    a.destroy(); b.destroy();
+  });
+
+  test('corrupted prefix without keepPartial: the partial is left alone', async () => {
+    const { a, b, handleA } = await setup();
+    const bad = Buffer.from(DATA.subarray(0, OFF));
+    bad[1234] ^= 0xff;
+    const handle = new FakeOpfsHandle(bad);
+    const got = onFile(b, async (offer) => offer.accept(handle, {
+      expectedHash: HASH, offset: OFF, prefix: await handle.getFile(),
+    }).then(() => null, e => e));
+    await a.sendFile(handleA, DATA, { name: 'f.bin' }).promise.catch(() => {});
+    const err = await got;
+    expect(err.code).toBe('HASH_MISMATCH');
+    expect(err.partialDiscarded).toBeUndefined();
     expect(handle.commits).toBe(0);
-    // O parcial antigo (corrompido) continua lá: cabe à aplicação descartá-lo.
     expect(handle.content.equals(bad)).toBe(true);
     a.destroy(); b.destroy();
   });

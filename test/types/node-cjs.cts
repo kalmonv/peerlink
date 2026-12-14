@@ -1,4 +1,4 @@
-import peerlink = require('peerlink');
+import peerlink = require('@kalmonv/peerlink');
 
 const Peerlink = peerlink.default;
 const p = new Peerlink({ identifier: 'sala' });

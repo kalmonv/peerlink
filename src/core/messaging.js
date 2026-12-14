@@ -20,6 +20,10 @@ const settledSafely = (promise) => {
 
 // Mensagens de vários frames em remontagem ao mesmo tempo, por peer.
 export const MAX_INCOMPLETE_MESSAGES = 64;
+// Do nosso lado, mensagens de vários frames sendo enviadas ao mesmo tempo para
+// um peer: metade do limite do receptor, com folga para os FIN ainda em voo.
+// As demais esperam a vez, em vez de serem recusadas lá com TOO_LARGE.
+export const MAX_OUTGOING_MULTIFRAME = MAX_INCOMPLETE_MESSAGES / 2;
 // Mensagens recusadas lembradas para ignorar os frames ainda em voo.
 const MAX_DISCARDED = 256;
 
@@ -32,6 +36,26 @@ export class MessagingHandler {
     this.pendingBytes = 0;        // soma dos bytes em remontagem (recvBuffers)
     this.outgoing = new Map();    // channelId enviando -> { abortReason }
     this.lastReceivedId = null;  // channelId da última mensagem completa recebida
+    this.multiActive = 0;         // envios de vários frames em andamento
+    this.multiWaiters = [];       // envios de vários frames esperando a vez
+  }
+
+  // Vaga para enviar uma mensagem de vários frames (ver MAX_OUTGOING_MULTIFRAME).
+  async _acquireMultiSlot() {
+    if (this.multiActive < MAX_OUTGOING_MULTIFRAME) {
+      this.multiActive++;
+      return;
+    }
+    // true: recebeu a vaga de quem terminou; false: o peer fechou (destroy).
+    const got = await new Promise((resolve) => this.multiWaiters.push(resolve));
+    if (!got) throw new PeerlinkError('PEER_CLOSED', 'Peer closed');
+  }
+
+  // Passa a vaga para o próximo da fila (sem decrementar) ou a devolve.
+  _releaseMultiSlot() {
+    const next = this.multiWaiters.shift();
+    if (next) next(true);
+    else this.multiActive--;
   }
 
   send(data, opts = {}) {
@@ -157,6 +181,10 @@ export class MessagingHandler {
     }
 
     const cs = this.peer.core.opts.chunkSize;
+    // Cabe no primeiro frame (1 byte de subtipo + 4 de replyTo)? Então o
+    // receptor não a remonta e ela não conta no limite dele.
+    const multiFrame = payload.length > cs - 1 - (replyTo !== null ? 4 : 0);
+    if (multiFrame) await this._acquireMultiSlot();
     this.peer.flow.open(channelId);
     try {
       await this._sendFrames(type, channelId, payload, subType, replyTo, cs);
@@ -167,6 +195,7 @@ export class MessagingHandler {
       throw e;
     } finally {
       this.peer.flow.release(channelId);
+      if (multiFrame) this._releaseMultiSlot();
     }
   }
 
@@ -377,6 +406,8 @@ export class MessagingHandler {
       req.reject(new PeerlinkError('PEER_CLOSED', 'Peer closed'));
     }
     this.inFlight.clear();
+    // Envios esperando vaga: acordam e falham com PEER_CLOSED (ver _acquireMultiSlot).
+    for (const wake of this.multiWaiters.splice(0)) wake(false);
     this.recvBuffers.clear();
     this.pendingBytes = 0;
     this.discarded.clear();

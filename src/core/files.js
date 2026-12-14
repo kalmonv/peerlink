@@ -453,6 +453,19 @@ export class FileHandler {
             if (keep) await writable.close();
             else await writable.abort(err);
           } catch (e) {}
+          // Retomada que terminou com o hash errado: o parcial guardado (ou o
+          // resto recebido) não é do arquivo esperado. Mantido, cada nova
+          // retomada baixaria o resto e falharia de novo (ex.: um peer mandou
+          // lixo e interrompeu). Com keepPartial, o parcial é esvaziado: a
+          // próxima tentativa recomeça do zero (err.partialDiscarded = true).
+          if (keepPartial && at > 0 && err && err.code === 'HASH_MISMATCH' &&
+              (kind === 'path' || kind === 'handle')) {
+            try {
+              if (kind === 'path') await fs.truncate(dest, 0);
+              else await (await dest.createWritable()).close();
+              err.partialDiscarded = true;
+            } catch (e) {}
+          }
           throw err;
         }
       },

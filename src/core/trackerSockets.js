@@ -55,11 +55,13 @@ const isWaiting = (t) => t.reconnecting && t.destroyed && !t._peerlink.released;
 // sockets do bittorrent-tracker também é por processo.
 const byUrl = new Map();
 
-// Religa um tracker caído agora: zera o backoff e abre (ou reaproveita) o socket.
-function reopen(t) {
+// Religa um tracker caído agora e abre (ou reaproveita) o socket. retries: o
+// backoff que ele passa a ter (0 em reconnect(); o do tracker que conectou
+// quando ele só entra no mesmo socket, ver _onSocketConnect).
+function reopen(t, retries = 0) {
   clearTimeout(t.reconnectTimer);
   t.reconnectTimer = null;
-  t.retries = 0;
+  t.retries = retries;
   t._openSocket();
 }
 
@@ -264,14 +266,20 @@ export default class TrackerSockets {
       state.connectedSocket = this.socket;
       state.lastData = Date.now();
       const wasDown = this.reconnecting;
-      // O original zera retries e anuncia na hora.
+      // O original anuncia na hora e zera retries. Aqui o backoff só volta a
+      // zero quando o tracker responder (ver _onSocketData): um tracker que
+      // aceita a conexão mas nunca responde (a sonda derruba o socket) faria
+      // um ciclo de reconexões a cada ~min ms.
+      const retries = this.retries;
       orig.connect.call(this);
+      if (wasDown) this.retries = retries;
       if (!wasDown || state.released) return;
       debug('reconectado a %s', url);
       // Os outros trackers da mesma URL (outros swarms, outros Peerlinks) que
-      // ainda esperam o timer entram agora no socket que acabou de conectar.
+      // ainda esperam o timer entram agora no socket que acabou de conectar,
+      // com o mesmo backoff (o socket é um só).
       for (const other of [...(byUrl.get(url) || [])]) {
-        if (other !== this && isWaiting(other)) reopen(other);
+        if (other !== this && isWaiting(other)) reopen(other, Math.max(other.retries, this.retries));
       }
       // Sem peers, volta a anunciar com frequência (2 s, 4 s...).
       if (state.swarm && typeof state.swarm.kickAnnounce === 'function') state.swarm.kickAnnounce();
@@ -294,6 +302,8 @@ export default class TrackerSockets {
     t._onSocketData = function (data) {
       clearProbe(state);
       state.lastData = Date.now();
+      // O tracker respondeu: a conexão funciona, o backoff recomeça do início.
+      if (!this.destroyed) this.retries = 0;
       return orig.data.call(this, data);
     };
 

@@ -41,7 +41,7 @@ Não há servidor próprio: o tracker só apresenta os peers, e os dados vão de
 ## 📦 Instalação
 
 ```bash
-npm install peerlink
+npm install @kalmonv/peerlink
 ```
 
 **Browser:** use com qualquer bundler (Vite, webpack...), que escolhe `dist/browser.js` automaticamente. Sem bundler:
@@ -53,13 +53,13 @@ npm install peerlink
 </script>
 
 <!-- ou script clássico: window.Peerlink -->
-<script src="https://unpkg.com/peerlink/dist/peerlink.iife.js"></script>
+<script src="https://unpkg.com/@kalmonv/peerlink/dist/peerlink.iife.js"></script>
 ```
 
 **Node.js (18+):** o Node não tem WebRTC nativo. Instale também o [`@roamhq/wrtc`](https://www.npmjs.com/package/@roamhq/wrtc):
 
 ```bash
-npm install peerlink @roamhq/wrtc
+npm install @kalmonv/peerlink @roamhq/wrtc
 ```
 
 O `@roamhq/wrtc` tem binários para Linux, macOS e Windows x64, mas não para Windows ARM64. Sem ele, `start()` falha com `WRTC_MISSING`. Outra implementação pode ser passada em `options.wrtc`.
@@ -79,7 +79,7 @@ O `@roamhq/wrtc` tem binários para Linux, macOS e Windows x64, mas não para Wi
 ### Conectar e trocar mensagens
 
 ```javascript
-import Peerlink from 'peerlink';
+import Peerlink from '@kalmonv/peerlink';
 
 const p = new Peerlink({ identifier: 'minha-sala' });
 
@@ -241,7 +241,7 @@ await offer.accept(parcial, tenho > 0 && offer.resumable && tenho < offer.size
 - **Destino:** com caminho ou `FileSystemFileHandle`, o arquivo é cortado em `offset` e a gravação continua dali, mantendo o início. No Node, o caminho precisa ter pelo menos `offset` bytes (senão `RangeError`, sem tocar nele), e a continuação é gravada numa cópia temporária: o destino só muda quando o arquivo inteiro for conferido. Com `WritableStream` ou `Writable`, posicionar o destino é responsabilidade da aplicação. O `stream` (e o `blob()`) entrega só os bytes a partir do `offset`.
 - **`keepPartial: true`:** numa interrupção (`PEER_CLOSED`, `ABORTED`, `TIMEOUT`), o destino é fechado em vez de abortado, e o que chegou fica gravado. No OPFS isso é necessário, porque `abort()` descarta a sessão inteira. Com conteúdo inválido (`HASH_MISMATCH`) o destino continua sendo abortado. Num caminho do Node, é só nesse caso que o parcial vai para o nome final. Use um nome temporário (`.part`): o parcial não foi verificado.
 - `progress` (dos dois lados) mostra valores absolutos: `received`/`sent` já incluem o `offset`.
-- **Um trecho inicial corrompido só é detectado no fim**, com `HASH_MISMATCH`, depois de baixar o resto. Nesse caso, descarte o parcial e recomece do zero. Com OPFS e `keepPartial`, o parcial antigo continua no arquivo (o `abort()` só descarta a sessão atual): apague-o.
+- **Um trecho inicial corrompido só é detectado no fim**, com `HASH_MISMATCH`, depois de baixar o resto. Com `keepPartial`, numa retomada por um caminho do Node ou por um `FileSystemFileHandle`, o destino é esvaziado (0 bytes) e o erro vem com `partialDiscarded: true`: a próxima tentativa recomeça do zero, em vez de baixar o resto e falhar de novo. Nos outros casos, descarte o parcial você mesmo.
 - **Numa retomada, um `HASH_MISMATCH` não identifica qual peer mandou o conteúdo ruim.** O trecho inicial pode ter vindo de outro peer, numa tentativa anterior. Descarte o parcial e decida, na aplicação, se vale evitar algum dos peers envolvidos. Detectar o bloco ruim (e o peer) exigiria hashes por bloco, o que está fora do escopo.
 - **Compatibilidade:** a retomada usa a versão 3 do protocolo (peerlink 1.2+). Com um peer 1.1 (protocolo v2) a conexão funciona normalmente, mas sem retomada: um remetente 1.1 nunca marca `resumable`, e um peer 1.2 nunca marca `resumable` para um receptor 1.1.
 
@@ -281,7 +281,7 @@ p.on('media', (peer, stream, meta) => {
 ### Node.js
 
 ```javascript
-import Peerlink, { toNodeReadable } from 'peerlink';   // CommonJS: require('peerlink').default
+import Peerlink, { toNodeReadable } from '@kalmonv/peerlink';   // CommonJS: require('@kalmonv/peerlink').default
 
 const p = new Peerlink({ identifier: 'minha-sala' });
 p.on('peerconnect', (peer) => p.sendFile(peer, './relatorio.pdf'));

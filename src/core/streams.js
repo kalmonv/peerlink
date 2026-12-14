@@ -13,8 +13,9 @@ export class StreamsHandler {
     this.streams = new Map(); // channelId recebido -> inbound (ver inbound.js)
     this.writers = new Map(); // channelId enviado -> WritableStream
     this.closing = new Map(); // channelId enviado -> { resolve, reject, to } (END aguardando ACK)
-    // Streams recebidos que ainda retêm memória (não lidos até o fim, nem
-    // cancelados), inclusive os que já receberam END: base do MAX_INCOMING_STREAMS.
+    // Streams recebidos que ainda retêm memória (dados na fila não entregues ao
+    // leitor, ou ainda sem END), inclusive os que já receberam END mas não foram
+    // lidos: base do MAX_INCOMING_STREAMS.
     this.live = new Set();
   }
 

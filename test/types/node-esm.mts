@@ -1,4 +1,4 @@
-import Peerlink, { toNodeReadable, fromNodeReadable, PeerlinkError } from 'peerlink';
+import Peerlink, { toNodeReadable, fromNodeReadable, PeerlinkError } from '@kalmonv/peerlink';
 import { createReadStream, createWriteStream } from 'node:fs';
 
 const p = new Peerlink({ identifier: 'sala', trackers: ['ws://localhost:8000'] });

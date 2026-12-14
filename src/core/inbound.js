@@ -9,8 +9,10 @@ import { PeerlinkError } from './errors.js';
 //     o remetente já terminou de enviar).
 // Assim um consumidor lento faz o remetente pausar e a memória do receptor
 // fica limitada à janela de créditos (flow.initialWindow).
-// onFinish: chamado uma vez quando o stream encerra de vez (lido até o fim, erro
-// ou cancelamento), isto é, quando a fila deixa de reter memória.
+// onFinish: chamado uma vez quando a fila deixa de reter memória: todos os
+// dados chegaram (END) e já foram entregues ao consumidor, ou o stream terminou
+// com erro ou cancelamento. Não espera a leitura final (a que devolve done):
+// quem lê exatamente o tamanho esperado e solta o reader também libera.
 export function createInboundStream(peer, channelId, { onCancel, onOverflow, onFinish } = {}) {
   const queue = [];
   let queuedBytes = 0;
@@ -18,9 +20,15 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow, onF
   let waiting = null; // resolve do pull() aguardando dados
   let ended = false;
   let finished = false; // encerrado de vez (erro, cancelamento ou fechado)
+  let released = false; // onFinish já chamado
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (onFinish) onFinish();
+  };
   const finish = () => {
     finished = true;
-    if (onFinish) onFinish();
+    release();
   };
 
   const wake = () => {
@@ -35,6 +43,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow, onF
     queuedBytes -= chunk.length;
     controller.enqueue(chunk);
     if (!ended) peer.flow.grant(channelId, chunk.length);
+    else if (queue.length === 0) release(); // último chunk entregue depois do END
   };
 
   const fail = (err) => {
@@ -94,6 +103,7 @@ export function createInboundStream(peer, channelId, { onCancel, onOverflow, onF
       if (finished || ended) return;
       ended = true;
       peer.flow.forget(channelId);
+      if (queue.length === 0) release(); // nada retido: deixa de contar como aberto
       if (waiting && queue.length === 0) {
         finish();
         controller.close();

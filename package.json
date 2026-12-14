@@ -1,5 +1,5 @@
 {
-  "name": "peerlink",
+  "name": "@kalmonv/peerlink",
   "version": "1.2.0",
   "description": "P2P WebRTC signaling over WebTorrent trackers with E2E streaming and files",
   "keywords": [
@@ -47,6 +47,9 @@
     },
     "./package.json": "./package.json"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "dist",
     "types",
@@ -54,7 +57,7 @@
   ],
   "scripts": {
     "dev": "vite build --watch --mode browser",
-    "build": "node scripts/build-types.js && vite build --mode browser && vite build --mode iife && vite build --mode node",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && node scripts/build-types.js && vite build --mode browser && vite build --mode iife && vite build --mode node",
     "test": "vitest run && npm run test:types",
     "tracker": "node scripts/start-tracker.js",
     "testweb": "vite",

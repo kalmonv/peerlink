@@ -101,7 +101,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       outDir: 'dist',
-      emptyOutDir: true,
+      emptyOutDir: false, // o build limpa dist/ antes (package.json): um modo sozinho não apaga os outros
       lib: {
         entry: resolve(__dirname, 'src/browser.js'),
         formats: ['es'],

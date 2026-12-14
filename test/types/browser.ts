@@ -1,5 +1,5 @@
 // Verificado com tsc (npm run test:types): deve compilar sem erros.
-import Peerlink, { PeerlinkError, type PeerHandle, type MessageData, type PeerCloseReason } from 'peerlink';
+import Peerlink, { PeerlinkError, type PeerHandle, type MessageData, type PeerCloseReason } from '@kalmonv/peerlink';
 
 const p = new Peerlink({
   identifier: 'sala',
@@ -113,7 +113,7 @@ await p.start();
 // @ts-expect-error evento inexistente
 p.on('nao-existe', () => {});
 // @ts-expect-error helpers de stream do Node não existem no entry do browser
-import('peerlink').then(m => m.toNodeReadable);
+import('@kalmonv/peerlink').then(m => m.toNodeReadable);
 
 // Modo direto: escuta
 const contactSecret: string = Peerlink.generateSecret();

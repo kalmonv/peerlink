@@ -169,6 +169,11 @@ export declare class PeerlinkError extends Error {
   peerId?: string;
   /** Com code 'LISTENER': o evento cujo listener falhou. */
   event?: string;
+  /**
+   * Com code 'HASH_MISMATCH' numa retomada com keepPartial (caminho no Node ou
+   * FileSystemFileHandle): o parcial foi esvaziado, a próxima tentativa começa do zero.
+   */
+  partialDiscarded?: boolean;
   constructor(code: PeerlinkErrorCode, message?: string);
 }
 

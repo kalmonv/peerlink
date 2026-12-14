@@ -72,6 +72,34 @@ describe('message reassembly limits', () => {
     a.destroy(); b.destroy();
   });
 
+  test(`more than ${MAX_INCOMPLETE_MESSAGES} concurrent multi-frame sends: the sender queues them, all are delivered`, async () => {
+    const { a, b, errA, errB, handleA, handleB } = await setup();
+    let delivered = 0;
+    b.on('msg', () => { delivered++; });
+    const N = 2 * MAX_INCOMPLETE_MESSAGES + 10;
+    const results = await Promise.allSettled(
+      Array.from({ length: N }, () => a.send(handleA, new Uint8Array(40 * 1024))));
+    expect(results.filter(r => r.status === 'rejected').map(r => r.reason.code)).toEqual([]);
+    expect(delivered).toBe(N);
+    expect(handleA.msg.multiActive).toBe(0);
+    expect(errA).toEqual([]);
+    expect(errB).toEqual([]);
+    expect(handleB.msg.recvBuffers.size).toBe(0);
+    a.destroy(); b.destroy();
+  }, 30000);
+
+  test('sends waiting for a multi-frame slot fail with PEER_CLOSED when the peer closes', async () => {
+    const { a, b, handleA } = await setup();
+    const sends = Array.from({ length: MAX_INCOMPLETE_MESSAGES }, () =>
+      a.send(handleA, new Uint8Array(40 * 1024)).then(() => null, e => e.code));
+    expect(handleA.msg.multiWaiters.length).toBeGreaterThan(0);
+    handleA.close();
+    const codes = await Promise.all(sends);
+    expect(codes.filter(c => c !== null).every(c => c === 'PEER_CLOSED')).toBe(true);
+    expect(codes.filter(c => c === 'PEER_CLOSED').length).toBeGreaterThan(0);
+    a.destroy(); b.destroy();
+  });
+
   test('over the budget, a sender that ignores the withheld credit is refused with PROTOCOL', async () => {
     const MiB = 1024 * 1024;
     const { a, b, errB, rawA, handleA, handleB } = await setup({}, { maxMessageSize: MiB });
@@ -167,6 +195,32 @@ describe('incoming stream limits', () => {
     rawA.send(openFrame(over + 4));
     await sleep(20);
     expect(readables).toHaveLength(MAX_INCOMING_STREAMS + 1);
+    a.destroy(); b.destroy();
+  });
+
+  test('an ended stream frees its slot once its data is delivered, without the final read (done)', async () => {
+    const { a, b, rawA, handleB } = await setup();
+    const readables = [];
+    b.on('stream', (_, readable) => readables.push(readable));
+    rawA.send(openFrame(2));
+    rawA.send(openFrame(4));
+    await sleep(20);
+    expect(handleB.streams.live.size).toBe(2);
+
+    // Lê exatamente os bytes esperados e solta o reader, sem a leitura que devolve done.
+    rawA.send(encodeFrame(TYPES.STREAM_DATA, 0, 2, 0, new Uint8Array(1000)));
+    rawA.send(encodeFrame(TYPES.STREAM_END, FLAGS.FIN, 2, 1));
+    await sleep(20);
+    const reader = readables[0].getReader();
+    const { value } = await reader.read();
+    expect(value.length).toBe(1000);
+    reader.releaseLock();
+    expect(handleB.streams.live.size).toBe(1);
+
+    // Stream vazio: o END já libera a vaga, mesmo sem nenhuma leitura.
+    rawA.send(encodeFrame(TYPES.STREAM_END, FLAGS.FIN, 4, 0));
+    await sleep(20);
+    expect(handleB.streams.live.size).toBe(0);
     a.destroy(); b.destroy();
   });
 
