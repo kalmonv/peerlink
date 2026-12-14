@@ -7,50 +7,119 @@ import PeerlinkCore, { PeerlinkError } from './core/Peerlink.js';
 
 export { PeerlinkError };
 
-// Espera o descritor do fs.WriteStream fechar (no Windows, renomear ou apagar
-// um arquivo ainda aberto pode falhar).
-const waitClosed = (ws) => (ws.closed ? Promise.resolve() : new Promise((resolve) => ws.once('close', resolve)));
+// Caminhos sendo gravados por saveTo() neste processo: duas recepções no mesmo
+// destino misturariam os bytes (e o hash de uma conferiria bytes da outra).
+const activePaths = new Set();
 
-// WritableStream que grava em `<pasta>/.<nome>.<aleatório>.part` e só no close()
-// renomeia para `p` (rename na mesma pasta: atômico, e substitui um arquivo
-// existente). abort() apaga o temporário.
-function atomicFileWriter(p, start) {
-  const tmp = path.join(path.dirname(p), `.${path.basename(p)}.${crypto.randomBytes(6).toString('hex')}.part`);
+// Garante no disco a entrada do diretório (rename/criação). No Windows não há
+// como abrir um diretório para fsync: o rename do NTFS já é registrado no log.
+async function syncDir(dir) {
+  if (process.platform === 'win32') return;
+  let h = null;
+  try {
+    h = await fsp.open(dir, 'r');
+    await h.sync();
+  } catch (e) {
+    // Alguns sistemas de arquivos não suportam fsync em diretório.
+  } finally {
+    if (h) await h.close().catch(() => {});
+  }
+}
+
+// WritableStream para saveTo(caminho). Dois modos:
+//
+// - Download novo sem keepPartial: grava em `<pasta>/.<nome>.peerlink-tmp` e só
+//   no close() (depois de tamanho e hash conferidos) faz fsync e renomeia para
+//   `p` (atômico na mesma pasta). Quem ler `p` antes vê o conteúdo anterior.
+//   O nome do temporário é fixo: o resto de um processo que caiu é sobrescrito
+//   na próxima tentativa, em vez de se acumular.
+//
+// - Retomada (start > 0) ou keepPartial: grava direto em `p`, no lugar. Na
+//   retomada, `p` já é um parcial: abre em r+, corta em `start` (descarta bytes
+//   além do prefixo já conferido) e continua dali, sem copiar nada (copiar um
+//   parcial de GBs travaria o processo por segundos ou minutos). Se o processo
+//   cair no meio, o progresso fica em `p` e a próxima retomada continua do
+//   tamanho dele. abort() devolve `p` ao estado de antes (corta em `start`).
+function fileWriter(p, start, { keepPartial = false } = {}) {
+  const key = path.resolve(p);
+  if (activePaths.has(key)) throw new Error(`Another transfer is already saving to ${p}`);
+  const inPlace = start > 0 || keepPartial;
+  let existed = true;
   if (start > 0) {
     const size = fs.statSync(p).size;
     if (size < start) {
       throw new RangeError(`Cannot resume: ${p} has ${size} bytes, fewer than the offset ${start}`);
     }
-    fs.copyFileSync(p, tmp);
-    fs.truncateSync(tmp, start);
+  } else if (inPlace) {
+    existed = fs.existsSync(p);
   }
-  const ws = fs.createWriteStream(tmp, start > 0 ? { flags: 'r+', start } : { flags: 'wx' });
-  let failure = null;
-  ws.on('error', (e) => { failure = failure || e; });
-  const discard = async () => {
-    ws.destroy();
-    await waitClosed(ws);
-    await fsp.rm(tmp, { force: true }).catch(() => {});
+  const target = inPlace ? p : path.join(path.dirname(p), `.${path.basename(p)}.peerlink-tmp`);
+  activePaths.add(key);
+
+  let fh = null;
+  let pos = start;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    activePaths.delete(key);
   };
+  const closeHandle = async () => {
+    const h = fh;
+    fh = null;
+    if (h) await h.close().catch(() => {});
+  };
+
   return new WritableStream({
-    write: (chunk) => new Promise((resolve, reject) => {
-      if (failure) return reject(failure);
-      ws.write(chunk, (err) => (err ? reject(err) : resolve()));
-    }),
-    close: async () => {
+    async start() {
       try {
-        await new Promise((resolve, reject) => {
-          if (failure) return reject(failure);
-          ws.end((err) => (err ? reject(err) : resolve()));
-        });
-        await waitClosed(ws);
-        await fsp.rename(tmp, p);
+        // r+: mantém o prefixo. w: cria ou esvazia (inclusive um temporário
+        // deixado por um processo que caiu).
+        fh = await fsp.open(target, start > 0 ? 'r+' : 'w');
+        if (start > 0) await fh.truncate(start);
       } catch (e) {
-        await discard();
+        await closeHandle();
+        release();
         throw e;
       }
     },
-    abort: discard
+    async write(chunk) {
+      let off = 0;
+      while (off < chunk.length) {
+        const { bytesWritten } = await fh.write(chunk, off, chunk.length - off, pos);
+        off += bytesWritten;
+        pos += bytesWritten;
+      }
+    },
+    async close() {
+      try {
+        await fh.sync(); // os dados estão no disco antes do ACK ao remetente
+        await closeHandle();
+        if (!inPlace) {
+          await fsp.rename(target, p);
+          await syncDir(path.dirname(p));
+        }
+      } catch (e) {
+        await closeHandle();
+        if (!inPlace) await fsp.rm(target, { force: true }).catch(() => {});
+        throw e;
+      } finally {
+        release();
+      }
+    },
+    async abort() {
+      await closeHandle();
+      try {
+        if (!inPlace) await fsp.rm(target, { force: true });
+        else if (start > 0) await fsp.truncate(p, start); // volta ao prefixo
+        else if (!existed) await fsp.rm(p, { force: true });
+        else await fsp.truncate(p, 0);
+      } catch (e) {
+        // Melhor esforço: o erro original da transferência é o que importa.
+      } finally {
+        release();
+      }
+    }
   });
 }
 
@@ -66,12 +135,9 @@ export default class Peerlink extends PeerlinkCore {
         // start: retomada (o remetente lê a partir do offset pedido pelo receptor).
         createReadStream: (p, start = 0) =>
           Readable.toWeb(fs.createReadStream(p, start > 0 ? { start } : undefined)),
-        // Gravação atômica: os dados vão para um temporário na mesma pasta, e só
-        // o close() (chamado depois de tamanho e hash conferidos) o renomeia para
-        // `p`. Em abort() o temporário é apagado e `p` fica como estava.
-        // start > 0: retomada. O temporário começa como cópia de `p` cortada em
-        // `start` (descarta bytes além do prefixo já conferido).
-        createWriteStream: (p, start = 0) => atomicFileWriter(p, start),
+        // Ver fileWriter: download novo vai para um temporário renomeado no
+        // close(); retomada e keepPartial gravam direto em `p`.
+        createWriteStream: (p, start = 0, opts) => fileWriter(p, start, opts),
         // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
         fromNodeWritable: (w) => Writable.toWeb(w),
         fromNodeReadable: (s) => Readable.toWeb(s),

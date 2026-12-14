@@ -416,9 +416,9 @@ export default class Peerlink extends Emitter {
   // Reconecta agora os trackers caídos, zerando o backoff deles, e anuncia
   // (sem peers, reinicia o backoff de anúncios). Os trackers conectados não
   // são tocados; os que estão calados há mais de trackerReconnect.timeout
-  // recebem um anúncio, e sem resposta o socket é reciclado. No browser roda
-  // sozinho nos eventos 'online' e 'visibilitychange' (visível). Sem efeito
-  // pausada ou destruída.
+  // recebem um anúncio, e sem resposta o socket é reciclado. Sem efeito
+  // pausada ou destruída. No browser, 'online' e a volta à aba são tratados
+  // sozinhos, uma vez por processo (ver wakeAll em trackerSockets.js).
   reconnect() {
     if (this.destroyed || this.paused) return;
     this._trackerSockets.reconnect();

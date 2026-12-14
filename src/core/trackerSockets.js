@@ -24,6 +24,9 @@ const debug = createDebug('tracker');
 //   - _openSocket: ao reaproveitar um socket do pool que ainda está conectando,
 //     o original nunca chama _onSocketConnect (o tracker ficaria em
 //     "reconectando" para sempre, sem anunciar); aqui ele é chamado no connect.
+// O backoff (retries) só volta a zero quando o tracker responde, não quando o
+// socket conecta. Os eventos 'online' e de aba visível são tratados uma vez por
+// processo (ver wakeAll).
 // Se os internos mudarem numa versão nova do bittorrent-tracker, o tracker
 // fica como está (reconexão original) e o debug avisa.
 
@@ -78,15 +81,112 @@ function unwatch(state) {
   state.onWatchedConnect = null;
 }
 
+// --- Wake ('online' / aba visível), um por processo ---------------------------
+//
+// Um app com N instâncias (ex.: uma por grupo) tem um só socket por URL de
+// tracker, mas N swarms. Se cada instância reagisse sozinha, cada volta à aba
+// geraria N anúncios por URL (com ofertas WebRTC), e o backoff de anúncios de
+// cada swarm recomeçaria. Por isso há um único par de listeners para o
+// processo, e o wake:
+//   - religa os trackers caídos (mantendo o backoff deles);
+//   - testa cada URL com no máximo um anúncio sem ofertas (numwant 0), e só se
+//     o socket está calado há mais que o intervalo normal de anúncios: um
+//     socket vivo ouve o tracker pelo menos a cada ~2 min. Sem resposta em
+//     trackerReconnect.timeout, a sonda de _send fecha o socket e todos os
+//     trackers da URL reconectam e anunciam (aí sim, com ofertas);
+//   - roda no máximo uma vez a cada WAKE_MIN_INTERVAL na volta à aba. O evento
+//     'online' (rede mudou, sockets provavelmente mortos) não espera.
+// reconnect() chamado pelo app continua por instância e imediato.
+
+// Os trackers WebSocket respondem com interval de 120 s (o cliente anuncia a
+// cada 30 s até a primeira resposta): mais silêncio que isso é suspeito.
+export const TRACKER_ANNOUNCE_INTERVAL = 120000;
+export const WAKE_MIN_INTERVAL = 60000;
+
+const awake = new Set(); // TrackerSockets com trackers ligados, não pausados
+let globalListening = false;
+let lastWake = -Infinity;
+
+const onGlobalOnline = () => wakeAll('online');
+const onGlobalVisibility = () => {
+  if (globalThis.document && globalThis.document.visibilityState === 'visible') wakeAll('visible');
+};
+
+function syncGlobalListeners() {
+  const want = awake.size > 0;
+  if (want === globalListening) return;
+  const g = globalThis;
+  const doc = g.document;
+  if (want) {
+    if (typeof g.addEventListener === 'function') g.addEventListener('online', onGlobalOnline);
+    if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', onGlobalVisibility);
+  } else {
+    if (typeof g.removeEventListener === 'function') g.removeEventListener('online', onGlobalOnline);
+    if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onGlobalVisibility);
+  }
+  globalListening = want;
+}
+
+// Anúncio de teste numa URL calada (ver acima). Usa o primeiro tracker
+// conectado de uma instância ativa; um só por URL, qualquer que seja o número
+// de instâncias e swarms.
+function probeUrl(url, now) {
+  const set = byUrl.get(url);
+  if (!set) return false;
+  let lastData = 0;
+  let pick = null;
+  for (const t of set) {
+    const state = t._peerlink;
+    if (state.released || t.destroyed || t.reconnecting || !t.socket || !t.socket.connected) continue;
+    const owner = state.owner;
+    if (!owner || owner.core.destroyed || owner.core.paused) continue;
+    lastData = Math.max(lastData, state.lastData);
+    if (!pick && !state.probe) pick = t;
+  }
+  if (!pick) return false;
+  const { timeout } = pick._peerlink.owner.config;
+  if (!timeout || now - lastData <= TRACKER_ANNOUNCE_INTERVAL + timeout) return false;
+  debug('%s calado há %d ms: anúncio de teste', url, now - lastData);
+  try {
+    pick.announce({ ...pick.client._defaultAnnounceOpts(), numwant: 0 });
+  } catch (e) {
+    return false;
+  }
+  return true;
+}
+
+function wakeAll(why) {
+  const now = Date.now();
+  if (why !== 'online' && now - lastWake < WAKE_MIN_INTERVAL) {
+    debug('%s: último wake há %d ms, ignorado', why, now - lastWake);
+    return;
+  }
+  lastWake = now;
+  let reopened = 0;
+  for (const inst of [...awake]) {
+    if (inst.core.destroyed || inst.core.paused) continue;
+    for (const t of [...inst.trackers]) {
+      if (isWaiting(t)) {
+        reopen(t, t.retries);
+        reopened++;
+      }
+    }
+  }
+  let probed = 0;
+  for (const url of [...byUrl.keys()]) if (probeUrl(url, now)) probed++;
+  debug('%s: %d tracker(s) caído(s) religado(s), %d URL(s) testada(s)', why, reopened, probed);
+}
+
+// Para testes: esquece o último wake (o intervalo mínimo é por processo).
+export function _resetWakeForTests() {
+  lastWake = -Infinity;
+}
+
 export default class TrackerSockets {
   constructor(core) {
     this.core = core;
     this.trackers = new Set();
     this._listening = false;
-    this._onOnline = () => this._wake('online');
-    this._onVisibility = () => {
-      if (globalThis.document && globalThis.document.visibilityState === 'visible') this._wake('visible');
-    };
   }
 
   get config() {
@@ -134,9 +234,10 @@ export default class TrackerSockets {
     this._syncListeners();
   }
 
-  // Reconecta agora os trackers caídos (zerando o backoff) e anuncia nos
-  // swarms. Os conectados não são tocados; o anúncio serve de sonda para eles
-  // (sem resposta em trackerReconnect.timeout, o socket é reciclado).
+  // reconnect() do app (não o wake automático, ver wakeAll): religa agora os
+  // trackers caídos (zerando o backoff) e anuncia nos swarms. Os conectados
+  // não são tocados; o anúncio serve de sonda para eles (sem resposta em
+  // trackerReconnect.timeout, o socket é reciclado).
   reconnect() {
     const core = this.core;
     if (core.destroyed || core.paused) return;
@@ -174,33 +275,23 @@ export default class TrackerSockets {
     return false;
   }
 
-  _wake(why) {
-    if (this.core.destroyed || this.core.paused) return;
-    debug('%s: reconectando trackers', why);
-    this.reconnect();
-  }
-
-  // online/visibilitychange só enquanto há trackers ligados: pausada ou
-  // destruída a instância não tem nenhum, e os listeners saem.
+  // Participa do wake do processo (online/visibilitychange) só enquanto há
+  // trackers ligados: pausada ou destruída a instância não tem nenhum e sai;
+  // a última a sair remove os listeners.
   _syncListeners() {
     const want = this.trackers.size > 0 && !this.core.destroyed && !this.core.paused;
     if (want === this._listening) return;
-    const g = globalThis;
-    const doc = g.document;
-    if (want) {
-      if (typeof g.addEventListener === 'function') g.addEventListener('online', this._onOnline);
-      if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', this._onVisibility);
-    } else {
-      if (typeof g.removeEventListener === 'function') g.removeEventListener('online', this._onOnline);
-      if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', this._onVisibility);
-    }
+    if (want) awake.add(this);
+    else awake.delete(this);
     this._listening = want;
+    syncGlobalListeners();
   }
 
   _patch(t, client, swarm) {
     const self = this;
     const url = t.announceUrl;
     const state = {
+      owner: this,
       client,
       swarm: swarm || null,
       released: false,

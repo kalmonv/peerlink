@@ -140,7 +140,7 @@ test('connection drop in the middle of saveTo(WritableStream): abort() with PEER
 });
 
 // Arquivos temporários (.part) que saveTo(path) deixou numa pasta.
-const leftovers = (dir) => fs.readdirSync(dir).filter(n => n.endsWith('.part'));
+const leftovers = (dir) => fs.readdirSync(dir).filter(n => n.endsWith('.part') || n.endsWith('.peerlink-tmp'));
 
 const dropMidway = async (dest, saveOpts) => {
   const { a, b, handleA, rawA } = await setup();
@@ -212,6 +212,104 @@ test('saveTo(path) (Node): during the transfer the destination keeps its old con
   expect(fs.readFileSync(dest).equals(data)).toBe(true);
   expect(leftovers(dir)).toEqual([]);
   a.destroy(); b.destroy();
+});
+
+test('saveTo(path) (Node): the sender is acknowledged only after the file is on disk', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'ack-'));
+  const dest = path.join(dir, 'f.bin');
+  const { a, b, handleA } = await setup();
+  const data = crypto.randomBytes(1024 * 1024);
+  let receiverDone = false;
+  const got = onFile(b, (offer) => offer.accept(dest, { expectedHash: sha256(data) }).then(() => { receiverDone = true; }));
+  await a.sendFile(handleA, data, { name: 'x' }).promise;
+  // Nada de "entregue" antes do rename: o arquivo completo já está no nome final.
+  expect(fs.existsSync(dest) && fs.readFileSync(dest).equals(data)).toBe(true);
+  await got;
+  expect(receiverDone).toBe(true);
+  expect(leftovers(dir)).toEqual([]);
+  a.destroy(); b.destroy();
+});
+
+test('saveTo(path) (Node): if the final rename fails, the sender gets ABORTED instead of done', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'commitfail-'));
+  // Um diretório (não vazio) no nome final: o rename do temporário falha.
+  const dest = path.join(dir, 'f.bin');
+  fs.mkdirSync(dest);
+  fs.writeFileSync(path.join(dest, 'dentro.txt'), 'x');
+  const { a, b, handleA } = await setup();
+  const data = crypto.randomBytes(256 * 1024);
+  const recvErrors = [];
+  const got = onFile(b, (offer) => offer.accept(dest, { expectedHash: sha256(data) }).then(() => null, e => e));
+  const tx = a.sendFile(handleA, data, { name: 'x' });
+  const sendErr = await tx.promise.then(() => null, e => e);
+  const recvErr = await got;
+  expect(recvErr).toBeInstanceOf(Error);
+  expect(sendErr && sendErr.code).toBe('ABORTED');
+  expect(sendErr.message).toMatch(/could not save/i);
+  expect(fs.statSync(dest).isDirectory()).toBe(true);
+  expect(leftovers(dir)).toEqual([]);
+  a.destroy(); b.destroy();
+});
+
+test('saveTo(FileSystemFileHandle): close() failing after verification aborts the sender; no done event', async () => {
+  const { a, b, handleA } = await setup({ env: 'browser', withFs: false });
+  const data = crypto.randomBytes(200 * 1024);
+  const handle = {
+    async createWritable() {
+      return new WritableStream({
+        write() {},
+        close() { throw new Error('quota exceeded'); }
+      });
+    }
+  };
+  const events = [];
+  const got = onFile(b, async (offer) => {
+    const incoming = await offer.accept({ expectedHash: sha256(data) });
+    incoming.on('done', () => events.push('done'));
+    incoming.on('error', (e) => events.push('error'));
+    return incoming.saveTo(handle).then(() => null, e => e);
+  });
+  const sendErr = await a.sendFile(handleA, data, { name: 'x' }).promise.then(() => null, e => e);
+  const recvErr = await got;
+  expect(recvErr.message).toBe('quota exceeded');
+  expect(sendErr.code).toBe('ABORTED');
+  expect(events).toEqual(['error']);
+  a.destroy(); b.destroy();
+});
+
+test('saveTo(path) resuming in place: nothing is copied, no temp file; a crash keeps the progress in the file', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'inplace-'));
+  const dest = path.join(dir, 'f.bin');
+  const data = crypto.randomBytes(2 * 1024 * 1024);
+  const OFF = 512 * 1024;
+  fs.writeFileSync(dest, data.subarray(0, OFF));
+  const { a, b, handleA } = await setup();
+  const seen = [];
+  const got = onFile(b, async (offer) => {
+    const incoming = await offer.accept({ expectedHash: sha256(data), offset: OFF, prefix: dest });
+    // Durante a retomada o progresso já está em `dest` (sobrevive a uma queda).
+    incoming.on('progress', ({ received }) => {
+      if (received > OFF + 256 * 1024 && seen.length === 0) seen.push(fs.readdirSync(dir));
+    });
+    await incoming.saveTo(dest);
+  });
+  await a.sendFile(handleA, data, { name: 'x' }).promise;
+  await got;
+  expect(seen).toEqual([['f.bin']]);
+  expect(fs.readFileSync(dest).equals(data)).toBe(true);
+  a.destroy(); b.destroy();
+});
+
+test('two saveTo() on the same path at once: the second is refused before touching the file', async () => {
+  const dir = fs.mkdtempSync(path.join(tmpDir, 'busy-'));
+  const dest = path.join(dir, 'f.bin');
+  const w1 = fsAdapter.createWriteStream(dest, 0);
+  expect(() => fsAdapter.createWriteStream(dest, 0)).toThrow(/already saving/);
+  await w1.abort();
+  // Liberado depois do abort(): pode abrir de novo.
+  const w2 = fsAdapter.createWriteStream(dest, 0);
+  await w2.abort();
+  expect(fs.readdirSync(dir)).toEqual([]);
 });
 
 test('saveTo(Node Writable): writes in order; on failure the Writable is destroyed', async () => {

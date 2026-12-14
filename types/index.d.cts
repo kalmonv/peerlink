@@ -293,11 +293,14 @@ export interface IncomingFile extends TypedEmitter<IncomingFileEvents> {
   /**
    * Grava em partes, com backpressure, sem juntar o arquivo na memória. Resolve depois de
    * gravado e fechado. O destino só é fechado (`close()`, o commit no
-   * `FileSystemWritableFileStream` e o rename no caminho do Node) com tamanho e hash
+   * `FileSystemWritableFileStream` e o fsync + rename no caminho do Node) com tamanho e hash
    * conferidos; em qualquer falha (queda, cancelamento, `HASH_MISMATCH`) recebe `abort()`
-   * e a Promise rejeita.
-   * - caminho (só Node): grava num temporário na mesma pasta e renomeia no fim; em falha,
-   *   o temporário é apagado e o destino fica como estava (exceto com `keepPartial`);
+   * e a Promise rejeita. Com caminho ou `FileSystemFileHandle`, o remetente só recebe a
+   * confirmação (e 'done' só é emitido) depois do commit; se ele falhar, o remetente
+   * recebe `ABORTED`.
+   * - caminho (só Node): um download novo grava em `.<nome>.peerlink-tmp` na mesma pasta e
+   *   renomeia no fim; em falha, o temporário é apagado e o destino fica como estava.
+   *   Retomada (`offset` > 0) e `keepPartial` gravam direto no destino;
    * - `WritableStream`: qualquer um; recebe os bytes antes da verificação;
    * - `FileSystemFileHandle` (OPFS): via `createWritable()`; em falha, nada é gravado;
    * - `Writable` do Node: destruído em caso de falha; recebe os bytes antes da verificação.
@@ -317,7 +320,9 @@ export interface SaveOptions {
    * abortá-lo, guardando o que foi gravado para uma retomada. No OPFS isso é necessário,
    * porque `abort()` descarta tudo o que foi gravado na sessão. Conteúdo inválido
    * (`HASH_MISMATCH`, `PROTOCOL`) continua resultando em `abort()`. Grave num nome
-   * temporário (ex.: `.part`): o parcial guardado não foi verificado.
+   * temporário (ex.: `.part`): o parcial guardado não foi verificado. Num caminho do
+   * Node, os bytes vão direto para o destino durante toda a transferência: se o processo
+   * cair, o que já foi gravado fica lá para a retomada.
    */
   keepPartial?: boolean;
 }
@@ -532,8 +537,11 @@ declare class Peerlink {
   /**
    * Reconecta agora os trackers caídos, zerando o backoff, e anuncia. Trackers
    * conectados não são tocados (os calados há mais de trackerReconnect.timeout recebem
-   * um anúncio; sem resposta, o socket é reciclado). No browser roda sozinho nos
-   * eventos 'online' e 'visibilitychange'. Sem efeito pausada ou destruída.
+   * um anúncio; sem resposta, o socket é reciclado). Sem efeito pausada ou destruída.
+   * No browser, os eventos 'online' e 'visibilitychange' já são tratados sozinhos, uma
+   * vez por processo para todas as instâncias: religam os trackers caídos e mandam no
+   * máximo um anúncio de teste (sem ofertas) por tracker calado há mais de ~2 min; a
+   * volta à aba age no máximo uma vez por minuto.
    */
   reconnect(): void;
 

@@ -2,7 +2,7 @@ import { test, expect, afterEach } from 'vitest';
 import crypto from 'node:crypto';
 import { Server } from 'bittorrent-tracker';
 import PeerlinkCore from '../src/core/Peerlink.js';
-import { reconnectDelay, DEFAULT_TRACKER_RECONNECT } from '../src/core/trackerSockets.js';
+import { reconnectDelay, DEFAULT_TRACKER_RECONNECT, TRACKER_ANNOUNCE_INTERVAL, _resetWakeForTests } from '../src/core/trackerSockets.js';
 import { getGc } from './helpers/gc.js';
 
 // Reconexão do WebSocket com o tracker (trackerSockets.js), contra um tracker
@@ -376,6 +376,111 @@ test('when one Peerlink reconnects, the others on the same tracker come back wit
   p1.reconnect(); // só um; o outro esperaria 10 a 20 s pelo próprio timer
   await waitFor(() => count(p1, 'connect') === 2 && count(p2, 'connect') === 2, 3000, 'both back');
   expect(back.ws.clients.size).toBe(1);
+});
+
+// --- 7: wake por processo ('online' / aba visível) -------------------------------
+
+// Conta os anúncios (com o numwant pedido) e pode deixar de responder.
+function watchAnnounces(server) {
+  const seen = [];
+  const handle = server._onWebSocketRequest.bind(server);
+  server.silent = false;
+  server._onWebSocketRequest = (socket, opts, raw) => {
+    let params = null;
+    try { params = JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw).toString()); } catch (e) {}
+    if (params && params.action === 'announce' && !params.answer && params.event !== 'stopped') {
+      seen.push({ numwant: params.numwant, offers: (params.offers || []).length });
+    }
+    if (!server.silent) handle(socket, opts, raw);
+  };
+  return seen;
+}
+
+// document falso com a aba visível; devolve como simular a volta à aba.
+async function withFakeDocument(fn) {
+  const had = 'document' in globalThis;
+  const saved = globalThis.document;
+  const doc = new EventTarget();
+  doc.visibilityState = 'visible';
+  const added = [];
+  const add = doc.addEventListener.bind(doc);
+  doc.addEventListener = (type, cb) => { added.push(type); add(type, cb); };
+  globalThis.document = doc;
+  _resetWakeForTests();
+  try {
+    await fn({ doc, added, backToTab: () => doc.dispatchEvent(new Event('visibilitychange')) });
+  } finally {
+    for (const p of instances.splice(0)) p.destroy();
+    if (had) globalThis.document = saved;
+    else delete globalThis.document;
+    _resetWakeForTests();
+  }
+}
+
+const silenceAll = (list, ms) => {
+  for (const p of list) for (const t of p.client._trackers) if (t._peerlink) t._peerlink.lastData = Date.now() - ms;
+};
+
+async function connectedInstances(server, n) {
+  const list = Array.from({ length: n }, () => {
+    const p = make([urlOf(server)]);
+    p._room.connectedCount = () => 1; // com peers: sem o backoff de anúncios do swarm
+    return p;
+  });
+  await Promise.all(list.map(p => p.start()));
+  await waitFor(() => list.every(p => count(p, 'connect') === 1), 5000, 'all trackerconnect');
+  await sleep(100);
+  return list;
+}
+
+test('tab back with 10 instances and a silent socket: one probe announce per URL, without offers, at most once a minute', async () => {
+  await withFakeDocument(async ({ added, backToTab }) => {
+    const server = await tracker();
+    const seen = watchAnnounces(server);
+    const list = await connectedInstances(server, 10);
+    expect(added).toEqual(['visibilitychange']); // um listener para o processo, não um por instância
+
+    seen.length = 0;
+    silenceAll(list, TRACKER_ANNOUNCE_INTERVAL + 5000);
+    backToTab();
+    await sleep(300);
+    expect(seen).toEqual([{ numwant: 0, offers: 0 }]);
+
+    // Outra volta logo depois: nada (intervalo mínimo por processo).
+    silenceAll(list, TRACKER_ANNOUNCE_INTERVAL + 5000);
+    backToTab();
+    await sleep(300);
+    expect(seen).toHaveLength(1);
+    expect(list.every(p => count(p, 'disconnect') === 0)).toBe(true);
+  });
+});
+
+test('tab back with a socket that heard the tracker recently: no announce at all', async () => {
+  await withFakeDocument(async ({ backToTab }) => {
+    const server = await tracker();
+    const seen = watchAnnounces(server);
+    const list = await connectedInstances(server, 5);
+    seen.length = 0;
+    silenceAll(list, 60000); // calado há 1 min: normal (o tracker pede anúncios a cada 2 min)
+    backToTab();
+    await sleep(300);
+    expect(seen).toEqual([]);
+  });
+});
+
+test('tab back with a zombie socket: the probe gets no answer, the socket is recycled for every instance', async () => {
+  await withFakeDocument(async ({ backToTab }) => {
+    const server = await tracker();
+    const seen = watchAnnounces(server);
+    const list = await connectedInstances(server, 3);
+    server.silent = true;
+    silenceAll(list, TRACKER_ANNOUNCE_INTERVAL + 5000);
+    backToTab();
+    await waitFor(() => list.every(p => count(p, 'disconnect') === 1), 4000, 'zombie socket closed');
+    server.silent = false;
+    await waitFor(() => list.every(p => count(p, 'connect') === 2), 4000, 'back after the zombie');
+    expect(seen.length).toBeGreaterThan(1);
+  });
 });
 
 test('invalid trackerReconnect options are rejected', () => {

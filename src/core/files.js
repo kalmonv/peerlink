@@ -337,9 +337,23 @@ export class FileHandler {
     let received = 0;
     let hashCtx = null;
     let finished = false;
+    // Tamanho e hash conferidos (FILE_END válido).
+    let verified = false;
+    // saveTo() num caminho ou FileSystemFileHandle: o ACK (e o 'done') só saem
+    // depois que o destino confirmar a gravação (close() resolvido). Senão o
+    // remetente daria a entrega por concluída mesmo se o rename, o flush ou o
+    // disco falhassem depois, e poderia apagar a única cópia.
+    let commitGated = false;
+    let acked = false;
 
     const sendAbort = (reason, code) => {
       this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || 'canceled', code));
+    };
+    const confirm = () => {
+      if (acked) return;
+      acked = true;
+      this.peer.sendRaw(TYPES.ACK, 0, channelId, 0); // confirma ao remetente
+      recvTx.emit('done');
     };
 
     // Encerra a recepção com erro: avisa o remetente (se preciso), falha o
@@ -402,9 +416,10 @@ export class FileHandler {
       // Grava em partes, com backpressure (pipeTo só lê quando o destino aceita
       // mais dados; o remetente só envia o que foi lido). O destino só é
       // fechado (close: commit, no caso do FileSystemWritableFileStream e do
-      // caminho no Node, que grava num temporário e renomeia) depois de tamanho
-      // e hash conferidos; em qualquer falha recebe abort(). WritableStream e
-      // Writable genéricos recebem os bytes antes da verificação.
+      // caminho no Node) depois de tamanho e hash conferidos; em qualquer falha
+      // recebe abort(). WritableStream e Writable genéricos recebem os bytes
+      // antes da verificação. Caminho e FileSystemFileHandle: o ACK ao
+      // remetente espera o commit (falhou? o remetente recebe ABORT).
       saveTo: async (dest, { keepPartial = false } = {}) => {
         const fs = this.peer.core.opts.fsAdapter;
         const kind = destinationKind(dest);
@@ -420,12 +435,18 @@ export class FileHandler {
         }
         if (incoming.stream.locked) throw new TypeError('incoming.stream is already being read');
 
+        // Antes de qualquer await: o FILE_END pode chegar enquanto o destino abre.
+        // (Se ele já chegou e o ACK já saiu, ex. saveTo() chamado tarde para um
+        // arquivo pequeno que coube na janela, não há o que adiar.)
+        const gated = (kind === 'path' || kind === 'handle') && !acked;
+        if (gated) commitGated = true;
+
         // Numa retomada, caminho e FileSystemFileHandle continuam do offset
         // (mantendo o início); WritableStream e Writable ficam a cargo da aplicação.
         const at = incoming.offset;
         let writable;
         try {
-          if (kind === 'path') writable = fs.createWriteStream(dest, at);
+          if (kind === 'path') writable = fs.createWriteStream(dest, at, { keepPartial });
           else if (kind === 'node') writable = fs.fromNodeWritable(dest);
           else if (kind === 'handle') {
             if (at > 0) {
@@ -445,6 +466,14 @@ export class FileHandler {
         try {
           await incoming.stream.pipeTo(writable, { preventAbort: true });
         } catch (err) {
+          // Dados conferidos, mas o destino falhou ao gravar ou ao fechar (disco
+          // cheio, rename recusado...): o remetente ainda espera o ACK; recebe
+          // ABORT, e a transferência termina com erro dos dois lados.
+          if (gated && verified && !acked) {
+            acked = true;
+            sendAbort(`Receiver could not save the file: ${err && err.message}`, 'ABORTED');
+            recvTx.emit('error', err);
+          }
           // Interrupção com keepPartial: close() guarda o que foi gravado (no
           // OPFS, abort() descartaria a sessão inteira). Conteúdo inválido
           // (HASH_MISMATCH, PROTOCOL...) ou sem keepPartial: abort().
@@ -468,6 +497,7 @@ export class FileHandler {
           }
           throw err;
         }
+        if (gated) confirm(); // gravado (close() resolveu): agora sim, ACK e 'done'
       },
       cancel: (reason = 'canceled') => {
         fail(new PeerlinkError('ABORTED', String(reason)));
@@ -588,13 +618,14 @@ export class FileHandler {
               incoming.hash = computed;
             }
 
-            // Só chega aqui com tamanho e hash conferidos: ACK, fim do stream e 'done'.
+            // Só chega aqui com tamanho e hash conferidos: fim do stream, ACK e
+            // 'done' (com saveTo num caminho ou handle, só depois do commit).
             finished = true;
+            verified = true;
             this.transfers.delete(channelId);
-            this.peer.sendRaw(TYPES.ACK, 0, channelId, 0); // confirma ao remetente
             // Fecha o stream assim que o consumidor terminar de ler a fila.
             inbound.end();
-            recvTx.emit('done');
+            if (!commitGated) confirm();
           },
           abort: (reason, code = 'ABORTED') => {
             fail(new PeerlinkError(code, reason || 'Transfer aborted'), { notifySender: false });

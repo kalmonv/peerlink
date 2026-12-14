@@ -1044,8 +1044,17 @@ class FileHandler {
     let received = 0;
     let hashCtx = null;
     let finished = false;
+    let verified = false;
+    let commitGated = false;
+    let acked = false;
     const sendAbort = (reason, code) => {
       this.peer.sendRaw(TYPES.ABORT, 0, channelId, 0, encodeReason(reason || "canceled", code));
+    };
+    const confirm = () => {
+      if (acked) return;
+      acked = true;
+      this.peer.sendRaw(TYPES.ACK, 0, channelId, 0);
+      recvTx.emit("done");
     };
     const fail = (err, { notifySender = true } = {}) => {
       if (finished) return;
@@ -1101,9 +1110,10 @@ class FileHandler {
       // Grava em partes, com backpressure (pipeTo só lê quando o destino aceita
       // mais dados; o remetente só envia o que foi lido). O destino só é
       // fechado (close: commit, no caso do FileSystemWritableFileStream e do
-      // caminho no Node, que grava num temporário e renomeia) depois de tamanho
-      // e hash conferidos; em qualquer falha recebe abort(). WritableStream e
-      // Writable genéricos recebem os bytes antes da verificação.
+      // caminho no Node) depois de tamanho e hash conferidos; em qualquer falha
+      // recebe abort(). WritableStream e Writable genéricos recebem os bytes
+      // antes da verificação. Caminho e FileSystemFileHandle: o ACK ao
+      // remetente espera o commit (falhou? o remetente recebe ABORT).
       saveTo: async (dest, { keepPartial = false } = {}) => {
         const fs2 = this.peer.core.opts.fsAdapter;
         const kind = destinationKind(dest);
@@ -1117,10 +1127,12 @@ class FileHandler {
           throw new PeerlinkError("UNSUPPORTED", "Node Writable destinations require the Node entry");
         }
         if (incoming.stream.locked) throw new TypeError("incoming.stream is already being read");
+        const gated = (kind === "path" || kind === "handle") && !acked;
+        if (gated) commitGated = true;
         const at = incoming.offset;
         let writable;
         try {
-          if (kind === "path") writable = fs2.createWriteStream(dest, at);
+          if (kind === "path") writable = fs2.createWriteStream(dest, at, { keepPartial });
           else if (kind === "node") writable = fs2.fromNodeWritable(dest);
           else if (kind === "handle") {
             if (at > 0) {
@@ -1140,6 +1152,11 @@ class FileHandler {
         try {
           await incoming.stream.pipeTo(writable, { preventAbort: true });
         } catch (err) {
+          if (gated && verified && !acked) {
+            acked = true;
+            sendAbort(`Receiver could not save the file: ${err && err.message}`, "ABORTED");
+            recvTx.emit("error", err);
+          }
           const keep = keepPartial && err && INTERRUPTED.has(err.code);
           try {
             if (keep) await writable.close();
@@ -1156,6 +1173,7 @@ class FileHandler {
           }
           throw err;
         }
+        if (gated) confirm();
       },
       cancel: (reason = "canceled") => {
         fail(new PeerlinkError("ABORTED", String(reason)));
@@ -1257,10 +1275,10 @@ class FileHandler {
               incoming.hash = computed;
             }
             finished = true;
+            verified = true;
             this.transfers.delete(channelId);
-            this.peer.sendRaw(TYPES.ACK, 0, channelId, 0);
             inbound.end();
-            recvTx.emit("done");
+            if (!commitGated) confirm();
           },
           abort: (reason, code = "ABORTED") => {
             fail(new PeerlinkError(code, reason || "Transfer aborted"), { notifySender: false });
@@ -2704,15 +2722,79 @@ function unwatch(state) {
   state.watched = null;
   state.onWatchedConnect = null;
 }
+const TRACKER_ANNOUNCE_INTERVAL = 12e4;
+const WAKE_MIN_INTERVAL = 6e4;
+const awake = /* @__PURE__ */ new Set();
+let globalListening = false;
+let lastWake = -Infinity;
+const onGlobalOnline = () => wakeAll("online");
+const onGlobalVisibility = () => {
+  if (globalThis.document && globalThis.document.visibilityState === "visible") wakeAll("visible");
+};
+function syncGlobalListeners() {
+  const want = awake.size > 0;
+  if (want === globalListening) return;
+  const g = globalThis;
+  const doc = g.document;
+  if (want) {
+    if (typeof g.addEventListener === "function") g.addEventListener("online", onGlobalOnline);
+    if (doc && typeof doc.addEventListener === "function") doc.addEventListener("visibilitychange", onGlobalVisibility);
+  } else {
+    if (typeof g.removeEventListener === "function") g.removeEventListener("online", onGlobalOnline);
+    if (doc && typeof doc.removeEventListener === "function") doc.removeEventListener("visibilitychange", onGlobalVisibility);
+  }
+  globalListening = want;
+}
+function probeUrl(url, now2) {
+  const set = byUrl.get(url);
+  if (!set) return false;
+  let lastData = 0;
+  let pick = null;
+  for (const t of set) {
+    const state = t._peerlink;
+    if (state.released || t.destroyed || t.reconnecting || !t.socket || !t.socket.connected) continue;
+    const owner = state.owner;
+    if (!owner || owner.core.destroyed || owner.core.paused) continue;
+    lastData = Math.max(lastData, state.lastData);
+    if (!pick && !state.probe) pick = t;
+  }
+  if (!pick) return false;
+  const { timeout } = pick._peerlink.owner.config;
+  if (!timeout || now2 - lastData <= TRACKER_ANNOUNCE_INTERVAL + timeout) return false;
+  debug$1("%s calado há %d ms: anúncio de teste", url, now2 - lastData);
+  try {
+    pick.announce({ ...pick.client._defaultAnnounceOpts(), numwant: 0 });
+  } catch (e) {
+    return false;
+  }
+  return true;
+}
+function wakeAll(why) {
+  const now2 = Date.now();
+  if (why !== "online" && now2 - lastWake < WAKE_MIN_INTERVAL) {
+    debug$1("%s: último wake há %d ms, ignorado", why, now2 - lastWake);
+    return;
+  }
+  lastWake = now2;
+  let reopened = 0;
+  for (const inst of [...awake]) {
+    if (inst.core.destroyed || inst.core.paused) continue;
+    for (const t of [...inst.trackers]) {
+      if (isWaiting(t)) {
+        reopen(t, t.retries);
+        reopened++;
+      }
+    }
+  }
+  let probed = 0;
+  for (const url of [...byUrl.keys()]) if (probeUrl(url, now2)) probed++;
+  debug$1("%s: %d tracker(s) caído(s) religado(s), %d URL(s) testada(s)", why, reopened, probed);
+}
 class TrackerSockets {
   constructor(core) {
     this.core = core;
     this.trackers = /* @__PURE__ */ new Set();
     this._listening = false;
-    this._onOnline = () => this._wake("online");
-    this._onVisibility = () => {
-      if (globalThis.document && globalThis.document.visibilityState === "visible") this._wake("visible");
-    };
   }
   get config() {
     return this.core.opts.trackerReconnect || DEFAULT_TRACKER_RECONNECT;
@@ -2755,9 +2837,10 @@ class TrackerSockets {
     for (const t of [...this.trackers]) this.release(t._peerlink.client);
     this._syncListeners();
   }
-  // Reconecta agora os trackers caídos (zerando o backoff) e anuncia nos
-  // swarms. Os conectados não são tocados; o anúncio serve de sonda para eles
-  // (sem resposta em trackerReconnect.timeout, o socket é reciclado).
+  // reconnect() do app (não o wake automático, ver wakeAll): religa agora os
+  // trackers caídos (zerando o backoff) e anuncia nos swarms. Os conectados
+  // não são tocados; o anúncio serve de sonda para eles (sem resposta em
+  // trackerReconnect.timeout, o socket é reciclado).
   reconnect() {
     const core = this.core;
     if (core.destroyed || core.paused) return;
@@ -2794,31 +2877,22 @@ class TrackerSockets {
     }
     return false;
   }
-  _wake(why) {
-    if (this.core.destroyed || this.core.paused) return;
-    debug$1("%s: reconectando trackers", why);
-    this.reconnect();
-  }
-  // online/visibilitychange só enquanto há trackers ligados: pausada ou
-  // destruída a instância não tem nenhum, e os listeners saem.
+  // Participa do wake do processo (online/visibilitychange) só enquanto há
+  // trackers ligados: pausada ou destruída a instância não tem nenhum e sai;
+  // a última a sair remove os listeners.
   _syncListeners() {
     const want = this.trackers.size > 0 && !this.core.destroyed && !this.core.paused;
     if (want === this._listening) return;
-    const g = globalThis;
-    const doc = g.document;
-    if (want) {
-      if (typeof g.addEventListener === "function") g.addEventListener("online", this._onOnline);
-      if (doc && typeof doc.addEventListener === "function") doc.addEventListener("visibilitychange", this._onVisibility);
-    } else {
-      if (typeof g.removeEventListener === "function") g.removeEventListener("online", this._onOnline);
-      if (doc && typeof doc.removeEventListener === "function") doc.removeEventListener("visibilitychange", this._onVisibility);
-    }
+    if (want) awake.add(this);
+    else awake.delete(this);
     this._listening = want;
+    syncGlobalListeners();
   }
   _patch(t, client, swarm) {
     const self = this;
     const url = t.announceUrl;
     const state = {
+      owner: this,
       client,
       swarm: swarm || null,
       released: false,
@@ -3288,9 +3362,9 @@ let Peerlink$1 = class Peerlink extends Emitter {
   // Reconecta agora os trackers caídos, zerando o backoff deles, e anuncia
   // (sem peers, reinicia o backoff de anúncios). Os trackers conectados não
   // são tocados; os que estão calados há mais de trackerReconnect.timeout
-  // recebem um anúncio, e sem resposta o socket é reciclado. No browser roda
-  // sozinho nos eventos 'online' e 'visibilitychange' (visível). Sem efeito
-  // pausada ou destruída.
+  // recebem um anúncio, e sem resposta o socket é reciclado. Sem efeito
+  // pausada ou destruída. No browser, 'online' e a volta à aba são tratados
+  // sozinhos, uma vez por processo (ver wakeAll em trackerSockets.js).
   reconnect() {
     if (this.destroyed || this.paused) return;
     this._trackerSockets.reconnect();
@@ -3333,47 +3407,96 @@ let Peerlink$1 = class Peerlink extends Emitter {
     return peer.media.sendMedia(stream, meta);
   }
 };
-const waitClosed = (ws) => ws.closed ? Promise.resolve() : new Promise((resolve) => ws.once("close", resolve));
-function atomicFileWriter(p, start) {
-  const tmp = path.join(path.dirname(p), `.${path.basename(p)}.${crypto.randomBytes(6).toString("hex")}.part`);
+const activePaths = /* @__PURE__ */ new Set();
+async function syncDir(dir) {
+  if (process.platform === "win32") return;
+  let h = null;
+  try {
+    h = await fsp.open(dir, "r");
+    await h.sync();
+  } catch (e) {
+  } finally {
+    if (h) await h.close().catch(() => {
+    });
+  }
+}
+function fileWriter(p, start, { keepPartial = false } = {}) {
+  const key = path.resolve(p);
+  if (activePaths.has(key)) throw new Error(`Another transfer is already saving to ${p}`);
+  const inPlace = start > 0 || keepPartial;
+  let existed = true;
   if (start > 0) {
     const size = fs.statSync(p).size;
     if (size < start) {
       throw new RangeError(`Cannot resume: ${p} has ${size} bytes, fewer than the offset ${start}`);
     }
-    fs.copyFileSync(p, tmp);
-    fs.truncateSync(tmp, start);
+  } else if (inPlace) {
+    existed = fs.existsSync(p);
   }
-  const ws = fs.createWriteStream(tmp, start > 0 ? { flags: "r+", start } : { flags: "wx" });
-  let failure = null;
-  ws.on("error", (e) => {
-    failure = failure || e;
-  });
-  const discard = async () => {
-    ws.destroy();
-    await waitClosed(ws);
-    await fsp.rm(tmp, { force: true }).catch(() => {
+  const target = inPlace ? p : path.join(path.dirname(p), `.${path.basename(p)}.peerlink-tmp`);
+  activePaths.add(key);
+  let fh = null;
+  let pos = start;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    activePaths.delete(key);
+  };
+  const closeHandle = async () => {
+    const h = fh;
+    fh = null;
+    if (h) await h.close().catch(() => {
     });
   };
   return new WritableStream({
-    write: (chunk) => new Promise((resolve, reject) => {
-      if (failure) return reject(failure);
-      ws.write(chunk, (err) => err ? reject(err) : resolve());
-    }),
-    close: async () => {
+    async start() {
       try {
-        await new Promise((resolve, reject) => {
-          if (failure) return reject(failure);
-          ws.end((err) => err ? reject(err) : resolve());
-        });
-        await waitClosed(ws);
-        await fsp.rename(tmp, p);
+        fh = await fsp.open(target, start > 0 ? "r+" : "w");
+        if (start > 0) await fh.truncate(start);
       } catch (e) {
-        await discard();
+        await closeHandle();
+        release();
         throw e;
       }
     },
-    abort: discard
+    async write(chunk) {
+      let off = 0;
+      while (off < chunk.length) {
+        const { bytesWritten } = await fh.write(chunk, off, chunk.length - off, pos);
+        off += bytesWritten;
+        pos += bytesWritten;
+      }
+    },
+    async close() {
+      try {
+        await fh.sync();
+        await closeHandle();
+        if (!inPlace) {
+          await fsp.rename(target, p);
+          await syncDir(path.dirname(p));
+        }
+      } catch (e) {
+        await closeHandle();
+        if (!inPlace) await fsp.rm(target, { force: true }).catch(() => {
+        });
+        throw e;
+      } finally {
+        release();
+      }
+    },
+    async abort() {
+      await closeHandle();
+      try {
+        if (!inPlace) await fsp.rm(target, { force: true });
+        else if (start > 0) await fsp.truncate(p, start);
+        else if (!existed) await fsp.rm(p, { force: true });
+        else await fsp.truncate(p, 0);
+      } catch (e) {
+      } finally {
+        release();
+      }
+    }
   });
 }
 const toNodeReadable = (webStream) => Readable.fromWeb(webStream);
@@ -3386,12 +3509,9 @@ class Peerlink2 extends Peerlink$1 {
       fsAdapter: {
         // start: retomada (o remetente lê a partir do offset pedido pelo receptor).
         createReadStream: (p, start = 0) => Readable.toWeb(fs.createReadStream(p, start > 0 ? { start } : void 0)),
-        // Gravação atômica: os dados vão para um temporário na mesma pasta, e só
-        // o close() (chamado depois de tamanho e hash conferidos) o renomeia para
-        // `p`. Em abort() o temporário é apagado e `p` fica como estava.
-        // start > 0: retomada. O temporário começa como cópia de `p` cortada em
-        // `start` (descarta bytes além do prefixo já conferido).
-        createWriteStream: (p, start = 0) => atomicFileWriter(p, start),
+        // Ver fileWriter: download novo vai para um temporário renomeado no
+        // close(); retomada e keepPartial gravam direto em `p`.
+        createWriteStream: (p, start = 0, opts2) => fileWriter(p, start, opts2),
         // saveTo(writable): abort() do Web Stream destrói o Writable com o erro.
         fromNodeWritable: (w) => Writable.toWeb(w),
         fromNodeReadable: (s) => Readable.toWeb(s),
