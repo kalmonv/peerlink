@@ -8,7 +8,7 @@ Hoje o Peerlink só fala por conexões WebRTC, e a sala é **full mesh**: cada p
 - **Envio para a sala.** Não existe broadcast. Para falar com a sala, o app chama `send(peer, ...)` para cada peer. Quem envia gera `n − 1` cópias e espera `n − 1` confirmações.
 - **Tracker.** A sala depende de trackers WebTorrent públicos, que não foram feitos para 500 peers anunciando e trocando ofertas no mesmo infohash.
 
-A malha parcial (`malha.md`) reduz as conexões para 6 a 8 por peer, mas é complexa: HyParView, PEX, sinalização pela malha e validação em cada salto. Além disso, cada mensagem leva de 3 a 4 saltos e chega por volta de D vezes.
+Uma malha parcial (cada peer ligado a poucos vizinhos, com as mensagens passando de vizinho em vizinho) reduz as conexões para 6 a 8 por peer, mas é complexa: HyParView, PEX, sinalização pela malha e validação em cada salto. Além disso, cada mensagem leva de 3 a 4 saltos e chega por volta de D vezes.
 
 ## **2. A solução em uma frase**
 
@@ -26,7 +26,7 @@ cada um fala com todos            cada um fala só com o servidor
                                   (A↔C direto só para arquivo, voz e vídeo)
 ```
 
-| | Full mesh (hoje) | Malha parcial (`malha.md`) | Relay |
+| | Full mesh (hoje) | Malha parcial | Relay |
 |---|---|---|---|
 | Conexões por peer, com 500 | 499 WebRTC | 6 a 8 WebRTC | **1 WebSocket** |
 | Saltos até todos | 1 | 3 a 4 | 1 (passando pelo servidor) |
@@ -420,7 +420,7 @@ Antes de o modo degradado entrar, durante a espera, `broadcast` e `sendTo` rejei
 
 **Frame `RELAY`.** Pela conexão WebRTC, a mensagem vai num frame novo do protocolo do Peerlink (`RELAY`, tipo `0x60`), que leva exatamente o frame que o servidor entregaria: `tipo ‖ from ‖ topic ‖ data`. Quem recebe confere que o `from` é o id da própria conexão, já provado no HELLO; `signal` nunca passa por aí. O frame entrou na **versão 4 do protocolo de frames**: só é enviado a peers que negociaram a v4, e um peer da v3 continua conversando normalmente, só não recebe o `broadcast` degradado.
 
-Numa sala de 500, o modo degradado só alcançaria os peers diretamente conectados, e por isso não é o padrão. Para cobrir uma sala grande sem servidor, é preciso a malha parcial do `malha.md`. Ela pode entrar depois como uma terceira opção de `fallback`, sem mudar a API pública.
+Numa sala de 500, o modo degradado só alcançaria os peers diretamente conectados, e por isso não é o padrão. Para cobrir uma sala grande sem servidor, seria preciso uma malha parcial, que foi avaliada e deixada de lado por enquanto. Ela poderia entrar depois como uma terceira opção de `fallback`, sem mudar a API pública.
 
 ## **9. Como o Faladaí usaria**
 
@@ -563,6 +563,6 @@ Os testes de protocolo (`test/relay-server.test.js`) rodam contra o servidor de 
 - O WebRTC fica para **arquivos, streams, voz e vídeo**, aberto sob demanda com `connectTo`, sinalizado pelo relay.
 - Com `secret`, o conteúdo e o nome dos tópicos vão **cifrados**: o servidor não lê, não forja e não repete mensagens, e só vê metadados.
 - A API muda **só por adição**: a opção `relay`, os métodos `broadcast`, `sendTo`, `subscribe` e `connectTo`, e os eventos `broadcast`, `direct` e `relay*`. Sem `relay`, nada muda.
-- Sem o servidor, o padrão é só tentar reconectar. O **modo degradado** no tracker é opcional (`fallback: 'room'`) e serve só para salas pequenas, para não levar a sala inteira ao tracker de uma vez. A malha do `malha.md` pode cobrir salas grandes sem servidor depois.
+- Sem o servidor, o padrão é só tentar reconectar. O **modo degradado** no tracker é opcional (`fallback: 'room'`) e serve só para salas pequenas, para não levar a sala inteira ao tracker de uma vez. Uma malha parcial poderia cobrir salas grandes sem servidor no futuro.
 - O conteúdo viaja em **frames binários**, sem base64, e o `join` leva a versão do protocolo.
 - O servidor continua em `ws`, com cada frame montado uma vez, sem compressão e com backpressure.
