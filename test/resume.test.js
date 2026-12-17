@@ -413,7 +413,7 @@ describe('compatibility with v2 peers', () => {
   });
 
   test('protocol-derived strings stay fixed: auth context is v2 and the room does not depend on the version', async () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+    expect(PROTOCOL_VERSION).toBe(4);
     expect(AUTH_CONTEXT).toBe('peerlink-auth-v2');
     const src = fs.readFileSync(new URL('../src/core/PeerHandle.js', import.meta.url), 'utf8')
       + fs.readFileSync(new URL('../src/core/Peerlink.js', import.meta.url), 'utf8')
@@ -438,7 +438,7 @@ describe('compatibility with v2 peers', () => {
     const { a, b, handleA, handleB } = await setup({ hookA: capture('A'), hookB: capture('B'), extra: { secret: 'segredo' } });
     expect(handleA.authenticated && handleB.authenticated).toBe(true);
     expect(handleA.protocolVersion).toBe(2);
-    expect(handleB.protocolVersion).toBe(3);
+    expect(handleB.protocolVersion).toBe(PROTOCOL_VERSION);
     // A prova de A é exatamente a que um peer 1.1 (v2) calcularia e conferiria.
     const msg = ['peerlink-auth-v2', LOW, HIGH, hellos.A.nonce, hellos.B.nonce, '', ''].join('|');
     expect(proofA).toBe(crypto.createHmac('sha256', 'segredo').update(msg).digest('hex'));

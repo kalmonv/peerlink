@@ -1,6 +1,6 @@
 {
   "name": "@kalmonv/peerlink",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "P2P WebRTC signaling over WebTorrent trackers with E2E streaming and files",
   "keywords": [
     "p2p",
@@ -53,7 +53,8 @@
   "files": [
     "dist",
     "types",
-    "README.en.md"
+    "README.en.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "dev": "vite build --watch --mode browser",
@@ -65,8 +66,11 @@
     "prepublishOnly": "npm test && npm run build"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.5.0",
     "@noble/hashes": "^2.4.0",
-    "bittorrent-tracker": "^9.17.3"
+    "bittorrent-tracker": "^9.17.3",
+    "simple-peer": "^9.11.1",
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@roamhq/wrtc": "^0.10.0",

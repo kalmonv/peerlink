@@ -9,7 +9,7 @@ Biblioteca P2P para **browser e Node.js**: peers que usam o mesmo identificador 
 - streams de dados com backpressure;
 - áudio e vídeo (no browser).
 
-Não há servidor próprio: o tracker só apresenta os peers, e os dados vão de um peer ao outro, cifrados (DTLS).
+Não há servidor próprio: o tracker só apresenta os peers, e os dados vão de um peer ao outro, cifrados (DTLS). Para salas grandes, um [servidor relay](#-servidor-relay-salas-grandes) opcional leva as mensagens da sala por uma única conexão WebSocket, e o WebRTC fica para arquivos, streams e mídia.
 
 ---
 
@@ -18,6 +18,7 @@ Não há servidor próprio: o tracker só apresenta os peers, e os dados vão de
 - [Como funciona](#-como-funciona)
 - [Instalação](#-instalação)
 - [Início rápido](#-início-rápido)
+- [Servidor relay (salas grandes)](#-servidor-relay-salas-grandes)
 - [Referência da API](#-referência-da-api)
 - [STUN e TURN](#-stun-e-turn)
 - [Limitações](#-limitações)
@@ -324,6 +325,45 @@ await bob.send(peer, 'oi!');
 
 ---
 
+## 📡 Servidor relay (salas grandes)
+
+Sem relay, a sala é uma malha completa: cada peer conecta a todos os outros, o que limita a sala a umas dezenas de pessoas. Com a opção `relay`, cada peer mantém **uma única conexão WebSocket** com um servidor que repassa as mensagens da sala, e o WebRTC fica só para o que precisa de conexão direta (arquivos, streams, voz e vídeo), aberto sob demanda com `connectTo`.
+
+```javascript
+const p = new Peerlink({
+  identifier: 'meu-app/sala-1',
+  secret,                                         // recomendado: cifra tudo o que passa pelo servidor
+  relay: { urls: ['wss://relay.exemplo.com'] },
+});
+
+p.on('broadcast', ({ from, topic, data }) => mostrar(from, data));
+p.on('direct', ({ from, data }) => tratarPedido(from, data));
+
+await p.start();                                  // entra na sala do relay (o tracker não é usado)
+p.subscribe('canal:geral');                       // tópicos: só quem assina recebe
+
+await p.broadcast({ texto: 'oi, sala' });         // para a sala inteira
+await p.broadcast({ digitando: true }, { topic: 'canal:geral' });
+await p.sendTo(outroPeerId, { pedido: 'resumo' }); // para um peer, sem conexão WebRTC
+
+const peer = await p.connectTo(outroPeerId);      // WebRTC direto, sinalizado pelo relay
+p.sendFile(peer, arquivo);
+```
+
+- **Uma cópia por envio.** Quem envia gera uma cópia e cada peer recebe uma, em um salto. O servidor faz o fan-out.
+- **Com `secret`, o servidor não lê nem forja nada.** O conteúdo e os nomes dos tópicos vão cifrados (AES-256-GCM, chave derivada do segredo). Quem recebe confere o remetente, o tópico, o tipo, o horário (±60 s) e descarta repetições. O servidor ainda vê metadados: quem está na sala, quando, o tamanho das mensagens e quem abre conexão direta com quem.
+- **"Envia e esquece".** `broadcast` e `sendTo` resolvem quando a mensagem sai para o servidor, sem confirmação de entrega, e o servidor não guarda nada. Quem precisa de garantia recupera o que faltou no app. Um `sendTo` para quem não está na sala gera um `relaywarning` com `UNREACHABLE`.
+- **Ordem.** Entre um remetente e um destinatário, as mensagens chegam na ordem do envio.
+- **Reconexão automática**, com espera sorteada (a sala inteira não volta no mesmo instante quando o servidor reinicia) e detecção de socket zumbi. Os tópicos assinados continuam valendo depois de quedas, `pause`/`resume` e troca de sala.
+- **`connectTo`** abre uma conexão WebRTC com um peer específico (`peer.source === 'relay'`), com o mesmo handshake e a mesma prova do `secret` de sempre. Se os dois lados chamam ao mesmo tempo, fica uma conexão só. Com `acceptConnections: false`, o peer recusa (`REJECTED`).
+- **Sem servidor:** por padrão (`fallback: 'none'`), o Peerlink só tenta reconectar, e `broadcast` rejeita com `RELAY_FAILED`. Com `fallback: 'room'`, depois de 5 a 15 s sem relay a sala volta ao tracker (malha completa) e `broadcast`/`sendTo` passam pelas conexões WebRTC. Use `'room'` só se as salas do app forem pequenas: numa sala grande, todos iriam ao tracker de uma vez.
+
+> **⚠️ Ligar o relay é uma migração do app inteiro.** Com o relay de pé, a instância não entra no tracker, e a sala do relay tem outro hash. Clientes com relay e clientes sem relay na mesma sala **não se veem**, sem nenhum erro. E `peers` passa a listar só as conexões WebRTC abertas (`connectTo`, `listen`, `dial` e modo degradado), não a sala: para falar com a sala, use `broadcast`. Não há lista da sala no relay; a presença é assunto do app.
+
+O protocolo do servidor (frames, limites, segurança) está descrito em [`servidor.md`](servidor.md), e o servidor de referência fica em [`servidor/`](servidor).
+
+---
+
 ## 📖 Referência da API
 
 Os tipos completos estão em [`types/index.d.ts`](types/index.d.ts). Os eventos são tipados em `on`/`once`/`off`.
@@ -353,6 +393,14 @@ Os tipos completos estão em [`types/index.d.ts`](types/index.d.ts). Os eventos 
 | `fileOptions.maxBlobSize` | `536870912` (512 MiB) | Maior arquivo que `incoming.blob()` junta na memória (acima: `TOO_LARGE`). `Infinity` desliga. |
 | `trackerReconnect.min` | `1000` | Espera (ms) antes de reconectar a um tracker que caiu. Dobra a cada falha; a espera sorteada fica entre metade e o valor inteiro. |
 | `trackerReconnect.max` | `30000` | Teto da espera entre tentativas, mesmo numa queda longa. |
+| `relay.urls` | — | URLs WebSocket do [servidor relay](#-servidor-relay-salas-grandes), em ordem: usa uma por vez e passa à próxima se falhar. Sem a opção `relay`, nada muda. |
+| `relay.fallback` | `'none'` | Sem relay: `'none'` só tenta reconectar; `'room'` volta ao tracker depois de 5 a 15 s (só para salas pequenas). |
+| `relay.acceptConnections` | `true` | Aceita `connectTo` de outros peers (`false` → `REJECTED`). |
+| `relay.maxMessageSize` | `15360` | Maior payload de `broadcast`/`sendTo`, em bytes (acima: `TOO_LARGE`). |
+| `relay.replayWindow` | `60000` | Janela (ms) aceita para o horário das mensagens. |
+| `relay.seenTtl` | `180000` | Validade (ms) do cache de mensagens já vistas; ao menos 2 × `replayWindow`. |
+| `relay.reconnect` | `{ min: 1000, max: 30000 }` | A primeira tentativa depois de uma queda espera um tempo sorteado entre 0 e `min`; as seguintes, entre `min` e um teto que dobra até `max`. |
+| `WebSocket` | global, ou `ws` | Implementação de WebSocket do relay. No Node 18 a 21, sem WebSocket global, o pacote `ws` é carregado no `start()`. |
 | `trackerReconnect.timeout` | `15000` | Anúncio sem resposta por esse tempo: o socket é dado como morto (a rede caiu sem o TCP perceber), fechado e reconectado. Se outra sala (desta ou de outra instância) usa o mesmo tracker, ela manda antes um anúncio de confirmação, sem ofertas: se ele tiver resposta, o socket fica (o tracker só ignorou aquela sala). `0` desliga. |
 
 Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
@@ -372,16 +420,21 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `setIdentifier(id)` | `Promise<void>` | Troca de sala; se iniciado, re-anuncia na nova. As conexões existentes são mantidas. |
 | `requestMorePeers()` | `Promise<Map>` | Anuncia agora com o máximo de ofertas (ignora `targetPeers` e a contagem do tracker); resolve na resposta do tracker (ou ~2 s). |
 | `reconnect()` | `void` | Reconecta agora os trackers caídos, zerando o backoff, e anuncia. Os conectados não são tocados (os calados há mais de `trackerReconnect.timeout` recebem um anúncio; sem resposta, o socket é reciclado). Sem efeito pausada. No Node, chame quando a rede voltar. No browser, `online` e a volta à aba já são tratados sozinhos, uma vez por processo para todas as instâncias: os trackers caídos são religados, e cada tracker calado há mais de ~2 min recebe um único anúncio de teste, sem ofertas. A volta à aba age no máximo uma vez por minuto. |
+| `broadcast(data, { topic? })` | `Promise<void>` | Relay: envia para a sala, ou só para quem assina `topic`. Resolve quando sai para o servidor. Sem relay: `RELAY_FAILED` (ou, no modo degradado, pelas conexões WebRTC). |
+| `sendTo(peerId, data)` | `Promise<void>` | Relay: mensagem pequena para um peer. Resolve no envio; se o peer não está na sala, chega um `relaywarning` com `UNREACHABLE`. |
+| `subscribe(topic)` / `unsubscribe(topic)` | `void` | Relay: assina ou deixa um tópico (até 64). Pode ser chamado antes do `start()`. |
+| `connectTo(peerId, { timeout?, signal? })` | `Promise<PeerHandle>` | Relay: conexão WebRTC com um peer da sala (`peer.source === 'relay'`). Com conexão viva, resolve com ela. Rejeita com `TIMEOUT` (30 s), `ABORTED`, `UNREACHABLE`, `REJECTED`, `AUTH_FAILED`, `PEER_CLOSED` ou `RELAY_FAILED`. |
+| `relayConnected` | `boolean` | `true` enquanto há um relay conectado e na sala. |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, resposta, msg]>` | Mensagem (string, JSON ou `Uint8Array`). |
 | `sendFile(peer, origem, opts)` | `FileTransfer` | Opções `name`, `mime`, `size`, `hash`, `sha256` (hash declarado na oferta) e `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | Stream unidirecional para o peer. |
 | `sendMedia(peer, mediaStream, meta)` | `{ stream, stop() }` | Só no browser. |
-| `peers` | `Map<id, PeerHandle>` | Peers conectados. |
+| `peers` | `Map<id, PeerHandle>` | Peers conectados. Com relay, só as conexões WebRTC abertas, não a sala inteira. |
 | `id` | `string` | Nosso peerId (aleatório a cada instância). |
 
 **PeerHandle:**
-- Propriedades: `id`, `source` (`room`, `listen` ou `dial`: por onde a conexão chegou), `closeReason` (por que fechou; `null` enquanto aberta), `latency` (RTT em ms), `lastSeen`, `protocolVersion`, `authenticated`, `connection` (o `RTCPeerConnection`, para ajustes avançados; `null` depois de fechada).
-- Métodos: `isAlive()`, `close()`, `respond(data, opts)`, `getFingerprints()` (DTLS das duas pontas), `getStats()`, `getConnectionInfo()` (rota em uso: `{ type: 'direct' | 'relay', local, remote, protocol, relayProtocol, rtt }`), `addSdpTransform(fn)` (altera o SDP das próximas renegociações, ex.: parâmetros do Opus; retorna a função que a remove).
+- Propriedades: `id`, `source` (`room`, `listen`, `dial` ou `relay`: por onde a conexão chegou), `closeReason` (por que fechou; `null` enquanto aberta), `latency` (RTT em ms), `lastSeen`, `protocolVersion`, `authenticated`, `connection` (o `RTCPeerConnection`, para ajustes avançados; `null` depois de fechada).
+- Métodos: `isAlive()`, `isBusy()` (há mensagem, arquivo, stream ou mídia em andamento), `close()`, `respond(data, opts)`, `getFingerprints()` (DTLS das duas pontas), `getStats()`, `getConnectionInfo()` (rota em uso: `{ type: 'direct' | 'relay', local, remote, protocol, relayProtocol, rtt }`), `addSdpTransform(fn)` (altera o SDP das próximas renegociações, ex.: parâmetros do Opus; retorna a função que a remove).
 - Evento: `close`.
 
 **FileTransfer:**
@@ -409,6 +462,11 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `trackerconnect` | `url` | Primeira resposta de cada tracker após `start()`, e de novo na primeira depois de uma queda. |
 | `trackerdisconnect` | `url` | Par do `trackerconnect`: o socket do tracker fechou, deu erro ou parou de responder (uma vez por queda; a reconexão é automática), ou a instância saiu da sala (`pause()`, `destroy()`, troca de sala). |
 | `trackerwarning` | `err` | Falha recuperável de tracker (`TRACKER_FAILED`); o cliente tenta de novo. |
+| `broadcast` | `msg` | Relay: mensagem da sala ou de um tópico assinado. `msg = { from, topic, data, id }`, com `id` = SHA-256 calculado por quem recebe. |
+| `direct` | `msg` | Relay: mensagem de `sendTo` para nós. `msg = { from, data, id }`. |
+| `relayconnect` | `url` | Entrou na sala do relay, inclusive depois de uma queda ou troca de sala. |
+| `relaydisconnect` | `url` | O relay caiu ou a instância saiu da sala (`pause()`, `destroy()`, troca de sala). A reconexão é automática. |
+| `relaywarning` | `err` | Falha recuperável do relay (`RELAY_FAILED`), ou `UNREACHABLE` quando um `sendTo` era para um peer fora da sala (`err.peerId`). |
 | `error` | `err` | `PeerlinkError` com `err.code` (veja abaixo). |
 
 ### Erros (`PeerlinkError.code`)
@@ -424,6 +482,8 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `PROTOCOL` | Frame inválido ou versão incompatível do peer. |
 | `AUTH_FAILED` | O peer não provou o `secret`. |
 | `TRACKER_FAILED` | Falha de tracker (erro original em `err.cause`). |
+| `RELAY_FAILED` | Relay indisponível ou sem a opção `relay`. |
+| `UNREACHABLE` | O peer não está na sala do relay (ou, no modo degradado, não há conexão com ele). `err.peerId` diz qual. |
 | `LISTENER` | Um listener seu lançou exceção (original em `err.cause`, evento em `err.event`). |
 | `WRTC_MISSING` | Node sem `@roamhq/wrtc`. |
 | `UNSUPPORTED` | Recurso indisponível no ambiente (ex.: `sendMedia` no Node). |
@@ -456,8 +516,8 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
 - **NAT simétrico exige TURN.** Sem ele, alguns pares de peers simplesmente não conectam.
 - **Trackers públicos podem cair ou limitar anúncios.** Para produção, configure mais de um ou rode o seu (`npm run tracker` sobe um local com o `bittorrent-tracker`). Quando um tracker cai, a reconexão é automática, com espera de 1 s a 30 s (`trackerReconnect`).
 - **Sem autenticação de peers por padrão.** Quem conhece o `identifier` entra na sala, e o `peer.id` é declarado pelo próprio peer. Use `secret` para restringir a sala ([Segurança](#-segurança)).
-- **Malha completa:**
-  - Cada peer conecta a todos os outros da sala, então salas muito grandes consomem muitas conexões.
+- **Malha completa (sem relay):**
+  - Cada peer conecta a todos os outros da sala, então salas muito grandes consomem muitas conexões. Para salas grandes, use o [servidor relay](#-servidor-relay-salas-grandes).
   - Não há transferência "estilo torrent" entre vários peers.
 - **Retomada só com peers 1.2+ e origens com tamanho conhecido** (`File`/`Blob`, bytes ou caminho). Um trecho inicial corrompido só é detectado no fim da transferência, e sem identificar o peer responsável ([Retomar uma transferência interrompida](#retomar-uma-transferência-interrompida)).
 - **Mídia só no browser.**
@@ -465,7 +525,13 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
   - Um segredo de escuta por instância.
   - Os relógios dos dois lados precisam concordar dentro de `addressSkew` (15 min).
   - Quem escuta precisa estar online: não há entrega de mensagens depois.
-- **Incompatível com a versão 1 do protocolo** (HELLO sem versão): esses peers são recusados com `PROTOCOL`. As versões 2 (peerlink 1.0 e 1.1) e 3 (1.2) conversam entre si.
+- **Relay:**
+  - Depende de um servidor: sem ele, a sala para (padrão) ou volta à malha completa (`fallback: 'room'`), que só serve para salas pequenas.
+  - Não há confirmação de entrega nem histórico no servidor.
+  - Mensagens de até 15 KiB; para mais, use `connectTo` e arquivos ou streams.
+  - Os relógios precisam concordar dentro de `replayWindow` (60 s).
+  - Clientes com e sem relay na mesma sala não se veem.
+- **Incompatível com a versão 1 do protocolo** (HELLO sem versão): esses peers são recusados com `PROTOCOL`. As versões 2 (peerlink 1.0 e 1.1), 3 (1.2) e 4 (2.0) conversam entre si. O `broadcast` do modo degradado do relay só chega a peers da versão 4.
 
 ---
 
@@ -496,6 +562,12 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
   - **A identidade fica com o app.** Por exemplo, uma prova de desafio assinada com a chave do contato e ligada às fingerprints da conexão (`peer.getFingerprints()`). O app também precisa conferir que o autor provado é o contato que foi discado.
   - Um contato com o segredo pode declarar o id de outro e atrapalhar (ex.: ser descartado como duplicado no lugar dele), mas não se passar por ele se o app confere a identidade.
   - O tracker vê os IPs de quem escuta e de quem disca no mesmo endereço, ou seja, quem procurou quem naquele dia (não o conteúdo).
+- **Servidor relay:**
+  - Com `secret`, o servidor não lê o conteúdo nem os nomes dos tópicos, não forja mensagens, não troca o remetente, o tópico ou o tipo, e não repete mensagens antigas (janela de ±60 s e cache de 180 s). Sem `secret`, o conteúdo passa em texto pelo servidor.
+  - O servidor ainda vê metadados: quem está na sala, quando entra e sai, o tamanho e o horário das mensagens, os tópicos (em hash) e quem abre conexão direta com quem. Ele pode descartar mensagens de alguém (censura seletiva) ou cair.
+  - O `secret` prova que o remetente conhece o segredo, não quem ele é: a identidade do autor é do app.
+  - Na sinalização do `connectTo`, o servidor não consegue se colocar no meio (a prova do `secret` amarra as fingerprints DTLS), e o id declarado no HELLO tem de ser o peer que o servidor informou. No máximo 16 conexões do relay ficam no handshake ao mesmo tempo, para que ninguém faça um peer abrir conexões sem fim.
+  - Quem foi expulso de um grupo continua sabendo o `secret`. Para restringir conteúdo a membros, o app deve cifrar com uma chave própria e trocá-la a cada expulsão.
 - **Dados recebidos:**
   - O tamanho declarado dos arquivos e o `maxFileSize` são validados, e `offer.name` chega sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows).
   - Mensagens e metadados têm limite de tamanho.
@@ -534,6 +606,7 @@ Namespaces:
 - `peerlink:swarm`: anúncios e ofertas por swarm;
 - `peerlink:tracker`;
 - `peerlink:dial`: tentativas de `dial()`;
+- `peerlink:relay`: conexão com o relay, mensagens descartadas, `connectTo` e modo degradado;
 - `peerlink:peer`: conexões, handshake e heartbeat.
 
 Separe por vírgula e use `-` para excluir, ex.: `peerlink:*,-peerlink:tracker`.

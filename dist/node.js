@@ -4,6 +4,7 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import crypto from "node:crypto";
 import Client from "bittorrent-tracker";
+import SimplePeer from "simple-peer";
 const reportAsync = (err) => {
   setTimeout(() => {
     throw err;
@@ -89,6 +90,9 @@ const TYPES = {
   PONG: 51,
   MEDIA_INFO: 64,
   RENEGOTIATE: 80,
+  // Mensagem do relay (broadcast/sendTo) no modo degradado: o frame que o
+  // servidor entregaria, levado pela conexão WebRTC (ver relayMessaging.js).
+  RELAY: 96,
   // Handshake: os dois lados enviam HELLO; com `secret`, cada um prova o segredo
   // com AUTH (HMAC sobre os nonces e as fingerprints DTLS). O peer de menor id
   // (árbitro) responde HELLO_ACK quando aceita a conexão (deduplicação determinística).
@@ -96,9 +100,10 @@ const TYPES = {
   HELLO_ACK: 154,
   AUTH: 155
 };
-const PROTOCOL_VERSION = 3;
+const PROTOCOL_VERSION = 4;
 const MIN_PROTOCOL_VERSION = 2;
 const RESUME_MIN_VERSION = 3;
+const RELAY_MIN_VERSION = 4;
 const AUTH_CONTEXT = "peerlink-auth-v2";
 const FLAGS = { NONE: 0, FIN: 1 };
 const HEADER_SIZE = 9;
@@ -245,10 +250,10 @@ class FlowController extends Emitter {
     this.removeAllListeners();
   }
 }
-const randomHex = (bytes = 20, randomBytes = null) => {
+const randomHex = (bytes = 20, randomBytes2 = null) => {
   let arr;
-  if (randomBytes) {
-    arr = randomBytes(bytes);
+  if (randomBytes2) {
+    arr = randomBytes2(bytes);
   } else {
     const c = globalThis.crypto;
     if (!c || typeof c.getRandomValues !== "function") {
@@ -1718,7 +1723,7 @@ const createDebug = (ns) => {
   };
 };
 const shortId = (id) => typeof id === "string" ? id.slice(0, 8) : String(id);
-const debug$5 = createDebug("peer");
+const debug$9 = createDebug("peer");
 const PING_PAYLOAD_SIZE = 8;
 const LATENCY_REFRESH = 3e4;
 const HANDSHAKE_TIMEOUT = 15e3;
@@ -1788,7 +1793,7 @@ class PeerHandle extends Emitter {
     this._heldFrames = null;
     this._handshakeTimer = unrefTimer(setTimeout(() => {
       if (this.ready || this.closed) return;
-      debug$5("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
+      debug$9("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
       this._close("timeout");
     }, HANDSHAKE_TIMEOUT));
     if (core._handles) core._handles.add(this);
@@ -2144,7 +2149,7 @@ class PeerHandle extends Emitter {
     const expected = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(remote, local));
     if (this.closed) return;
     if (!safeEqual(proof, expected)) {
-      debug$5("peer %s falhou na autenticação", shortId(this.id));
+      debug$9("peer %s falhou na autenticação", shortId(this.id));
       const err = new PeerlinkError("AUTH_FAILED", "Peer failed to prove the shared secret");
       err.peerId = this.id;
       this.core.emit("error", err);
@@ -2192,7 +2197,7 @@ class PeerHandle extends Emitter {
     this._handshakeTimer = null;
     this.ready = true;
     this.core.peers.set(this.id, this);
-    debug$5("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
+    debug$9("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
     this._startHeartbeat();
     this.core.emit("peerconnect", this);
     if (swarm && typeof swarm.onPeerConnect === "function") swarm.onPeerConnect(this);
@@ -2209,7 +2214,7 @@ class PeerHandle extends Emitter {
       if (this.closed) return;
       const silent = now() - this.lastSeen;
       if (silent > timeout) {
-        debug$5("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
+        debug$9("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
         this._close("timeout");
         return;
       }
@@ -2247,6 +2252,14 @@ class PeerHandle extends Emitter {
     if (!Number.isFinite(rtt) || rtt < 0 || rtt > 10 * 60 * 1e3) return;
     this.latency = Math.round(rtt);
     this._lastPong = now();
+  }
+  // Há transferência em andamento (mensagem de vários frames, arquivo, stream
+  // ou mídia)? Usado para não fechar uma conexão no meio de uma transferência.
+  isBusy() {
+    if (this.closed) return false;
+    const m = this.msg, s = this.streams;
+    const localStreams = this.peer && Array.isArray(this.peer.streams) ? this.peer.streams.length : 0;
+    return m.inFlight.size > 0 || m.recvBuffers.size > 0 || this.files.transfers.size > 0 || s.streams.size > 0 || s.writers.size > 0 || s.closing.size > 0 || this.media.activeStreams.size > 0 || localStreams > 0;
   }
   isAlive() {
     if (this.closed || !this.peer.connected) return false;
@@ -2291,6 +2304,8 @@ class PeerHandle extends Emitter {
       }
     } else if (frame.type === TYPES.PONG) {
       this._onPong(frame.payload);
+    } else if (frame.type === TYPES.RELAY) {
+      if (this.core._relayMsg) this.core._relayMsg.receiveFromPeer(this, frame.payload);
     } else if (frame.type === TYPES.RENEGOTIATE) {
       let signalData;
       try {
@@ -2329,7 +2344,7 @@ class PeerHandle extends Emitter {
       this.core.peers.delete(this.id);
       removed = true;
     }
-    if (this.ready) debug$5("peer %s fechado", shortId(this.id));
+    if (this.ready) debug$9("peer %s fechado", shortId(this.id));
     this.flow.destroy();
     this.msg.destroy();
     this.files.destroy();
@@ -2348,7 +2363,7 @@ class PeerHandle extends Emitter {
     }
   }
 }
-const debug$4 = createDebug("tracker");
+const debug$8 = createDebug("tracker");
 const trackerError = (err) => {
   if (err instanceof PeerlinkError) return err;
   const e = new PeerlinkError("TRACKER_FAILED", err && err.message ? err.message : String(err));
@@ -2383,18 +2398,18 @@ function createTrackerClient(core, infoHashHex, peerIdHex, swarm) {
 }
 function attachTrackerEvents(core, client, swarm = core._room) {
   client.on("error", (err) => {
-    debug$4("erro: %s", err && err.message);
+    debug$8("erro: %s", err && err.message);
     core.emit("error", trackerError(err));
   });
   client.on("warning", (err) => {
-    debug$4("aviso: %s", err && err.message);
+    debug$8("aviso: %s", err && err.message);
     core.emit("trackerwarning", trackerError(err));
   });
   const connected = /* @__PURE__ */ new Set();
   const isRoom = !swarm || swarm.mode === "room";
   client.on("update", (data) => {
     if (!data || !data.announce) return;
-    debug$4("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
+    debug$8("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
     if (swarm) swarm.recordCount(data.announce, data.complete, data.incomplete);
     if (!isRoom) return;
     if (connected.has(data.announce)) return;
@@ -2403,7 +2418,7 @@ function attachTrackerEvents(core, client, swarm = core._room) {
   });
   client.on("trackerdisconnect", (url) => {
     if (!connected.delete(url)) return;
-    debug$4("desconectado de %s", url);
+    debug$8("desconectado de %s", url);
     core.emit("trackerdisconnect", url);
   });
   if (isRoom && typeof client.destroy === "function") {
@@ -2418,22 +2433,22 @@ function attachTrackerEvents(core, client, swarm = core._room) {
   client.on("peer", (webrtcPeer) => {
     const dialing = !!swarm && swarm.mode === "dial";
     if (dialing && !webrtcPeer.initiator) {
-      debug$4("oferta de %s no endereço discado, descartando", shortId(webrtcPeer.id));
+      debug$8("oferta de %s no endereço discado, descartando", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
     const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
     if (existing && existing.isAlive() && !dialing) {
       if (swarm && existing._swarm !== swarm) swarm.noteMember(webrtcPeer.id);
-      debug$4("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
+      debug$8("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
-    debug$4("novo peer %s", shortId(webrtcPeer.id));
+    debug$8("novo peer %s", shortId(webrtcPeer.id));
     new core.PeerHandle(core, webrtcPeer, swarm);
   });
 }
-const debug$3 = createDebug("swarm");
+const debug$7 = createDebug("swarm");
 const ANNOUNCE_MIN_DELAY = 2e3;
 const ANNOUNCE_MAX_DELAY = 3e4;
 const MAX_OFFERS = 5;
@@ -2480,7 +2495,7 @@ class Swarm {
     this.stop();
     this.infoHash = infoHash;
     this._offeredAt = -Infinity;
-    debug$3("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
+    debug$7("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
     this.client = createTrackerClient(this.core, infoHash, this.core.id, this);
     this.kickAnnounce();
     return this.client;
@@ -2524,7 +2539,7 @@ class Swarm {
     this.announceTimer = unrefTimer(setTimeout(() => {
       this.announceTimer = null;
       if (!this._active() || this.connectedCount() > 0) return;
-      debug$3("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
+      debug$7("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
       try {
         this.client.update();
       } catch (e) {
@@ -2547,7 +2562,7 @@ class Swarm {
     this.reannounceTimer = unrefTimer(setTimeout(() => {
       this.reannounceTimer = null;
       if (!this._active()) return;
-      debug$3("peer perdido, re-anunciando");
+      debug$7("peer perdido, re-anunciando");
       try {
         this.client.update();
       } catch (e) {
@@ -2617,7 +2632,7 @@ class Swarm {
   }
   announceOpts() {
     const numwant = this.offersWanted();
-    debug$3("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
+    debug$7("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
     return { numwant };
   }
   // Anuncia agora. force: com o máximo de ofertas, ignorando targetPeers e a
@@ -2651,8 +2666,8 @@ function nextListenChange(timeMs, period, skew) {
   const candidates = [e * period + skew, (e + 1) * period - skew, (e + 1) * period + skew];
   return Math.min(...candidates.filter((t) => t > timeMs));
 }
-const generateSecret = (randomBytes = null) => randomHex(32, randomBytes);
-const debug$2 = createDebug("dial");
+const generateSecret = (randomBytes2 = null) => randomHex(32, randomBytes2);
+const debug$6 = createDebug("dial");
 const DEFAULT_DIAL_TIMEOUT = 3e4;
 class DialAttempt {
   constructor(core, { secret, expectId = null, onEnd = null }) {
@@ -2686,7 +2701,7 @@ class DialAttempt {
       if (this._matches(peer)) this._finish(peer);
     };
     this.swarm = swarm;
-    debug$2("discando (época %d)%s", epoch, this.expectId ? " para " + shortId(this.expectId) : "");
+    debug$6("discando (época %d)%s", epoch, this.expectId ? " para " + shortId(this.expectId) : "");
     swarm.start(infoHash);
     this._rotateTimer = unrefTimer(setTimeout(
       () => this._join().catch((err) => this.fail(err)),
@@ -2701,12 +2716,12 @@ class DialAttempt {
   // conhece o segredo) é descartado e a tentativa continua.
   _accept(peer) {
     if (this._matches(peer)) return true;
-    debug$2("respondeu %s, esperado %s: descartando", shortId(peer.id), shortId(this.expectId));
+    debug$6("respondeu %s, esperado %s: descartando", shortId(peer.id), shortId(this.expectId));
     return false;
   }
   _finish(peer) {
     if (this.done) return;
-    debug$2("conectado a %s", shortId(peer.id));
+    debug$6("conectado a %s", shortId(peer.id));
     this._settle((w) => w.resolve(peer));
   }
   fail(err) {
@@ -2755,7 +2770,7 @@ class DialAttempt {
     if (this._onEnd) this._onEnd(this);
   }
 }
-const debug$1 = createDebug("tracker");
+const debug$5 = createDebug("tracker");
 const DEFAULT_TRACKER_RECONNECT = Object.freeze({ min: 1e3, max: 3e4, timeout: 15e3 });
 function reconnectDelay(retries, min, max, rand = Math.random) {
   const base = Math.min(max, min * 2 ** Math.min(retries, 30));
@@ -2835,7 +2850,7 @@ function probeUrl(url, now2) {
   if (!pick) return false;
   const { timeout } = pick._peerlink.owner.config;
   if (!timeout || now2 - lastData <= TRACKER_ANNOUNCE_INTERVAL + timeout) return false;
-  debug$1("%s calado há %d ms: anúncio de teste", url, now2 - lastData);
+  debug$5("%s calado há %d ms: anúncio de teste", url, now2 - lastData);
   try {
     pick.announce({ ...pick.client._defaultAnnounceOpts(), numwant: 0 });
   } catch (e) {
@@ -2856,7 +2871,7 @@ function otherOnSocket(t, socket) {
 function wakeAll(why) {
   const now2 = Date.now();
   if (why !== "online" && now2 - lastWake < WAKE_MIN_INTERVAL) {
-    debug$1("%s: último wake há %d ms, ignorado", why, now2 - lastWake);
+    debug$5("%s: último wake há %d ms, ignorado", why, now2 - lastWake);
     return;
   }
   lastWake = now2;
@@ -2872,7 +2887,7 @@ function wakeAll(why) {
   }
   let probed = 0;
   for (const url of [...byUrl.keys()]) if (probeUrl(url, now2)) probed++;
-  debug$1("%s: %d tracker(s) caído(s) religado(s), %d URL(s) testada(s)", why, reopened, probed);
+  debug$5("%s: %d tracker(s) caído(s) religado(s), %d URL(s) testada(s)", why, reopened, probed);
 }
 class TrackerSockets {
   constructor(core) {
@@ -2889,7 +2904,7 @@ class TrackerSockets {
     for (const t of list) {
       if (!isWebSocketTracker(t) || t._peerlink) continue;
       if (!hasInternals(t)) {
-        debug$1("internos do bittorrent-tracker mudaram: %s fica com a reconexão original", t.announceUrl);
+        debug$5("internos do bittorrent-tracker mudaram: %s fica com a reconexão original", t.announceUrl);
         continue;
       }
       this._patch(t, client, swarm);
@@ -2939,7 +2954,7 @@ class TrackerSockets {
         reopened++;
       }
     }
-    debug$1("reconnect(): %d tracker(s) caído(s) religado(s)", reopened);
+    debug$5("reconnect(): %d tracker(s) caído(s) religado(s)", reopened);
     for (const swarm of swarms) {
       if (typeof swarm._active === "function" && !swarm._active()) continue;
       if (this._hasSilentTracker(swarm)) {
@@ -3015,7 +3030,7 @@ class TrackerSockets {
       if (state.released) return;
       const { min, max } = self.config;
       const delay = reconnectDelay(this.retries, min, max);
-      debug$1("reconectando a %s em %d ms (tentativa %d)", url, delay, this.retries + 1);
+      debug$5("reconectando a %s em %d ms (tentativa %d)", url, delay, this.retries + 1);
       this.reconnectTimer = unrefTimer(setTimeout(() => {
         this.reconnectTimer = null;
         if (state.released || !isWaiting(this)) return;
@@ -3054,7 +3069,7 @@ class TrackerSockets {
         const special = opts && (opts.event === "stopped" || opts.event === "completed") || !this.socket || !this.socket.connected;
         const now2 = Date.now();
         if (!special && state.minInterval && state.announcedOn === this.socket && now2 - state.lastAnnounce < state.minInterval) {
-          debug$1("%s: anúncio adiado (min interval de %d ms)", url, state.minInterval);
+          debug$5("%s: anúncio adiado (min interval de %d ms)", url, state.minInterval);
           return;
         }
         if (!special) {
@@ -3073,7 +3088,7 @@ class TrackerSockets {
       orig.connect.call(this);
       if (wasDown) this.retries = retries;
       if (!wasDown || state.released) return;
-      debug$1("reconectado a %s", url);
+      debug$5("reconectado a %s", url);
       for (const other of [...byUrl.get(url) || []]) {
         if (other !== this && isWaiting(other)) reopen(other, Math.max(other.retries, this.retries));
       }
@@ -3103,7 +3118,7 @@ class TrackerSockets {
       const s = this.socket;
       const gone = () => state.released || this.destroyed || this.socket !== s || !s;
       const kill = () => {
-        debug$1("%s não respondeu em %d ms: fechando o socket", url, timeout);
+        debug$5("%s não respondeu em %d ms: fechando o socket", url, timeout);
         client.emit("warning", new Error(`Tracker did not respond in ${timeout} ms: ${url}`));
         try {
           s.destroy();
@@ -3115,7 +3130,7 @@ class TrackerSockets {
         if (gone()) return;
         const other = otherOnSocket(this, s);
         if (!other) return kill();
-        debug$1("%s não respondeu a este swarm em %d ms: confirmando o socket por outro swarm", url, timeout);
+        debug$5("%s não respondeu a este swarm em %d ms: confirmando o socket por outro swarm", url, timeout);
         state.probe = unrefTimer(setTimeout(() => {
           state.probe = null;
           if (!gone()) kill();
@@ -3126,6 +3141,1132 @@ class TrackerSockets {
         }
       }, timeout));
     };
+  }
+}
+const RELAY_PROTOCOL_VERSION = 1;
+const FRAME = { PUB: 1, TO: 2, SIGNAL: 3 };
+const FRAME_NAMES = { [FRAME.PUB]: "pub", [FRAME.TO]: "to", [FRAME.SIGNAL]: "signal" };
+const ID_BYTES = 20;
+const TOPIC_BYTES = 16;
+const ROOM_TOPIC = "";
+const TS_BYTES = 8;
+const NONCE_BYTES = 12;
+const TAG_BYTES$1 = 16;
+const TEXT_HEADER_BYTES = ID_BYTES + TS_BYTES + TOPIC_BYTES + 1;
+const FORMAT = { STRING: 0, JSON: 1, BYTES: 2 };
+const FORMAT_NAMES = { [FORMAT.STRING]: "string", [FORMAT.JSON]: "json", [FORMAT.BYTES]: "bytes" };
+const MAX_MESSAGE_SIZE = 15 * 1024;
+const HEX_RE = /^[0-9a-f]*$/;
+const isHexId = (s, bytes) => typeof s === "string" && s.length === bytes * 2 && HEX_RE.test(s);
+function hexToBytes(hex) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0 || !HEX_RE.test(hex)) {
+    throw new TypeError("Invalid hex string");
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function bytesToHex(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, "0");
+  return s;
+}
+const malformed = (msg) => new PeerlinkError("PROTOCOL", `Malformed relay frame: ${msg}`);
+const idBytes = (hex, what) => {
+  if (!isHexId(hex, ID_BYTES)) throw new TypeError(`${what} must be ${ID_BYTES * 2} lowercase hex characters`);
+  return hexToBytes(hex);
+};
+const topicBytes = (hex) => {
+  if (hex === ROOM_TOPIC) return new Uint8Array(TOPIC_BYTES);
+  if (!isHexId(hex, TOPIC_BYTES)) throw new TypeError(`topic must be '' or ${TOPIC_BYTES * 2} lowercase hex characters`);
+  return hexToBytes(hex);
+};
+const isZero = (u8) => u8.every((b) => b === 0);
+const topicHex = (u8) => isZero(u8) ? ROOM_TOPIC : bytesToHex(u8);
+const toU8 = (data) => {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  throw new TypeError("Frame must be binary");
+};
+const join = (parts) => {
+  let n = 0;
+  for (const p of parts) n += p.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+};
+const checkType = (type) => {
+  if (!FRAME_NAMES[type]) throw new TypeError(`Unknown relay frame type: ${type}`);
+};
+function encodeClientFrame({ type, topic, to, data }) {
+  checkType(type);
+  const target = type === FRAME.PUB ? topicBytes(topic) : idBytes(to, "to");
+  return join([Uint8Array.of(type), target, toU8(data)]);
+}
+function encodeServerFrame({ type, from, topic, data }) {
+  checkType(type);
+  const parts = [Uint8Array.of(type), idBytes(from, "from")];
+  if (type === FRAME.PUB) parts.push(topicBytes(topic));
+  parts.push(toU8(data));
+  return join(parts);
+}
+function decodeServerFrame(buf) {
+  const u8 = toU8(buf);
+  if (u8.length < 1) throw malformed("empty");
+  const type = u8[0];
+  if (!FRAME_NAMES[type]) throw malformed(`unknown type ${type}`);
+  const head = 1 + ID_BYTES + (type === FRAME.PUB ? TOPIC_BYTES : 0);
+  if (u8.length < head) throw malformed("header too short");
+  const from = bytesToHex(u8.subarray(1, 1 + ID_BYTES));
+  const data = u8.subarray(head);
+  return type === FRAME.PUB ? { type, from, topic: topicHex(u8.subarray(1 + ID_BYTES, head)), data } : { type, from, data };
+}
+function encodePayload(data) {
+  if (typeof data === "string") return { format: FORMAT.STRING, bytes: new TextEncoder().encode(data) };
+  if (data instanceof Uint8Array) return { format: FORMAT.BYTES, bytes: data };
+  const json = JSON.stringify(data);
+  if (json === void 0) throw new TypeError("Payload is not serializable");
+  return { format: FORMAT.JSON, bytes: new TextEncoder().encode(json) };
+}
+function decodePayload(format, bytes) {
+  switch (format) {
+    case FORMAT.STRING:
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    case FORMAT.JSON:
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    case FORMAT.BYTES:
+      return bytes.slice();
+    default:
+      throw malformed(`unknown payload format ${format}`);
+  }
+}
+function encodeText({ from, ts, topic = ROOM_TOPIC, format, payload }) {
+  if (!Number.isSafeInteger(ts) || ts < 0) throw new TypeError("ts must be a non-negative safe integer");
+  if (!(format in FORMAT_NAMES)) throw new TypeError(`Unknown payload format: ${format}`);
+  const head = new Uint8Array(TEXT_HEADER_BYTES);
+  head.set(idBytes(from, "from"), 0);
+  new DataView(head.buffer).setBigUint64(ID_BYTES, BigInt(ts));
+  head.set(topicBytes(topic), ID_BYTES + TS_BYTES);
+  head[TEXT_HEADER_BYTES - 1] = format;
+  return join([head, toU8(payload)]);
+}
+function decodeText(buf) {
+  const u8 = toU8(buf);
+  if (u8.length < TEXT_HEADER_BYTES) throw malformed("text too short");
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const ts = dv.getBigUint64(ID_BYTES);
+  if (ts > BigInt(Number.MAX_SAFE_INTEGER)) throw malformed("ts out of range");
+  const format = u8[TEXT_HEADER_BYTES - 1];
+  if (!(format in FORMAT_NAMES)) throw malformed(`unknown payload format ${format}`);
+  return {
+    from: bytesToHex(u8.subarray(0, ID_BYTES)),
+    ts: Number(ts),
+    topic: topicHex(u8.subarray(ID_BYTES + TS_BYTES, ID_BYTES + TS_BYTES + TOPIC_BYTES)),
+    format,
+    payload: u8.subarray(TEXT_HEADER_BYTES)
+  };
+}
+function relayAad(room, type) {
+  checkType(type);
+  return join([idBytes(room, "room"), Uint8Array.of(type)]);
+}
+const debug$4 = createDebug("relay");
+const DEFAULT_RELAY = Object.freeze({
+  fallback: "none",
+  acceptConnections: true,
+  maxMessageSize: MAX_MESSAGE_SIZE,
+  replayWindow: 6e4,
+  seenTtl: 18e4,
+  reconnect: Object.freeze({ min: 1e3, max: 3e4 })
+});
+const RELAY_JOIN_TIMEOUT = 1e4;
+const RELAY_PING_INTERVAL = 25e3;
+const RELAY_PING_TIMEOUT = 1e4;
+function relayReconnectDelay(failures, min, max, rand = Math.random) {
+  if (failures <= 0) return Math.round(rand() * min);
+  const cap = Math.min(max, min * 2 ** Math.min(failures, 30));
+  return Math.round(min + rand() * (cap - min));
+}
+const relayError = (message, cause) => {
+  const err = new PeerlinkError("RELAY_FAILED", message);
+  if (cause) err.cause = cause;
+  return err;
+};
+class RelayClient {
+  constructor(core, opts) {
+    this.core = core;
+    this.opts = opts;
+    this.urls = opts.urls.slice();
+    this.urlIndex = 0;
+    this.state = "idle";
+    this.ws = null;
+    this.url = null;
+    this.room = null;
+    this.failures = 0;
+    this.token = core.randomHex(32);
+    this._retryTimer = null;
+    this._joinTimer = null;
+    this._pingTimer = null;
+    this._pongTimer = null;
+    this._joinedWaiters = [];
+    this._joinedAt = 0;
+    this.pingInterval = RELAY_PING_INTERVAL;
+    this.pingTimeout = RELAY_PING_TIMEOUT;
+    this.joinTimeout = RELAY_JOIN_TIMEOUT;
+    this.rand = Math.random;
+    this.onFrame = null;
+    this.onUp = null;
+    this.onDown = null;
+    this.onServerError = null;
+    this.onJoined = null;
+    this._onOnline = () => this._wake("online");
+    this._onVisibility = () => {
+      if (globalThis.document && globalThis.document.visibilityState === "visible") this._wake("visible");
+    };
+  }
+  get active() {
+    return this.room !== null;
+  }
+  get connected() {
+    return this.state === "joined";
+  }
+  // Entra (ou troca para) a sala `room`. Resolve quando estiver na sala; não
+  // rejeita (falhas viram 'relaywarning' e a reconexão continua).
+  start(room) {
+    const changed = this.room !== room;
+    const wasActive = this.active;
+    this.room = room;
+    if (!wasActive) this._watchGlobal(true);
+    if (this.state === "joined" || this.state === "joining") {
+      if (changed) {
+        if (this.state === "joined") this._emitDisconnect();
+        this._sendJoin();
+      }
+    } else if (this.state === "connecting") ;
+    else {
+      this._clearRetry();
+      this._connect();
+    }
+    return this.whenJoined();
+  }
+  whenJoined() {
+    if (this.state === "joined") return Promise.resolve();
+    return new Promise((resolve) => this._joinedWaiters.push(resolve));
+  }
+  // Sai da sala e fecha o socket. Sem reconexão até o próximo start().
+  stop() {
+    if (!this.active && this.state === "idle") return;
+    const wasJoined = this.state === "joined";
+    this.room = null;
+    this._watchGlobal(false);
+    this._clearRetry();
+    if (wasJoined) this.sendJson({ type: "leave" });
+    this._closeSocket();
+    this.state = "idle";
+    this.failures = 0;
+    if (wasJoined) this._emitDisconnect();
+    this._resolveWaiters();
+  }
+  // Reconecta agora, zerando o backoff, se está esperando. Conectado, confere
+  // o socket com um ping. Sem efeito parado.
+  reconnect() {
+    if (!this.active) return;
+    if (this.state === "waiting") {
+      this._clearRetry();
+      this.failures = 0;
+      this._connect();
+    } else if (this.state === "joined") {
+      this._probe();
+    }
+  }
+  sendJson(obj) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(JSON.stringify(obj));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  // Frame binário (pub, to, signal). Só com a sala aberta.
+  sendBinary(u8) {
+    if (this.state !== "joined") return false;
+    try {
+      this.ws.send(u8);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  get bufferedAmount() {
+    return this.ws ? this.ws.bufferedAmount || 0 : 0;
+  }
+  // ---- internos ----
+  _WebSocket() {
+    const W = this.core.opts.WebSocket || globalThis.WebSocket;
+    if (typeof W !== "function") throw relayError("No WebSocket implementation available");
+    return W;
+  }
+  _connect() {
+    if (!this.active) return;
+    const url = this.urls[this.urlIndex % this.urls.length];
+    this.url = url;
+    this.state = "connecting";
+    debug$4("conectando a %s", url);
+    let ws;
+    try {
+      ws = new (this._WebSocket())(url);
+    } catch (e) {
+      this._fail(relayError(`Relay connection failed: ${url}`, e));
+      return;
+    }
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+    this._joinTimer = unrefTimer(setTimeout(() => {
+      if (this.ws === ws) this._fail(relayError(`Relay did not answer in ${this.joinTimeout} ms: ${url}`));
+    }, this.joinTimeout));
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this._sendJoin();
+    };
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
+      this._onMessage(ev.data);
+    };
+    ws.onerror = () => {
+    };
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this._onClose(ev && ev.code);
+    };
+  }
+  _sendJoin() {
+    this.state = "joining";
+    this.sendJson({ type: "join", v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token });
+  }
+  _onMessage(data) {
+    this._alive();
+    if (typeof data !== "string") {
+      if (this.state === "joined" && this.onFrame) this.onFrame(new Uint8Array(data));
+      return;
+    }
+    let msg;
+    try {
+      msg = JSON.parse(data);
+    } catch (e) {
+      debug$4("JSON inválido do relay");
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+    switch (msg.type) {
+      case "joined":
+        if (this.state === "joining" && msg.peerId === this.core.id) this._joined();
+        return;
+      case "pong":
+        return;
+      case "erro":
+        if (msg.ref === "join") {
+          this._fail(relayError(`Relay refused to join: ${msg.motivo}`), { keepUrl: msg.motivo !== "versao" });
+        } else if (this.onServerError) {
+          this.onServerError(msg);
+        } else {
+          debug$4("erro do relay: %s (%s)", msg.motivo, msg.ref);
+        }
+        return;
+      default:
+        debug$4("mensagem desconhecida do relay: %s", msg.type);
+    }
+  }
+  _joined() {
+    clearTimeout(this._joinTimer);
+    this._joinTimer = null;
+    this.state = "joined";
+    this.failures = 0;
+    this._joinedAt = Date.now();
+    debug$4("na sala do relay %s", this.url);
+    this._schedulePing();
+    if (this.onJoined) this.onJoined();
+    if (this.onUp) this.onUp();
+    this.core.emit("relayconnect", this.url);
+    this._resolveWaiters();
+  }
+  _resolveWaiters() {
+    const waiters = this._joinedWaiters;
+    this._joinedWaiters = [];
+    for (const w of waiters) w();
+  }
+  // Tentativa que falhou antes ou durante o join. keepUrl: o servidor
+  // respondeu mas recusou por algo passageiro (peer-em-uso, sala-cheia...),
+  // então vale tentar a mesma URL; senão, passa para a próxima.
+  _fail(err, { keepUrl = false } = {}) {
+    debug$4("falha: %s", err.message);
+    this.core.emit("relaywarning", err);
+    this._closeSocket();
+    this.failures++;
+    if (this.onDown) this.onDown();
+    if (!keepUrl) this.urlIndex = (this.urlIndex + 1) % this.urls.length;
+    this._scheduleRetry();
+  }
+  _onClose(code) {
+    const wasJoined = this.state === "joined";
+    const url = this.url;
+    this._closeSocket();
+    if (wasJoined) {
+      debug$4("relay caiu (%s): %s", code, url);
+      this._emitDisconnect(url);
+      this.failures = 0;
+      if (this.onDown) this.onDown();
+      this._scheduleRetry();
+    } else if (this.active) {
+      this._fail(relayError(`Relay connection closed before joining (${code}): ${url}`));
+    }
+  }
+  _scheduleRetry() {
+    if (!this.active) {
+      this.state = "idle";
+      return;
+    }
+    this.state = "waiting";
+    const { min, max } = this.opts.reconnect;
+    const delay = relayReconnectDelay(this.failures, min, max, this.rand);
+    debug$4("nova tentativa em %d ms", delay);
+    this._retryTimer = unrefTimer(setTimeout(() => {
+      this._retryTimer = null;
+      this._connect();
+    }, delay));
+  }
+  _clearRetry() {
+    clearTimeout(this._retryTimer);
+    this._retryTimer = null;
+  }
+  _emitDisconnect(url = this.url) {
+    this.core.emit("relaydisconnect", url);
+  }
+  _closeSocket() {
+    clearTimeout(this._joinTimer);
+    clearTimeout(this._pingTimer);
+    clearTimeout(this._pongTimer);
+    this._joinTimer = this._pingTimer = this._pongTimer = null;
+    const ws = this.ws;
+    this.ws = null;
+    if (!ws) return;
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.onerror = () => {
+    };
+    try {
+      ws.close();
+    } catch (e) {
+    }
+  }
+  // ---- batimento ----
+  // Qualquer coisa recebida prova que o socket vive.
+  _alive() {
+    clearTimeout(this._pongTimer);
+    this._pongTimer = null;
+    if (this.state === "joined") this._schedulePing();
+  }
+  _schedulePing() {
+    clearTimeout(this._pingTimer);
+    this._pingTimer = unrefTimer(setTimeout(() => this._probe(), this.pingInterval));
+  }
+  _probe() {
+    if (this.state !== "joined" || this._pongTimer) return;
+    const ws = this.ws;
+    this.sendJson({ type: "ping" });
+    this._pongTimer = unrefTimer(setTimeout(() => {
+      if (this.ws !== ws) return;
+      debug$4("relay sem resposta ao ping: %s", this.url);
+      this._onClose("ping-timeout");
+    }, this.pingTimeout));
+  }
+  // 'online' ou volta à aba: reconecta agora se está esperando; conectado,
+  // confere o socket (provavelmente morto se a rede mudou).
+  _wake(why) {
+    if (!this.active) return;
+    debug$4("wake (%s)", why);
+    this.reconnect();
+  }
+  _watchGlobal(on) {
+    const g = globalThis;
+    const doc = g.document;
+    const method = on ? "addEventListener" : "removeEventListener";
+    if (typeof g[method] === "function" && doc) g[method]("online", this._onOnline);
+    if (doc && typeof doc[method] === "function") doc[method]("visibilitychange", this._onVisibility);
+  }
+}
+const ROOM_CONTEXT = "peerlink-relay|";
+const TOPIC_CONTEXT = "peerlink-topic|";
+const KEY_CONTEXT = "peerlink-relay-key|";
+const KEY_BYTES = 32;
+const utf8 = (s) => new TextEncoder().encode(s);
+const requireAdapter = (a, fns) => {
+  for (const fn of fns) {
+    if (!a || typeof a[fn] !== "function") throw new TypeError(`relay requires a cryptoAdapter with ${fn}`);
+  }
+};
+async function deriveRelayRoom(adapter, identifier, secret) {
+  if (typeof identifier !== "string" || !identifier) throw new TypeError("identifier required");
+  if (secret) {
+    requireAdapter(adapter, ["hmacSha256"]);
+    return (await adapter.hmacSha256(secret, ROOM_CONTEXT + identifier)).slice(0, 40);
+  }
+  requireAdapter(adapter, ["sha1"]);
+  return adapter.sha1(ROOM_CONTEXT + identifier);
+}
+async function deriveTopicId(adapter, name, secret) {
+  if (typeof name !== "string") throw new TypeError("topic must be a string");
+  if (name === ROOM_TOPIC) return ROOM_TOPIC;
+  let hex;
+  if (secret) {
+    requireAdapter(adapter, ["hmacSha256"]);
+    hex = await adapter.hmacSha256(secret, TOPIC_CONTEXT + name);
+  } else {
+    requireAdapter(adapter, ["sha256"]);
+    hex = await adapter.sha256(utf8(TOPIC_CONTEXT + name));
+  }
+  return hex.slice(0, TOPIC_BYTES * 2);
+}
+const randomBytes = (adapter, n) => {
+  if (adapter && typeof adapter.randomBytes === "function") return adapter.randomBytes(n);
+  const c = globalThis.crypto;
+  if (!c || typeof c.getRandomValues !== "function") throw new Error("crypto.getRandomValues is not available");
+  return c.getRandomValues(new Uint8Array(n));
+};
+async function createRelayCipher(adapter, { identifier, secret, room }) {
+  if (!secret) {
+    return {
+      encrypted: false,
+      seal: async (type, text) => text,
+      open: async (type, data) => data
+    };
+  }
+  requireAdapter(adapter, ["hkdfSha256", "aesGcmKey", "aesGcmSeal", "aesGcmOpen"]);
+  const key = await adapter.aesGcmKey(await adapter.hkdfSha256(secret, KEY_CONTEXT + identifier, KEY_BYTES));
+  const aads = {
+    [FRAME.PUB]: relayAad(room, FRAME.PUB),
+    [FRAME.TO]: relayAad(room, FRAME.TO),
+    [FRAME.SIGNAL]: relayAad(room, FRAME.SIGNAL)
+  };
+  const aadFor = (type) => {
+    const aad = aads[type];
+    if (!aad) throw new TypeError(`Unknown relay frame type: ${type}`);
+    return aad;
+  };
+  return {
+    encrypted: true,
+    seal: async (type, text) => {
+      const nonce = randomBytes(adapter, NONCE_BYTES);
+      const sealed = await adapter.aesGcmSeal(key, nonce, text, aadFor(type));
+      const out = new Uint8Array(NONCE_BYTES + sealed.length);
+      out.set(nonce, 0);
+      out.set(sealed, NONCE_BYTES);
+      return out;
+    },
+    // Lança se a autenticação falhar.
+    open: async (type, data) => {
+      if (data.length < NONCE_BYTES + TAG_BYTES$1) throw new Error("Ciphertext too short");
+      return adapter.aesGcmOpen(key, data.subarray(0, NONCE_BYTES), data.subarray(NONCE_BYTES), aadFor(type));
+    }
+  };
+}
+async function packRelayData(cipher, { type, from, topic = ROOM_TOPIC, payload, ts = Date.now(), maxSize = MAX_MESSAGE_SIZE }) {
+  const { format, bytes } = encodePayload(payload);
+  if (bytes.length > maxSize) {
+    throw new PeerlinkError("TOO_LARGE", `Relay message too large: ${bytes.length} bytes (max ${maxSize})`);
+  }
+  const text = encodeText({ from, ts, topic: type === FRAME.PUB ? topic : ROOM_TOPIC, format, payload: bytes });
+  return cipher.seal(type, text);
+}
+async function unpackRelayData(cipher, { type, from, topic = ROOM_TOPIC, data }) {
+  let text;
+  try {
+    text = await cipher.open(type, data);
+  } catch (e) {
+    throw new PeerlinkError("PROTOCOL", "Relay message failed authentication");
+  }
+  const t = decodeText(text);
+  if (t.from !== from) throw new PeerlinkError("PROTOCOL", "Relay message sender does not match the server");
+  const expectedTopic = type === FRAME.PUB ? topic : ROOM_TOPIC;
+  if (t.topic !== expectedTopic) throw new PeerlinkError("PROTOCOL", "Relay message topic does not match the frame");
+  let payload;
+  try {
+    payload = decodePayload(t.format, t.payload);
+  } catch (e) {
+    throw new PeerlinkError("PROTOCOL", "Relay message payload is invalid");
+  }
+  return { from: t.from, ts: t.ts, topic: t.topic, payload };
+}
+const debug$3 = createDebug("relay");
+const MAX_TOPICS = 64;
+class RelayMessaging {
+  constructor(core, client) {
+    this.core = core;
+    this.client = client;
+    this.topics = /* @__PURE__ */ new Map();
+    this.topicNames = /* @__PURE__ */ new Map();
+    this.onSignal = null;
+    this.onSignalAbsent = null;
+    this._topicIds = /* @__PURE__ */ new Map();
+    this.seen = /* @__PURE__ */ new Map();
+    this._inbound = Promise.resolve();
+    this._outbound = Promise.resolve();
+    this.now = () => Date.now();
+    client.onFrame = (u8) => this._enqueueInbound(u8);
+    client.onServerError = (msg) => this._onServerError(msg);
+    client.onJoined = () => this._resubscribe();
+  }
+  get opts() {
+    return this.core.opts.relay;
+  }
+  // ---- tópicos ----
+  async _topicId(name) {
+    let id = this._topicIds.get(name);
+    if (id === void 0) {
+      id = await deriveTopicId(this.core.opts.cryptoAdapter, name, this.core.opts.secret);
+      this._topicIds.set(name, id);
+    }
+    return id;
+  }
+  subscribe(name) {
+    checkTopicName(name);
+    if (name === ROOM_TOPIC || this.topics.has(name)) return;
+    if (this.topics.size >= MAX_TOPICS) {
+      throw new RangeError(`Too many topics: at most ${MAX_TOPICS} besides the room`);
+    }
+    this.topics.set(name, null);
+    this._topicId(name).then((id) => {
+      if (!this.topics.has(name) || this.topics.get(name) !== null) return;
+      this.topics.set(name, id);
+      this.topicNames.set(id, name);
+      this.client.sendJson({ type: "sub", topics: [id] });
+    }, (err) => {
+      this.topics.delete(name);
+      this.core.emit("relaywarning", relayFailed(`Could not derive topic id: ${err && err.message}`, err));
+    });
+  }
+  unsubscribe(name) {
+    checkTopicName(name);
+    if (!this.topics.has(name)) return;
+    const id = this.topics.get(name);
+    this.topics.delete(name);
+    if (id) {
+      this.topicNames.delete(id);
+      this.client.sendJson({ type: "unsub", topics: [id] });
+    }
+  }
+  // Cada `joined` (primeiro, depois de queda ou troca de sala) reenvia os tópicos.
+  _resubscribe() {
+    const ids = [...this.topics.values()].filter(Boolean);
+    if (ids.length) this.client.sendJson({ type: "sub", topics: ids });
+  }
+  // ---- saída ----
+  broadcast(data, { topic = ROOM_TOPIC } = {}) {
+    checkTopicName(topic);
+    return this._enqueueOutbound(async () => {
+      const topicId = await this._topicId(topic);
+      return this._send(FRAME.PUB, { topic: topicId }, data);
+    });
+  }
+  sendTo(peerId, data) {
+    if (typeof peerId !== "string" || !isHexId(peerId.toLowerCase(), ID_BYTES)) {
+      return Promise.reject(new TypeError("peerId must be 40 hex characters"));
+    }
+    const to = peerId.toLowerCase();
+    return this._enqueueOutbound(() => this._send(FRAME.TO, { to }, data));
+  }
+  // Oferta/resposta de connectTo. Limite do protocolo, e não o relay.maxMessageSize
+  // do app: um SDP sem trickle tem alguns KB.
+  sendSignal(to, payload) {
+    return this._enqueueOutbound(() => this._send(FRAME.SIGNAL, { to }, payload, MAX_MESSAGE_SIZE));
+  }
+  _enqueueOutbound(task) {
+    const run = this._outbound.then(task);
+    this._outbound = run.then(() => {
+    }, () => {
+    });
+    return run;
+  }
+  // Conexões WebRTC que recebem broadcast/sendTo no modo degradado: as da
+  // sala (tracker ou connectTo), vivas e com o frame RELAY (protocolo v4+).
+  _meshPeers() {
+    return [...this.core.peers.values()].filter((p) => (p.source === "room" || p.source === "relay") && p.isAlive() && p.protocolVersion >= RELAY_MIN_VERSION);
+  }
+  _degraded() {
+    const fb = this.core._relayFallback;
+    return !!fb && fb.active && !this.client.connected;
+  }
+  async _send(type, target, payload, maxSize = this.opts.maxMessageSize) {
+    const cipher = this.core._relayCipher;
+    if (!cipher) throw relayFailed("Relay is not connected");
+    if (!this.client.connected) {
+      if (type !== FRAME.SIGNAL && this._degraded()) return this._sendMesh(cipher, type, target, payload, maxSize);
+      throw relayFailed("Relay is not connected");
+    }
+    const data = await packRelayData(cipher, {
+      type,
+      from: this.core.id,
+      topic: target.topic,
+      payload,
+      ts: this.now(),
+      maxSize
+    });
+    if (cipher !== this.core._relayCipher || !this.client.connected) throw relayFailed("Relay is not connected");
+    const frame = encodeClientFrame({ type, topic: target.topic, to: target.to, data });
+    if (!this.client.sendBinary(frame)) throw relayFailed("Relay is not connected");
+  }
+  // Modo degradado (servidor.md, 8): o mesmo `data` cifrado vai num frame RELAY
+  // pelas conexões WebRTC, com o cabeçalho que o servidor montaria. O `from`
+  // é conferido por quem recebe contra o id da conexão.
+  async _sendMesh(cipher, type, target, payload, maxSize) {
+    let peers;
+    if (type === FRAME.TO) {
+      const peer = this._meshPeers().find((p) => p.id === target.to);
+      if (!peer) {
+        const err = new PeerlinkError("UNREACHABLE", `Peer ${shortId(target.to)} is not connected (relay down)`);
+        err.peerId = target.to;
+        throw err;
+      }
+      peers = [peer];
+    } else {
+      peers = this._meshPeers();
+    }
+    const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+    if (cipher !== this.core._relayCipher) throw relayFailed("Relay room changed");
+    const frame = encodeServerFrame({ type, from: this.core.id, topic: target.topic, data });
+    for (const peer of peers) peer.sendRaw(TYPES.RELAY, 0, 0, 0, frame);
+  }
+  // Frame RELAY recebido por uma conexão WebRTC (modo degradado de quem enviou).
+  receiveFromPeer(peer, payload) {
+    if (peer.source !== "room" && peer.source !== "relay") return;
+    let f;
+    try {
+      f = decodeServerFrame(payload);
+    } catch (e) {
+      return;
+    }
+    if (f.type === FRAME.SIGNAL || f.from !== peer.id) return;
+    this._enqueueFrame(f);
+  }
+  // ---- entrada ----
+  _enqueueInbound(u8) {
+    let f;
+    try {
+      f = decodeServerFrame(u8);
+    } catch (e) {
+      debug$3("frame do relay descartado: %s", e && e.message);
+      return;
+    }
+    this._enqueueFrame(f);
+  }
+  _enqueueFrame(f) {
+    this._inbound = this._inbound.then(() => this._receive(f)).catch((err) => {
+      debug$3("mensagem descartada: %s", err && err.message);
+    });
+  }
+  async _receive(f) {
+    const cipher = this.core._relayCipher;
+    if (!cipher) return;
+    let topicName = ROOM_TOPIC;
+    if (f.type === FRAME.PUB && f.topic !== ROOM_TOPIC) {
+      topicName = this.topicNames.get(f.topic);
+      if (topicName === void 0) throw new Error("topic not subscribed");
+    }
+    const id = await this.core.opts.cryptoAdapter.sha256(f.data);
+    const key = f.type + ":" + id;
+    const now2 = this.now();
+    this._pruneSeen(now2);
+    if (this.seen.has(key)) throw new Error("duplicate");
+    const msg = await unpackRelayData(cipher, { type: f.type, from: f.from, topic: f.topic, data: f.data });
+    if (cipher !== this.core._relayCipher) throw new Error("room changed");
+    if (Math.abs(now2 - msg.ts) > this.opts.replayWindow) throw new Error("outside the replay window");
+    if (this.seen.has(key)) throw new Error("duplicate");
+    this.seen.set(key, now2 + this.opts.seenTtl);
+    if (f.type === FRAME.SIGNAL) {
+      if (this.onSignal) this.onSignal(msg.from, msg.payload);
+    } else if (f.type === FRAME.PUB) {
+      this.core.emit("broadcast", { from: msg.from, topic: topicName, data: msg.payload, id });
+    } else {
+      this.core.emit("direct", { from: msg.from, data: msg.payload, id });
+    }
+  }
+  _pruneSeen(now2) {
+    for (const [key, expires] of this.seen) {
+      if (expires > now2) break;
+      this.seen.delete(key);
+    }
+  }
+  // ---- erros do servidor ----
+  _onServerError(msg) {
+    if (msg.motivo === "ausente" && msg.ref === "to") {
+      const err2 = new PeerlinkError("UNREACHABLE", `Peer ${shortId(msg.to)} is not in the relay room`);
+      err2.peerId = typeof msg.to === "string" ? msg.to : null;
+      this.core.emit("relaywarning", err2);
+      return;
+    }
+    if (msg.ref === "signal") {
+      if (msg.motivo === "ausente" && this.onSignalAbsent && typeof msg.to === "string") this.onSignalAbsent(msg.to);
+      return;
+    }
+    const err = relayFailed(`Relay error: ${msg.motivo} (${msg.ref})`);
+    err.motivo = msg.motivo;
+    this.core.emit("relaywarning", err);
+  }
+}
+function checkTopicName(name) {
+  if (typeof name !== "string") throw new TypeError("topic must be a string");
+}
+function relayFailed(message, cause) {
+  const err = new PeerlinkError("RELAY_FAILED", message);
+  if (cause) err.cause = cause;
+  return err;
+}
+const debug$2 = createDebug("relay");
+const DEFAULT_CONNECT_TIMEOUT = 3e4;
+const MAX_PENDING_INBOUND = 16;
+const SID_RE = /^[0-9a-f]{16}$/;
+class RelayConnect {
+  constructor(core, messaging) {
+    this.core = core;
+    this.messaging = messaging;
+    this.attempts = /* @__PURE__ */ new Map();
+    this.pendingInbound = /* @__PURE__ */ new Set();
+    this.createPeer = (opts) => new SimplePeer(opts);
+    const self = this;
+    this.swarm = {
+      mode: "relay",
+      get secret() {
+        return core.opts.secret || null;
+      },
+      members: /* @__PURE__ */ new Set(),
+      noteMember() {
+      },
+      onPeerRemoved() {
+      },
+      acceptPeer: (peer) => self._acceptPeer(peer),
+      onPeerConnect: (peer) => self._onPeerConnect(peer),
+      onDuplicate: (existing) => self._settle(existing.id, (w) => w.resolve(existing))
+    };
+  }
+  // ---- saída ----
+  connectTo(peerId, { timeout = DEFAULT_CONNECT_TIMEOUT, signal = null } = {}) {
+    if (typeof peerId !== "string" || !isHexId(peerId.toLowerCase(), ID_BYTES)) {
+      return Promise.reject(new TypeError("peerId must be 40 hex characters"));
+    }
+    if (timeout !== Infinity && !(Number.isSafeInteger(timeout) && timeout > 0)) {
+      return Promise.reject(new RangeError("timeout must be a positive integer (ms) or Infinity"));
+    }
+    const id = peerId.toLowerCase();
+    if (id === this.core.id) return Promise.reject(new TypeError("Cannot connect to self"));
+    if (signal && signal.aborted) return Promise.reject(new PeerlinkError("ABORTED", "connectTo aborted"));
+    const existing = this.core.peers.get(id);
+    if (existing && existing.isAlive()) return Promise.resolve(existing);
+    if (!this.core._relay.connected) {
+      return Promise.reject(new PeerlinkError("RELAY_FAILED", "Relay is not connected"));
+    }
+    let attempt = this.attempts.get(id);
+    if (!attempt) attempt = this._startAttempt(id);
+    return this._wait(attempt, { timeout, signal });
+  }
+  _startAttempt(id) {
+    const attempt = { id, sid: this.core.randomHex(8), sp: null, handle: null, waiters: /* @__PURE__ */ new Set(), done: false };
+    this.attempts.set(id, attempt);
+    debug$2("connectTo %s", shortId(id));
+    const sp = this._newPeer(true, id, (err) => this._fail(attempt, err));
+    attempt.sp = sp;
+    sp.once("signal", (offer) => {
+      if (attempt.done || attempt.sp !== sp) return;
+      this._sendSignal(id, { k: "offer", sid: attempt.sid, sdp: offer }).catch((err) => this._fail(attempt, err));
+    });
+    return attempt;
+  }
+  _wait(attempt, { timeout, signal }) {
+    return new Promise((resolve, reject) => {
+      const w = { resolve, reject, timer: null, signal, onAbort: null };
+      const leave = (err) => {
+        if (!attempt.waiters.delete(w)) return;
+        this._release(w);
+        reject(err);
+        if (attempt.waiters.size === 0) this._abandon(attempt);
+      };
+      if (Number.isFinite(timeout)) {
+        w.timer = unrefTimer(setTimeout(() => leave(new PeerlinkError("TIMEOUT", "connectTo timed out")), timeout));
+      }
+      if (signal) {
+        w.onAbort = () => leave(new PeerlinkError("ABORTED", "connectTo aborted"));
+        signal.addEventListener("abort", w.onAbort, { once: true });
+      }
+      attempt.waiters.add(w);
+    });
+  }
+  _release(w) {
+    clearTimeout(w.timer);
+    if (w.signal && w.onAbort) w.signal.removeEventListener("abort", w.onAbort);
+  }
+  // Ninguém mais espera: desiste da tentativa (fecha o que ainda não conectou).
+  _abandon(attempt) {
+    if (attempt.done) return;
+    attempt.done = true;
+    if (this.attempts.get(attempt.id) === attempt) this.attempts.delete(attempt.id);
+    this._dropPeer(attempt.sp);
+    if (attempt.handle && !attempt.handle.ready) attempt.handle._close("local");
+  }
+  _settle(id, deliver) {
+    const attempt = this.attempts.get(id);
+    if (!attempt || attempt.done) return;
+    attempt.done = true;
+    this.attempts.delete(id);
+    const waiters = [...attempt.waiters];
+    attempt.waiters.clear();
+    for (const w of waiters) {
+      this._release(w);
+      deliver(w);
+    }
+  }
+  _fail(attempt, err) {
+    if (attempt.done) return;
+    debug$2("connectTo %s falhou: %s", shortId(attempt.id), err && err.message);
+    this._dropPeer(attempt.sp);
+    if (attempt.handle && !attempt.handle.ready) attempt.handle._close("connection");
+    this._settle(attempt.id, (w) => w.reject(err));
+  }
+  // ---- entrada (sinalização vinda do relay) ----
+  onSignal(from, msg) {
+    if (!msg || typeof msg !== "object" || typeof msg.sid !== "string" || !SID_RE.test(msg.sid)) return;
+    if (this.core.paused || this.core.destroyed) return;
+    if (msg.k === "offer") this._onOffer(from, msg);
+    else if (msg.k === "answer") this._onAnswer(from, msg);
+    else if (msg.k === "reject") this._onReject(from, msg);
+  }
+  _onOffer(from, msg) {
+    if (!isSdp(msg.sdp, "offer")) return;
+    if (!this.core.opts.relay.acceptConnections) {
+      debug$2("oferta de %s recusada (acceptConnections: false)", shortId(from));
+      this._sendSignal(from, { k: "reject", sid: msg.sid }).catch(() => {
+      });
+      return;
+    }
+    const attempt = this.attempts.get(from);
+    if (attempt && !attempt.handle) {
+      if (this.core.id < from) {
+        debug$2("connectTo simultâneo com %s: fica a nossa oferta", shortId(from));
+        return;
+      }
+      debug$2("connectTo simultâneo com %s: fica a oferta dele", shortId(from));
+      this._dropPeer(attempt.sp);
+      attempt.sp = null;
+    }
+    if (this.pendingInbound.size >= MAX_PENDING_INBOUND) {
+      debug$2("oferta de %s recusada: conexões de entrada demais no handshake", shortId(from));
+      this._sendSignal(from, { k: "reject", sid: msg.sid }).catch(() => {
+      });
+      return;
+    }
+    const sp = this._newPeer(false, from, () => {
+    });
+    sp.once("signal", (answer) => {
+      this._sendSignal(from, { k: "answer", sid: msg.sid, sdp: answer }).catch(() => sp.destroy());
+    });
+    const handle = this._createHandle(sp, from);
+    if (attempt && !attempt.done) attempt.handle = handle;
+    try {
+      sp.signal(msg.sdp);
+    } catch (e) {
+      handle._close("protocol");
+    }
+  }
+  _onAnswer(from, msg) {
+    const attempt = this.attempts.get(from);
+    if (!attempt || attempt.done || attempt.sid !== msg.sid || !attempt.sp || attempt.handle) return;
+    if (!isSdp(msg.sdp, "answer")) return;
+    attempt.handle = this._createHandle(attempt.sp, from);
+    try {
+      attempt.sp.signal(msg.sdp);
+    } catch (e) {
+      this._fail(attempt, new PeerlinkError("PROTOCOL", "Invalid answer from relay peer"));
+    }
+  }
+  _onReject(from, msg) {
+    const attempt = this.attempts.get(from);
+    if (!attempt || attempt.done || attempt.sid !== msg.sid || attempt.handle) return;
+    this._fail(attempt, new PeerlinkError("REJECTED", "Peer does not accept connections over the relay"));
+  }
+  // O servidor respondeu `ausente` a um signal: o alvo não está na sala.
+  onAbsent(peerId) {
+    const attempt = this.attempts.get(peerId);
+    if (!attempt || attempt.handle) return;
+    const err = new PeerlinkError("UNREACHABLE", `Peer ${shortId(peerId)} is not in the relay room`);
+    err.peerId = peerId;
+    this._fail(attempt, err);
+  }
+  // ---- PeerHandle ----
+  _newPeer(initiator, id, onEarlyError) {
+    const sp = this.createPeer({
+      initiator,
+      trickle: false,
+      config: this.core.opts.rtcConfig,
+      wrtc: this.core.opts.wrtc
+    });
+    sp.id = id;
+    const onError = (err) => {
+      onEarlyError(new PeerlinkError("PEER_CLOSED", `WebRTC error: ${err && err.message ? err.message : err}`));
+      try {
+        sp.destroy();
+      } catch (e) {
+      }
+    };
+    sp.once("error", onError);
+    sp._relayEarlyError = onError;
+    return sp;
+  }
+  _dropPeer(sp) {
+    if (!sp) return;
+    try {
+      sp.destroy();
+    } catch (e) {
+    }
+  }
+  _createHandle(sp, expectId) {
+    if (sp._relayEarlyError) {
+      const off = sp.removeListener || sp.off;
+      off.call(sp, "error", sp._relayEarlyError);
+    }
+    const handle = new this.core.PeerHandle(this.core, sp, this.swarm);
+    handle._relayExpect = expectId;
+    this.pendingInbound.add(handle);
+    handle.once("close", () => {
+      this.pendingInbound.delete(handle);
+      this._onHandleClosed(handle);
+    });
+    return handle;
+  }
+  // O id declarado no HELLO tem de ser quem o relay informou.
+  _acceptPeer(peer) {
+    if (peer._relayExpect && peer.id !== peer._relayExpect) {
+      debug$2("HELLO de %s, esperado %s: descartando", shortId(peer.id), shortId(peer._relayExpect));
+      return false;
+    }
+    return true;
+  }
+  _onPeerConnect(peer) {
+    this.pendingInbound.delete(peer);
+    this._settle(peer.id, (w) => w.resolve(peer));
+  }
+  _onHandleClosed(handle) {
+    const id = handle._relayExpect;
+    const attempt = this.attempts.get(id);
+    if (!attempt || attempt.done || attempt.handle !== handle || handle.ready) return;
+    const existing = this.core.peers.get(id);
+    if (existing && existing !== handle && existing.isAlive()) {
+      this._settle(id, (w) => w.resolve(existing));
+      return;
+    }
+    const reason = handle.closeReason;
+    const err = reason === "auth" ? new PeerlinkError("AUTH_FAILED", "Relay peer failed authentication") : new PeerlinkError(reason === "timeout" ? "TIMEOUT" : "PEER_CLOSED", `Connection to ${shortId(id)} failed (${reason})`);
+    this._settle(id, (w) => w.reject(err));
+  }
+  _sendSignal(to, payload) {
+    return this.messaging.sendSignal(to, payload);
+  }
+  // pause()/destroy(): as tentativas falham e as conexões pendentes fecham.
+  failAll(err) {
+    for (const attempt of [...this.attempts.values()]) this._fail(attempt, err);
+  }
+}
+function isSdp(sdp, type) {
+  return !!sdp && typeof sdp === "object" && sdp.type === type && typeof sdp.sdp === "string" && sdp.sdp.length > 0;
+}
+const debug$1 = createDebug("relay");
+const FALLBACK_DELAY_MIN = 5e3;
+const FALLBACK_DELAY_MAX = 15e3;
+const ROOM_CLOSE_DELAY = 3e4;
+class RelayFallback {
+  constructor(core) {
+    this.core = core;
+    this.active = false;
+    this._timer = null;
+    this._closeTimer = null;
+    this.delayMin = FALLBACK_DELAY_MIN;
+    this.delayMax = FALLBACK_DELAY_MAX;
+    this.closeDelay = ROOM_CLOSE_DELAY;
+    this.rand = Math.random;
+  }
+  get enabled() {
+    return this.core.opts.relay.fallback === "room";
+  }
+  // O relay não está na sala (nunca entrou, caiu ou uma tentativa falhou).
+  relayDown() {
+    const core = this.core;
+    if (!this.enabled || this.active || this._timer) return;
+    if (core.paused || core.destroyed || !core._relay.active) return;
+    const delay = Math.round(this.delayMin + this.rand() * (this.delayMax - this.delayMin));
+    debug$1("sem relay: modo degradado em %d ms", delay);
+    this._timer = unrefTimer(setTimeout(() => {
+      this._timer = null;
+      this._enter().catch((err) => debug$1("modo degradado falhou: %s", err && err.message));
+    }, delay));
+  }
+  // O relay entrou na sala: sai do tracker e, depois de closeDelay, fecha as
+  // conexões da sala que não estão transferindo nada.
+  relayUp() {
+    clearTimeout(this._timer);
+    this._timer = null;
+    if (!this.active) return;
+    debug$1("relay de volta: saindo do tracker");
+    this.active = false;
+    this.core._room.stop();
+    this._scheduleClose();
+  }
+  // Troca de sala (setIdentifier) durante o modo degradado: entra na sala nova do tracker.
+  refresh() {
+    if (this.active) this._enter().catch(() => {
+    });
+  }
+  // pause()/destroy(): para tudo (a sala do tracker e as conexões já são
+  // fechadas pelo _leave da instância).
+  stop() {
+    clearTimeout(this._timer);
+    clearTimeout(this._closeTimer);
+    this._timer = this._closeTimer = null;
+    this.active = false;
+  }
+  async _enter() {
+    const core = this.core;
+    if (core._relay.connected || core.paused || core.destroyed || !core._relay.active) return;
+    const identifier = core.opts.identifier;
+    const infoHash = await core._roomInfoHash();
+    if (core._relay.connected || core.paused || core.destroyed || core.opts.identifier !== identifier) return;
+    debug$1("modo degradado: entrando no tracker");
+    this.active = true;
+    clearTimeout(this._closeTimer);
+    this._closeTimer = null;
+    core._room.start(infoHash);
+  }
+  _scheduleClose() {
+    clearTimeout(this._closeTimer);
+    this._closeTimer = unrefTimer(setTimeout(() => {
+      this._closeTimer = null;
+      this._closeIdle();
+    }, this.closeDelay));
+  }
+  _closeIdle() {
+    const core = this.core;
+    if (this.active || core.paused || core.destroyed) return;
+    let busy = 0;
+    for (const peer of [...core.peers.values()]) {
+      if (peer.source !== "room") continue;
+      if (peer.isBusy()) {
+        busy++;
+        continue;
+      }
+      peer.close();
+    }
+    if (busy > 0) this._scheduleClose();
   }
 }
 const debug = createDebug("core");
@@ -3193,6 +4334,47 @@ function validateOptions(o) {
       throw new TypeError("secret requires a cryptoAdapter with hmacSha256");
     }
   }
+  if (o.relay) validateRelayOptions(o.relay, o);
+}
+function validateRelayOptions(r, o) {
+  const posInt = (v) => Number.isSafeInteger(v) && v > 0;
+  if (!Array.isArray(r.urls) || r.urls.length === 0 || !r.urls.every((u) => typeof u === "string" && /^wss?:\/\/./i.test(u))) {
+    throw new TypeError("relay.urls must be a non-empty array of ws:// or wss:// URLs");
+  }
+  if (r.fallback !== "none" && r.fallback !== "room") {
+    throw new TypeError("relay.fallback must be 'none' or 'room'");
+  }
+  if (typeof r.acceptConnections !== "boolean") {
+    throw new TypeError("relay.acceptConnections must be a boolean");
+  }
+  if (!posInt(r.maxMessageSize) || r.maxMessageSize > MAX_MESSAGE_SIZE) {
+    throw new RangeError(`relay.maxMessageSize must be an integer between 1 and ${MAX_MESSAGE_SIZE}`);
+  }
+  if (!posInt(r.replayWindow)) {
+    throw new RangeError("relay.replayWindow must be a positive integer (ms)");
+  }
+  if (!posInt(r.seenTtl) || r.seenTtl < 2 * r.replayWindow) {
+    throw new RangeError("relay.seenTtl must be an integer (ms) of at least 2 × relay.replayWindow");
+  }
+  const rc = r.reconnect;
+  if (!rc || !posInt(rc.min) || !posInt(rc.max) || rc.max < rc.min) {
+    throw new RangeError("relay.reconnect.min and .max must be positive integers (ms), with max >= min");
+  }
+  const a = o.cryptoAdapter;
+  const need = o.secret ? ["hmacSha256", "hkdfSha256", "aesGcmKey", "aesGcmSeal", "aesGcmOpen"] : ["sha1"];
+  for (const fn of need) {
+    if (!a || typeof a[fn] !== "function") throw new TypeError(`relay requires a cryptoAdapter with ${fn}`);
+  }
+}
+function relayOptions(r) {
+  if (r == null || r === false) return null;
+  if (typeof r !== "object") throw new TypeError("relay must be an object { urls, ... }");
+  return {
+    ...DEFAULT_RELAY,
+    ...r,
+    urls: Array.isArray(r.urls) ? r.urls.slice() : r.urls,
+    reconnect: { ...DEFAULT_RELAY.reconnect, ...r.reconnect }
+  };
 }
 let Peerlink$1 = class Peerlink extends Emitter {
   constructor(opts = {}) {
@@ -3228,7 +4410,10 @@ let Peerlink$1 = class Peerlink extends Emitter {
       trackerReconnect: {
         ...DEFAULT_TRACKER_RECONNECT,
         ...opts.trackerReconnect
-      }
+      },
+      // Servidor relay (servidor.md): com ele, a sala é a do relay e o tracker
+      // não é usado para ela.
+      relay: relayOptions(opts.relay)
     };
     validateOptions(this.opts);
     this.id = this.opts.id != null ? this.opts.id.toLowerCase() : this.randomHex(20);
@@ -3245,6 +4430,19 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this.paused = false;
     this.destroyed = false;
     this._trackerSockets = new TrackerSockets(this);
+    this._relay = this.opts.relay ? new RelayClient(this, this.opts.relay) : null;
+    this._relayCipher = null;
+    this._relayMsg = this._relay ? new RelayMessaging(this, this._relay) : null;
+    this._relayConnect = this._relayMsg ? new RelayConnect(this, this._relayMsg) : null;
+    if (this._relayConnect) {
+      this._relayMsg.onSignal = (from, msg) => this._relayConnect.onSignal(from, msg);
+      this._relayMsg.onSignalAbsent = (peerId) => this._relayConnect.onAbsent(peerId);
+    }
+    this._relayFallback = this._relay ? new RelayFallback(this) : null;
+    if (this._relayFallback) {
+      this._relay.onUp = () => this._relayFallback.relayUp();
+      this._relay.onDown = () => this._relayFallback.relayDown();
+    }
     this.onListenerError = (err, evt) => this._reportListenerError(err, evt);
   }
   // Hex aleatório criptográfico (peerId, nonces do handshake).
@@ -3268,8 +4466,13 @@ let Peerlink$1 = class Peerlink extends Emitter {
   setIdentifier(str) {
     if (this.opts.identifier === str) return Promise.resolve();
     this.opts.identifier = str;
-    if (this.client && !this.destroyed) return this.start();
+    const inRoom = this._relay ? this._relay.active : !!this.client;
+    if (inRoom && !this.destroyed) return this.start();
     return Promise.resolve();
+  }
+  // true enquanto há um relay conectado e na sala.
+  get relayConnected() {
+    return !!this._relay && this._relay.connected;
   }
   // Cliente do tracker da sala (null fora dela). Mantido como propriedade da
   // instância por compatibilidade (diagnóstico, testes).
@@ -3286,8 +4489,8 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this.paused = false;
     this._roomWanted = true;
     if (wasPaused && this._listen) this._syncListen();
-    const cryptoAdp = this.opts.cryptoAdapter;
-    const infoHashHex = this.opts.secret ? (await cryptoAdp.hmacSha256(this.opts.secret, "peerlink-room|" + this.opts.identifier)).slice(0, 40) : await cryptoAdp.sha1(this.opts.identifier);
+    if (this._relay) return this._startRelay();
+    const infoHashHex = await this._roomInfoHash();
     if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
     if (this.paused) return;
     this._finishStart();
@@ -3298,6 +4501,37 @@ let Peerlink$1 = class Peerlink extends Emitter {
       client.once("update", () => this._finishStart());
       this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
     });
+  }
+  // start() com relay: entra na sala do relay (o tracker não é usado para a
+  // sala). Resolve quando estiver na sala ou após 1,5 s, como com o tracker;
+  // sem servidor, a reconexão continua e 'relayconnect' avisa quando entrar.
+  async _startRelay() {
+    const { identifier, secret, cryptoAdapter } = this.opts;
+    const room = await deriveRelayRoom(cryptoAdapter, identifier, secret);
+    const cipher = await createRelayCipher(cryptoAdapter, { identifier, secret, room });
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+    if (this.paused) return;
+    if (this.opts.identifier !== identifier) return;
+    this._finishStart();
+    this._relayCipher = cipher;
+    debug("start: relay room %s, urls %o", room.slice(0, 8), this.opts.relay.urls);
+    if (!this._relayPeersWarned) {
+      this._relayPeersWarned = true;
+      debug("aviso: com relay, `peers` lista só as conexões WebRTC abertas (connectTo, listen, dial), não a sala; use broadcast() para falar com a sala");
+    }
+    return new Promise((resolve) => {
+      this._startFinish = resolve;
+      this._relay.start(room).then(() => this._finishStart());
+      if (!this._relay.connected) this._relayFallback.relayDown();
+      this._relayFallback.refresh();
+      this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
+    });
+  }
+  // infoHash da sala no tracker. Com secret, é derivado também do segredo: quem
+  // só conhece o identifier não encontra o swarm, e o tracker não vê o identifier.
+  async _roomInfoHash() {
+    const cryptoAdp = this.opts.cryptoAdapter;
+    return this.opts.secret ? (await cryptoAdp.hmacSha256(this.opts.secret, "peerlink-room|" + this.opts.identifier)).slice(0, 40) : cryptoAdp.sha1(this.opts.identifier);
   }
   _finishStart() {
     clearTimeout(this._startTimer);
@@ -3467,6 +4701,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
     const reason = this.destroyed ? "Instance destroyed" : "Instance paused";
     for (const attempt of [...this._dials.values()]) attempt.fail(new PeerlinkError("PEER_CLOSED", reason));
     this._dials.clear();
+    if (this._relayConnect) this._relayConnect.failAll(new PeerlinkError("PEER_CLOSED", reason));
     const handles = /* @__PURE__ */ new Set([...this._handles, ...this.peers.values()]);
     const closeReason = this.destroyed ? "destroyed" : "paused";
     for (const peer of handles) {
@@ -3479,6 +4714,8 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this._handles.clear();
     this.peers.clear();
     this._room.stop();
+    if (this._relayFallback) this._relayFallback.stop();
+    if (this._relay) this._relay.stop();
     if (this._listen) this._stopListen(this._listen);
   }
   destroy() {
@@ -3496,6 +4733,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
   reconnect() {
     if (this.destroyed || this.paused) return;
     this._trackerSockets.reconnect();
+    if (this._relay) this._relay.reconnect();
   }
   // Pede mais peers ao tracker agora. Resolve com o mapa de peers quando o
   // tracker responder (ou após REQUEST_PEERS_TIMEOUT). As conexões novas
@@ -3521,6 +4759,43 @@ let Peerlink$1 = class Peerlink extends Emitter {
       this._room.kickAnnounce();
     });
   }
+  // --- Relay: mensagens para a sala e para um peer ----------------------------
+  _requireRelay() {
+    if (!this._relayMsg) throw new PeerlinkError("RELAY_FAILED", "The relay option is not set");
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+  }
+  // Envia para a sala (ou para quem assina `topic`). Resolve quando sai para o
+  // servidor, não quando chega. Sem relay conectado: RELAY_FAILED.
+  async broadcast(data, opts) {
+    this._requireRelay();
+    return this._relayMsg.broadcast(data, opts);
+  }
+  // Mensagem pequena para um peer, pelo relay. Resolve no envio; se o peer não
+  // estiver na sala, o servidor avisa depois ('relaywarning' com UNREACHABLE).
+  async sendTo(peerId, data) {
+    this._requireRelay();
+    return this._relayMsg.sendTo(peerId, data);
+  }
+  // Assina um tópico (por nome). Vale até unsubscribe(), inclusive depois de
+  // quedas, pause/resume e troca de sala. A sala inteira ('') é sempre assinada.
+  subscribe(topic) {
+    this._requireRelay();
+    this._relayMsg.subscribe(topic);
+  }
+  unsubscribe(topic) {
+    this._requireRelay();
+    this._relayMsg.unsubscribe(topic);
+  }
+  // Abre uma conexão WebRTC com um peer da sala, sinalizada pelo relay. Com uma
+  // conexão viva a ele (de qualquer origem), resolve com ela. Chamadas para o
+  // mesmo peer compartilham a tentativa. timeout (ms, padrão 30 s; Infinity =
+  // sem limite) → TIMEOUT; signal → ABORTED; peer fora da sala → UNREACHABLE;
+  // peer com acceptConnections: false → REJECTED.
+  async connectTo(peerId, opts) {
+    this._requireRelay();
+    if (this.paused) throw new PeerlinkError("PEER_CLOSED", "Instance paused");
+    return this._relayConnect.connectTo(peerId, opts);
+  }
   send(peer, msg, opts) {
     return peer.msg.send(msg, opts);
   }
@@ -3535,6 +4810,41 @@ let Peerlink$1 = class Peerlink extends Emitter {
     return peer.media.sendMedia(stream, meta);
   }
 };
+const TAG_BYTES = 16;
+function createNodeCryptoAdapter() {
+  return {
+    sha1: async (str) => crypto.createHash("sha1").update(str).digest("hex"),
+    sha256: async (u8) => crypto.createHash("sha256").update(u8).digest("hex"),
+    randomBytes: (n) => new Uint8Array(crypto.randomBytes(n)),
+    hmacSha256: async (key, message) => crypto.createHmac("sha256", key).update(message).digest("hex"),
+    createHash: (algo) => crypto.createHash(algo),
+    // HKDF-SHA256 sem salt; ikm e info são strings. Devolve `length` bytes.
+    hkdfSha256: (ikm, info, length) => new Promise((resolve, reject) => {
+      crypto.hkdf("sha256", Buffer.from(ikm, "utf8"), Buffer.alloc(0), Buffer.from(info, "utf8"), length, (err, out) => {
+        if (err) reject(err);
+        else resolve(new Uint8Array(out));
+      });
+    }),
+    // Chave AES-256-GCM a partir de 32 bytes. O objeto devolvido é opaco.
+    aesGcmKey: async (raw) => ({ raw: Buffer.from(raw) }),
+    // Cifra e devolve cifrado ‖ tag (16 bytes).
+    aesGcmSeal: async (k, nonce, plaintext, aad) => {
+      const c = crypto.createCipheriv("aes-256-gcm", k.raw, nonce, { authTagLength: TAG_BYTES });
+      c.setAAD(aad);
+      const out = Buffer.concat([c.update(plaintext), c.final(), c.getAuthTag()]);
+      return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    },
+    // Decifra cifrado ‖ tag. Lança se a autenticação falhar.
+    aesGcmOpen: async (k, nonce, sealed, aad) => {
+      if (sealed.length < TAG_BYTES) throw new Error("Ciphertext too short");
+      const d = crypto.createDecipheriv("aes-256-gcm", k.raw, nonce, { authTagLength: TAG_BYTES });
+      d.setAuthTag(sealed.subarray(sealed.length - TAG_BYTES));
+      d.setAAD(aad);
+      const out = Buffer.concat([d.update(sealed.subarray(0, sealed.length - TAG_BYTES)), d.final()]);
+      return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    }
+  };
+}
 const activePaths = /* @__PURE__ */ new Set();
 async function syncDir(dir) {
   if (process.platform === "win32") return;
@@ -3666,13 +4976,7 @@ class Peerlink2 extends Peerlink$1 {
         truncate: (p, n) => fsp.truncate(p, n),
         statSync: fs.statSync
       },
-      cryptoAdapter: {
-        sha1: async (str) => crypto.createHash("sha1").update(str).digest("hex"),
-        sha256: async (u8) => crypto.createHash("sha256").update(u8).digest("hex"),
-        randomBytes: (n) => new Uint8Array(crypto.randomBytes(n)),
-        hmacSha256: async (key, message) => crypto.createHmac("sha256", key).update(message).digest("hex"),
-        createHash: (algo) => crypto.createHash(algo)
-      }
+      cryptoAdapter: createNodeCryptoAdapter()
     });
   }
   static generateSecret() {
@@ -3687,8 +4991,19 @@ class Peerlink2 extends Peerlink$1 {
       throw new PeerlinkError("WRTC_MISSING", "PeerlinkError: WRTC_MISSING - Please npm install @roamhq/wrtc");
     }
   }
+  // Relay: usa o WebSocket global (Node 22+) ou o pacote ws (Node 18 a 21).
+  async _loadWebSocket() {
+    if (this.opts.WebSocket || typeof globalThis.WebSocket === "function") return;
+    try {
+      const wsModule = await import("ws");
+      this.opts.WebSocket = wsModule.WebSocket || wsModule.default;
+    } catch (e) {
+      throw new PeerlinkError("RELAY_FAILED", "PeerlinkError: RELAY_FAILED - No WebSocket available; please npm install ws");
+    }
+  }
   async start() {
     await this._loadWrtc();
+    if (this.opts.relay) await this._loadWebSocket();
     await super.start();
   }
   // Quem escuta também recebe conexões: precisa do wrtc.
@@ -3699,6 +5014,10 @@ class Peerlink2 extends Peerlink$1 {
   async dial(opts) {
     await this._loadWrtc();
     return super.dial(opts);
+  }
+  async connectTo(peerId, opts) {
+    await this._loadWrtc();
+    return super.connectTo(peerId, opts);
   }
 }
 export {

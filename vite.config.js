@@ -47,7 +47,7 @@ const localTracker = () => ({
 
 const nodeExternal = (id) =>
   id.startsWith('node:') ||
-  ['bittorrent-tracker', '@noble/hashes', '@roamhq/wrtc'].some(
+  ['bittorrent-tracker', '@noble/hashes', '@noble/ciphers', '@roamhq/wrtc', 'ws', 'simple-peer'].some(
     (dep) => id === dep || id.startsWith(dep + '/')
   );
 

@@ -630,6 +630,17 @@ export default class PeerHandle extends Emitter {
     this._lastPong = now();
   }
 
+  // Há transferência em andamento (mensagem de vários frames, arquivo, stream
+  // ou mídia)? Usado para não fechar uma conexão no meio de uma transferência.
+  isBusy() {
+    if (this.closed) return false;
+    const m = this.msg, s = this.streams;
+    const localStreams = this.peer && Array.isArray(this.peer.streams) ? this.peer.streams.length : 0;
+    return m.inFlight.size > 0 || m.recvBuffers.size > 0 || this.files.transfers.size > 0 ||
+      s.streams.size > 0 || s.writers.size > 0 || s.closing.size > 0 ||
+      this.media.activeStreams.size > 0 || localStreams > 0;
+  }
+
   isAlive() {
     if (this.closed || !this.peer.connected) return false;
     const { heartbeatInterval, heartbeatTimeout } = this.core.opts;
@@ -677,6 +688,8 @@ export default class PeerHandle extends Emitter {
       }
     } else if (frame.type === TYPES.PONG) {
       this._onPong(frame.payload);
+    } else if (frame.type === TYPES.RELAY) {
+      if (this.core._relayMsg) this.core._relayMsg.receiveFromPeer(this, frame.payload);
     } else if (frame.type === TYPES.RENEGOTIATE) {
       let signalData;
       try {

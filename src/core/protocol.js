@@ -7,6 +7,9 @@ export const TYPES = {
   CREDIT: 0x30, ACK: 0x31, ABORT: 0x3F,
   // Heartbeat (canal 0): PING leva um timestamp f64; PONG o devolve igual.
   PING: 0x32, PONG: 0x33, MEDIA_INFO: 0x40, RENEGOTIATE: 0x50,
+  // Mensagem do relay (broadcast/sendTo) no modo degradado: o frame que o
+  // servidor entregaria, levado pela conexão WebRTC (ver relayMessaging.js).
+  RELAY: 0x60,
   // Handshake: os dois lados enviam HELLO; com `secret`, cada um prova o segredo
   // com AUTH (HMAC sobre os nonces e as fingerprints DTLS). O peer de menor id
   // (árbitro) responde HELLO_ACK quando aceita a conexão (deduplicação determinística).
@@ -16,11 +19,14 @@ export const TYPES = {
 // Versão do protocolo de frames, enviada no HELLO (campo v). A v1 (HELLO sem
 // versão) não é compatível: canais por paridade, HELLO_ACK, ACK, PING/PONG.
 // v3 (1.2): retomada de arquivos (oferta "resumable" + offset no FILE_ACCEPT).
+// v4 (2.0): frame RELAY (modo degradado do relay). Só vai para peers v4+.
 // Um peer v3 continua falando v2 com peers v2: a sessão usa a menor versão.
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const MIN_PROTOCOL_VERSION = 2;
 // Menor versão negociada em que o remetente oferece retomada.
 export const RESUME_MIN_VERSION = 3;
+// Menor versão negociada que entende o frame RELAY.
+export const RELAY_MIN_VERSION = 4;
 
 // Strings que precisam ser iguais em todas as versões aceitas (v2..v3) NUNCA
 // derivam de PROTOCOL_VERSION; senão, peers de versões diferentes divergem.

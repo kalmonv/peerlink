@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import crypto from 'node:crypto';
 import PeerlinkCore, { PeerlinkError } from './core/Peerlink.js';
+import { createNodeCryptoAdapter } from './nodeCrypto.js';
 
 export { PeerlinkError };
 
@@ -168,13 +169,7 @@ export default class Peerlink extends PeerlinkCore {
         truncate: (p, n) => fsp.truncate(p, n),
         statSync: fs.statSync
       },
-      cryptoAdapter: {
-        sha1: async (str) => crypto.createHash('sha1').update(str).digest('hex'),
-        sha256: async (u8) => crypto.createHash('sha256').update(u8).digest('hex'),
-        randomBytes: (n) => new Uint8Array(crypto.randomBytes(n)),
-        hmacSha256: async (key, message) => crypto.createHmac('sha256', key).update(message).digest('hex'),
-        createHash: (algo) => crypto.createHash(algo)
-      }
+      cryptoAdapter: createNodeCryptoAdapter()
     });
   }
 
@@ -192,8 +187,20 @@ export default class Peerlink extends PeerlinkCore {
     }
   }
 
+  // Relay: usa o WebSocket global (Node 22+) ou o pacote ws (Node 18 a 21).
+  async _loadWebSocket() {
+    if (this.opts.WebSocket || typeof globalThis.WebSocket === 'function') return;
+    try {
+      const wsModule = await import('ws');
+      this.opts.WebSocket = wsModule.WebSocket || wsModule.default;
+    } catch (e) {
+      throw new PeerlinkError('RELAY_FAILED', 'PeerlinkError: RELAY_FAILED - No WebSocket available; please npm install ws');
+    }
+  }
+
   async start() {
     await this._loadWrtc();
+    if (this.opts.relay) await this._loadWebSocket();
     await super.start();
   }
 
@@ -206,5 +213,10 @@ export default class Peerlink extends PeerlinkCore {
   async dial(opts) {
     await this._loadWrtc();
     return super.dial(opts);
+  }
+
+  async connectTo(peerId, opts) {
+    await this._loadWrtc();
+    return super.connectTo(peerId, opts);
   }
 }

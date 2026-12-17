@@ -8,6 +8,12 @@ import { PeerlinkError } from './errors.js';
 import { MAX_PAYLOAD } from './protocol.js';
 import { createDebug } from './debug.js';
 import TrackerSockets, { DEFAULT_TRACKER_RECONNECT } from './trackerSockets.js';
+import RelayClient, { DEFAULT_RELAY } from './relay.js';
+import RelayMessaging from './relayMessaging.js';
+import RelayConnect from './relayConnect.js';
+import RelayFallback from './relayFallback.js';
+import { deriveRelayRoom, createRelayCipher } from './relayCrypto.js';
+import { MAX_MESSAGE_SIZE as RELAY_MAX_MESSAGE_SIZE } from './relayFrames.js';
 
 export { PeerlinkError };
 
@@ -81,6 +87,51 @@ function validateOptions(o) {
       throw new TypeError('secret requires a cryptoAdapter with hmacSha256');
     }
   }
+  if (o.relay) validateRelayOptions(o.relay, o);
+}
+
+function validateRelayOptions(r, o) {
+  const posInt = (v) => Number.isSafeInteger(v) && v > 0;
+  if (!Array.isArray(r.urls) || r.urls.length === 0 ||
+      !r.urls.every((u) => typeof u === 'string' && /^wss?:\/\/./i.test(u))) {
+    throw new TypeError('relay.urls must be a non-empty array of ws:// or wss:// URLs');
+  }
+  if (r.fallback !== 'none' && r.fallback !== 'room') {
+    throw new TypeError("relay.fallback must be 'none' or 'room'");
+  }
+  if (typeof r.acceptConnections !== 'boolean') {
+    throw new TypeError('relay.acceptConnections must be a boolean');
+  }
+  if (!posInt(r.maxMessageSize) || r.maxMessageSize > RELAY_MAX_MESSAGE_SIZE) {
+    throw new RangeError(`relay.maxMessageSize must be an integer between 1 and ${RELAY_MAX_MESSAGE_SIZE}`);
+  }
+  if (!posInt(r.replayWindow)) {
+    throw new RangeError('relay.replayWindow must be a positive integer (ms)');
+  }
+  if (!posInt(r.seenTtl) || r.seenTtl < 2 * r.replayWindow) {
+    throw new RangeError('relay.seenTtl must be an integer (ms) of at least 2 × relay.replayWindow');
+  }
+  const rc = r.reconnect;
+  if (!rc || !posInt(rc.min) || !posInt(rc.max) || rc.max < rc.min) {
+    throw new RangeError('relay.reconnect.min and .max must be positive integers (ms), with max >= min');
+  }
+  const a = o.cryptoAdapter;
+  const need = o.secret ? ['hmacSha256', 'hkdfSha256', 'aesGcmKey', 'aesGcmSeal', 'aesGcmOpen'] : ['sha1'];
+  for (const fn of need) {
+    if (!a || typeof a[fn] !== 'function') throw new TypeError(`relay requires a cryptoAdapter with ${fn}`);
+  }
+}
+
+// Opção `relay` com os padrões (null sem relay).
+function relayOptions(r) {
+  if (r == null || r === false) return null;
+  if (typeof r !== 'object') throw new TypeError('relay must be an object { urls, ... }');
+  return {
+    ...DEFAULT_RELAY,
+    ...r,
+    urls: Array.isArray(r.urls) ? r.urls.slice() : r.urls,
+    reconnect: { ...DEFAULT_RELAY.reconnect, ...r.reconnect }
+  };
 }
 
 export default class Peerlink extends Emitter {
@@ -108,7 +159,10 @@ export default class Peerlink extends Emitter {
       trackerReconnect: {
         ...DEFAULT_TRACKER_RECONNECT,
         ...opts.trackerReconnect
-      }
+      },
+      // Servidor relay (servidor.md): com ele, a sala é a do relay e o tracker
+      // não é usado para ela.
+      relay: relayOptions(opts.relay)
     };
     validateOptions(this.opts);
 
@@ -138,6 +192,22 @@ export default class Peerlink extends Emitter {
     // Sockets dos trackers: backoff de reconexão, eventos online/visibilitychange
     // e reconnect() (ver trackerSockets.js).
     this._trackerSockets = new TrackerSockets(this);
+    // Cliente do relay (null sem a opção). A sala e a cifra são derivadas no start().
+    this._relay = this.opts.relay ? new RelayClient(this, this.opts.relay) : null;
+    this._relayCipher = null;
+    this._relayMsg = this._relay ? new RelayMessaging(this, this._relay) : null;
+    // connectTo: conexões WebRTC sinalizadas pelo relay.
+    this._relayConnect = this._relayMsg ? new RelayConnect(this, this._relayMsg) : null;
+    if (this._relayConnect) {
+      this._relayMsg.onSignal = (from, msg) => this._relayConnect.onSignal(from, msg);
+      this._relayMsg.onSignalAbsent = (peerId) => this._relayConnect.onAbsent(peerId);
+    }
+    // Modo degradado (relay.fallback: 'room'): sem relay, volta ao tracker.
+    this._relayFallback = this._relay ? new RelayFallback(this) : null;
+    if (this._relayFallback) {
+      this._relay.onUp = () => this._relayFallback.relayUp();
+      this._relay.onDown = () => this._relayFallback.relayDown();
+    }
 
     // Exceções em listeners do usuário (ou handlers async rejeitados) viram
     // 'error' com código LISTENER, em vez de derrubar a conexão que emitiu o evento.
@@ -168,8 +238,14 @@ export default class Peerlink extends Emitter {
   setIdentifier(str) {
     if (this.opts.identifier === str) return Promise.resolve();
     this.opts.identifier = str;
-    if (this.client && !this.destroyed) return this.start();
+    const inRoom = this._relay ? this._relay.active : !!this.client;
+    if (inRoom && !this.destroyed) return this.start();
     return Promise.resolve();
+  }
+
+  // true enquanto há um relay conectado e na sala.
+  get relayConnected() {
+    return !!this._relay && this._relay.connected;
   }
 
   // Cliente do tracker da sala (null fora dela). Mantido como propriedade da
@@ -185,12 +261,8 @@ export default class Peerlink extends Emitter {
     this.paused = false;
     this._roomWanted = true;
     if (wasPaused && this._listen) this._syncListen();
-    const cryptoAdp = this.opts.cryptoAdapter;
-    // Com secret, a sala no tracker é derivada também do segredo: quem só conhece
-    // o identifier não encontra o swarm, e o tracker não vê o identifier.
-    const infoHashHex = this.opts.secret
-      ? (await cryptoAdp.hmacSha256(this.opts.secret, 'peerlink-room|' + this.opts.identifier)).slice(0, 40)
-      : await cryptoAdp.sha1(this.opts.identifier);
+    if (this._relay) return this._startRelay();
+    const infoHashHex = await this._roomInfoHash();
     // destroy() pode ter sido chamado durante o await
     if (this.destroyed) throw new PeerlinkError('PEER_CLOSED', 'Instance destroyed');
     // ...ou pause(): fica pausada, sem entrar na sala
@@ -205,6 +277,44 @@ export default class Peerlink extends Emitter {
       client.once('update', () => this._finishStart());
       this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
     });
+  }
+
+  // start() com relay: entra na sala do relay (o tracker não é usado para a
+  // sala). Resolve quando estiver na sala ou após 1,5 s, como com o tracker;
+  // sem servidor, a reconexão continua e 'relayconnect' avisa quando entrar.
+  async _startRelay() {
+    const { identifier, secret, cryptoAdapter } = this.opts;
+    const room = await deriveRelayRoom(cryptoAdapter, identifier, secret);
+    const cipher = await createRelayCipher(cryptoAdapter, { identifier, secret, room });
+    if (this.destroyed) throw new PeerlinkError('PEER_CLOSED', 'Instance destroyed');
+    if (this.paused) return;
+    // setIdentifier() durante o await: o start() mais recente é quem vale.
+    if (this.opts.identifier !== identifier) return;
+    this._finishStart();
+    this._relayCipher = cipher;
+    debug('start: relay room %s, urls %o', room.slice(0, 8), this.opts.relay.urls);
+    if (!this._relayPeersWarned) {
+      this._relayPeersWarned = true;
+      debug('aviso: com relay, `peers` lista só as conexões WebRTC abertas (connectTo, listen, dial), não a sala; use broadcast() para falar com a sala');
+    }
+    return new Promise((resolve) => {
+      this._startFinish = resolve;
+      this._relay.start(room).then(() => this._finishStart());
+      // Sem relay na sala: o modo degradado (se ligado) entra no tracker depois da espera.
+      if (!this._relay.connected) this._relayFallback.relayDown();
+      // Troca de sala durante o modo degradado: o tracker passa para a sala nova.
+      this._relayFallback.refresh();
+      this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
+    });
+  }
+
+  // infoHash da sala no tracker. Com secret, é derivado também do segredo: quem
+  // só conhece o identifier não encontra o swarm, e o tracker não vê o identifier.
+  async _roomInfoHash() {
+    const cryptoAdp = this.opts.cryptoAdapter;
+    return this.opts.secret
+      ? (await cryptoAdp.hmacSha256(this.opts.secret, 'peerlink-room|' + this.opts.identifier)).slice(0, 40)
+      : cryptoAdp.sha1(this.opts.identifier);
   }
 
   _finishStart() {
@@ -388,6 +498,7 @@ export default class Peerlink extends Emitter {
     const reason = this.destroyed ? 'Instance destroyed' : 'Instance paused';
     for (const attempt of [...this._dials.values()]) attempt.fail(new PeerlinkError('PEER_CLOSED', reason));
     this._dials.clear();
+    if (this._relayConnect) this._relayConnect.failAll(new PeerlinkError('PEER_CLOSED', reason));
 
     // Inclui conexões ainda no handshake, que não estão em `peers`.
     const handles = new Set([...this._handles, ...this.peers.values()]);
@@ -402,6 +513,8 @@ export default class Peerlink extends Emitter {
     this.peers.clear();
 
     this._room.stop();
+    if (this._relayFallback) this._relayFallback.stop();
+    if (this._relay) this._relay.stop();
     // A escuta é desfeita, mas a configuração fica: resume() volta a ouvir.
     if (this._listen) this._stopListen(this._listen);
   }
@@ -422,6 +535,7 @@ export default class Peerlink extends Emitter {
   reconnect() {
     if (this.destroyed || this.paused) return;
     this._trackerSockets.reconnect();
+    if (this._relay) this._relay.reconnect();
   }
 
   // Pede mais peers ao tracker agora. Resolve com o mapa de peers quando o
@@ -444,6 +558,50 @@ export default class Peerlink extends Emitter {
       try { this._room.update({ force: true }); } catch (e) { done(); }
       this._room.kickAnnounce();
     });
+  }
+
+  // --- Relay: mensagens para a sala e para um peer ----------------------------
+
+  _requireRelay() {
+    if (!this._relayMsg) throw new PeerlinkError('RELAY_FAILED', 'The relay option is not set');
+    if (this.destroyed) throw new PeerlinkError('PEER_CLOSED', 'Instance destroyed');
+  }
+
+  // Envia para a sala (ou para quem assina `topic`). Resolve quando sai para o
+  // servidor, não quando chega. Sem relay conectado: RELAY_FAILED.
+  async broadcast(data, opts) {
+    this._requireRelay();
+    return this._relayMsg.broadcast(data, opts);
+  }
+
+  // Mensagem pequena para um peer, pelo relay. Resolve no envio; se o peer não
+  // estiver na sala, o servidor avisa depois ('relaywarning' com UNREACHABLE).
+  async sendTo(peerId, data) {
+    this._requireRelay();
+    return this._relayMsg.sendTo(peerId, data);
+  }
+
+  // Assina um tópico (por nome). Vale até unsubscribe(), inclusive depois de
+  // quedas, pause/resume e troca de sala. A sala inteira ('') é sempre assinada.
+  subscribe(topic) {
+    this._requireRelay();
+    this._relayMsg.subscribe(topic);
+  }
+
+  unsubscribe(topic) {
+    this._requireRelay();
+    this._relayMsg.unsubscribe(topic);
+  }
+
+  // Abre uma conexão WebRTC com um peer da sala, sinalizada pelo relay. Com uma
+  // conexão viva a ele (de qualquer origem), resolve com ela. Chamadas para o
+  // mesmo peer compartilham a tentativa. timeout (ms, padrão 30 s; Infinity =
+  // sem limite) → TIMEOUT; signal → ABORTED; peer fora da sala → UNREACHABLE;
+  // peer com acceptConnections: false → REJECTED.
+  async connectTo(peerId, opts) {
+    this._requireRelay();
+    if (this.paused) throw new PeerlinkError('PEER_CLOSED', 'Instance paused');
+    return this._relayConnect.connectTo(peerId, opts);
   }
 
   send(peer, msg, opts) { return peer.msg.send(msg, opts); }

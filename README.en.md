@@ -9,7 +9,7 @@ Peerlink is a P2P library for **browsers and Node.js**. Peers using the same roo
 - data streams with backpressure;
 - audio and video (in the browser).
 
-You run no server of your own: the tracker only introduces peers, and data goes straight from peer to peer, encrypted with DTLS.
+You run no server of your own: the tracker only introduces peers, and data goes straight from peer to peer, encrypted with DTLS. For large rooms, an optional [relay server](#-relay-server-large-rooms) carries room messages over a single WebSocket connection, and WebRTC is left for files, streams and media.
 
 ---
 
@@ -18,6 +18,7 @@ You run no server of your own: the tracker only introduces peers, and data goes 
 - [How it works](#-how-it-works)
 - [Installation](#-installation)
 - [Quick start](#-quick-start)
+- [Relay server (large rooms)](#-relay-server-large-rooms)
 - [API reference](#-api-reference)
 - [STUN and TURN](#-stun-and-turn)
 - [Limitations](#-limitations)
@@ -324,6 +325,45 @@ await bob.send(peer, 'hi!');
 
 ---
 
+## 📡 Relay server (large rooms)
+
+Without a relay, the room is a full mesh: every peer connects to every other one, which caps a room at a few dozen people. With the `relay` option, each peer keeps **a single WebSocket connection** to a server that forwards room messages, and WebRTC is used only for what needs a direct connection (files, streams, voice and video), opened on demand with `connectTo`.
+
+```javascript
+const p = new Peerlink({
+  identifier: 'my-app/room-1',
+  secret,                                         // recommended: encrypts everything that goes through the server
+  relay: { urls: ['wss://relay.example.com'] },
+});
+
+p.on('broadcast', ({ from, topic, data }) => show(from, data));
+p.on('direct', ({ from, data }) => handleRequest(from, data));
+
+await p.start();                                  // joins the relay room (the tracker is not used)
+p.subscribe('channel:general');                   // topics: only subscribers receive
+
+await p.broadcast({ text: 'hi, room' });          // to the whole room
+await p.broadcast({ typing: true }, { topic: 'channel:general' });
+await p.sendTo(otherPeerId, { request: 'summary' }); // to one peer, no WebRTC connection
+
+const peer = await p.connectTo(otherPeerId);      // direct WebRTC, signaled through the relay
+p.sendFile(peer, file);
+```
+
+- **One copy per send.** The sender produces one copy and each peer receives one, in a single hop. The server does the fan-out.
+- **With `secret`, the server can neither read nor forge anything.** Content and topic names are encrypted (AES-256-GCM, key derived from the secret). Receivers check the sender, topic, type and timestamp (±60 s), and drop replays. The server still sees metadata: who is in the room, when, message sizes and who opens direct connections with whom.
+- **Fire and forget.** `broadcast` and `sendTo` resolve when the message leaves for the server, with no delivery receipt, and the server stores nothing. Apps that need guarantees recover what was missed themselves. A `sendTo` to someone not in the room produces a `relaywarning` with `UNREACHABLE`.
+- **Order.** Between one sender and one receiver, messages arrive in the order they were sent.
+- **Automatic reconnection**, with a randomized wait (the whole room does not come back at the same instant when the server restarts) and zombie-socket detection. Subscribed topics survive drops, `pause`/`resume` and room changes.
+- **`connectTo`** opens a WebRTC connection to a specific peer (`peer.source === 'relay'`), with the usual handshake and `secret` proof. If both sides call it at the same time, a single connection remains. With `acceptConnections: false`, the peer refuses (`REJECTED`).
+- **Without a server:** by default (`fallback: 'none'`), Peerlink only keeps reconnecting, and `broadcast` rejects with `RELAY_FAILED`. With `fallback: 'room'`, after 5 to 15 s without the relay the room falls back to the tracker (full mesh) and `broadcast`/`sendTo` go over WebRTC connections. Use `'room'` only if the app's rooms are small: in a large room, everyone would hit the tracker at once.
+
+> **⚠️ Turning on the relay is a migration of the whole app.** While the relay is up, the instance does not join the tracker, and the relay room has a different hash. Clients with and without the relay in the same room **do not see each other**, with no error. And `peers` lists only open WebRTC connections (`connectTo`, `listen`, `dial` and degraded mode), not the room: to talk to the room, use `broadcast`. The relay has no room roster; presence is up to the app.
+
+The server protocol (frames, limits, security) is described in [`servidor.md`](servidor.md) (Portuguese), and the reference server lives in [`servidor/`](servidor).
+
+---
+
 ## 📖 API reference
 
 Full typings are in [`types/index.d.ts`](types/index.d.ts). Events are typed in `on`/`once`/`off`.
@@ -353,6 +393,14 @@ Full typings are in [`types/index.d.ts`](types/index.d.ts). Events are typed in 
 | `fileOptions.maxBlobSize` | `536870912` (512 MiB) | Largest file `incoming.blob()` gathers in memory (above: `TOO_LARGE`). `Infinity` disables it. |
 | `trackerReconnect.min` | `1000` | Wait (ms) before reconnecting to a tracker that went down. Doubles on each failure; the actual wait is drawn between half and the full value. |
 | `trackerReconnect.max` | `30000` | Cap on the wait between attempts, even during a long outage. |
+| `relay.urls` | — | WebSocket URLs of the [relay server](#-relay-server-large-rooms), in order: one at a time, moving to the next on failure. Without the `relay` option, nothing changes. |
+| `relay.fallback` | `'none'` | Without a relay: `'none'` only reconnects; `'room'` falls back to the tracker after 5 to 15 s (small rooms only). |
+| `relay.acceptConnections` | `true` | Accept `connectTo` from other peers (`false` → `REJECTED`). |
+| `relay.maxMessageSize` | `15360` | Largest `broadcast`/`sendTo` payload, in bytes (above it: `TOO_LARGE`). |
+| `relay.replayWindow` | `60000` | Accepted window (ms) for message timestamps. |
+| `relay.seenTtl` | `180000` | Lifetime (ms) of the seen-message cache; at least 2 × `replayWindow`. |
+| `relay.reconnect` | `{ min: 1000, max: 30000 }` | The first attempt after a drop waits a random time between 0 and `min`; later ones, between `min` and a ceiling that doubles up to `max`. |
+| `WebSocket` | global, or `ws` | WebSocket implementation for the relay. On Node 18 to 21, with no global WebSocket, the `ws` package is loaded at `start()`. |
 | `trackerReconnect.timeout` | `15000` | An announce with no answer for this long means the socket is dead (the network dropped without TCP noticing): it is closed and reconnected. If another room (in this or another instance) uses the same tracker, it first sends a confirmation announce, without offers: if that one gets an answer, the socket stays (the tracker only ignored that room). `0` disables it. |
 
 Metadata (for streams, offers and media) is limited to 64 KiB.
@@ -372,16 +420,21 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `setIdentifier(id)` | `Promise<void>` | Switches rooms; if started, re-announces in the new one. Existing connections are kept. |
 | `requestMorePeers()` | `Promise<Map>` | Announces now with the maximum number of offers (ignores `targetPeers` and the tracker's count); resolves on the tracker's answer (or after ~2 s). |
 | `reconnect()` | `void` | Reconnects the trackers that are down right away, resetting their backoff, and announces. Connected trackers are left alone (those silent for longer than `trackerReconnect.timeout` get an announce; with no answer, the socket is recycled). No effect while paused. In Node, call it when the network comes back. In the browser, `online` and coming back to the tab are already handled on their own, once per process for all instances: trackers that are down are reconnected, and each tracker silent for more than ~2 min gets a single probe announce, without offers. Coming back to the tab acts at most once a minute. |
+| `broadcast(data, { topic? })` | `Promise<void>` | Relay: sends to the room, or only to subscribers of `topic`. Resolves when it leaves for the server. Without a relay: `RELAY_FAILED` (or, in degraded mode, over WebRTC connections). |
+| `sendTo(peerId, data)` | `Promise<void>` | Relay: small message to one peer. Resolves on send; if the peer is not in the room, a `relaywarning` with `UNREACHABLE` follows. |
+| `subscribe(topic)` / `unsubscribe(topic)` | `void` | Relay: subscribe to or leave a topic (up to 64). Can be called before `start()`. |
+| `connectTo(peerId, { timeout?, signal? })` | `Promise<PeerHandle>` | Relay: WebRTC connection to a peer in the room (`peer.source === 'relay'`). With a live connection, resolves with it. Rejects with `TIMEOUT` (30 s), `ABORTED`, `UNREACHABLE`, `REJECTED`, `AUTH_FAILED`, `PEER_CLOSED` or `RELAY_FAILED`. |
+| `relayConnected` | `boolean` | `true` while a relay is connected and joined. |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, reply, msg]>` | Message (string, JSON or `Uint8Array`). |
 | `sendFile(peer, source, opts)` | `FileTransfer` | Options: `name`, `mime`, `size`, `hash`, `sha256` (hash declared in the offer), `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | One-way stream to the peer. |
 | `sendMedia(peer, mediaStream, meta)` | `{ stream, stop() }` | Browser only. |
-| `peers` | `Map<id, PeerHandle>` | Connected peers. |
+| `peers` | `Map<id, PeerHandle>` | Connected peers. With the relay, only open WebRTC connections, not the whole room. |
 | `id` | `string` | Our peerId (random per instance). |
 
 **PeerHandle:**
-- Properties: `id`, `source` (`room`, `listen` or `dial`: how the connection arrived), `closeReason` (why it closed; `null` while open), `latency` (RTT in ms), `lastSeen`, `protocolVersion`, `authenticated`, `connection` (the `RTCPeerConnection`, for advanced tweaks; `null` once closed).
-- Methods: `isAlive()`, `close()`, `respond(data, opts)`, `getFingerprints()` (DTLS of both ends), `getStats()`, `getConnectionInfo()` (route in use: `{ type: 'direct' | 'relay', local, remote, protocol, relayProtocol, rtt }`), `addSdpTransform(fn)` (changes the SDP of the next renegotiations, e.g. Opus parameters; returns a function that removes it).
+- Properties: `id`, `source` (`room`, `listen`, `dial` or `relay`: how the connection arrived), `closeReason` (why it closed; `null` while open), `latency` (RTT in ms), `lastSeen`, `protocolVersion`, `authenticated`, `connection` (the `RTCPeerConnection`, for advanced tweaks; `null` once closed).
+- Methods: `isAlive()`, `isBusy()` (a message, file, stream or media is in progress), `close()`, `respond(data, opts)`, `getFingerprints()` (DTLS of both ends), `getStats()`, `getConnectionInfo()` (route in use: `{ type: 'direct' | 'relay', local, remote, protocol, relayProtocol, rtt }`), `addSdpTransform(fn)` (changes the SDP of the next renegotiations, e.g. Opus parameters; returns a function that removes it).
 - Event: `close`.
 
 **FileTransfer:**
@@ -409,6 +462,11 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `trackerconnect` | `url` | First answer from each tracker after `start()`, and again on the first one after an outage. |
 | `trackerdisconnect` | `url` | Pair of `trackerconnect`: the tracker's socket closed, failed or stopped answering (once per outage; reconnecting is automatic), or the instance left the room (`pause()`, `destroy()`, room change). |
 | `trackerwarning` | `err` | Recoverable tracker failure (`TRACKER_FAILED`); the client retries. |
+| `broadcast` | `msg` | Relay: message from the room or a subscribed topic. `msg = { from, topic, data, id }`, with `id` = SHA-256 computed by the receiver. |
+| `direct` | `msg` | Relay: `sendTo` message for us. `msg = { from, data, id }`. |
+| `relayconnect` | `url` | Joined the relay room, including after a drop or a room change. |
+| `relaydisconnect` | `url` | The relay dropped or the instance left the room (`pause()`, `destroy()`, room change). Reconnection is automatic. |
+| `relaywarning` | `err` | Recoverable relay failure (`RELAY_FAILED`), or `UNREACHABLE` when a `sendTo` was for a peer not in the room (`err.peerId`). |
 | `error` | `err` | `PeerlinkError` with an `err.code` (see below). |
 
 ### Errors (`PeerlinkError.code`)
@@ -424,6 +482,8 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `PROTOCOL` | Invalid frame or incompatible peer version. |
 | `AUTH_FAILED` | The peer did not prove the `secret`. |
 | `TRACKER_FAILED` | Tracker failure (original error in `err.cause`). |
+| `RELAY_FAILED` | Relay unavailable, or no `relay` option. |
+| `UNREACHABLE` | The peer is not in the relay room (or, in degraded mode, there is no connection to it). `err.peerId` says which. |
 | `LISTENER` | One of your listeners threw (original in `err.cause`, event in `err.event`). |
 | `WRTC_MISSING` | Node without `@roamhq/wrtc`. |
 | `UNSUPPORTED` | Not available in this environment (e.g. `sendMedia` in Node). |
@@ -456,8 +516,8 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
 - **Symmetric NAT requires TURN.** Without it, some pairs of peers simply cannot connect.
 - **Public trackers can go down or rate-limit announces.** In production, configure more than one or run your own (`npm run tracker` starts a local one using `bittorrent-tracker`). When a tracker goes down, reconnecting is automatic, waiting 1 s to 30 s (`trackerReconnect`).
 - **No peer authentication by default.** Anyone who knows the `identifier` can join, and `peer.id` is self-declared. Use `secret` to restrict the room ([Security](#-security)).
-- **Full mesh:**
-  - Every peer connects to every other peer in the room, so very large rooms use many connections.
+- **Full mesh (without relay):**
+  - Every peer connects to every other peer in the room, so very large rooms use many connections. For large rooms, use the [relay server](#-relay-server-large-rooms).
   - There is no torrent-style multi-peer transfer.
 - **Resuming needs 1.2+ peers and sources of known size** (`File`/`Blob`, bytes or a path). A corrupted prefix is only detected at the end of the transfer, without identifying the peer responsible ([Resuming an interrupted transfer](#resuming-an-interrupted-transfer)).
 - **Media works only in the browser.**
@@ -465,7 +525,13 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
   - One listening secret per instance.
   - Both sides' clocks must agree within `addressSkew` (15 min).
   - The listener must be online: there is no later delivery of messages.
-- **Not compatible with protocol version 1** (HELLO without a version): those peers are rejected with `PROTOCOL`. Versions 2 (peerlink 1.0 and 1.1) and 3 (1.2) interoperate.
+- **Relay:**
+  - Depends on a server: without it, the room stops (default) or falls back to the full mesh (`fallback: 'room'`), which only suits small rooms.
+  - No delivery receipts and no history on the server.
+  - Messages up to 15 KiB; for more, use `connectTo` with files or streams.
+  - Clocks must agree within `replayWindow` (60 s).
+  - Clients with and without the relay in the same room do not see each other.
+- **Not compatible with protocol version 1** (HELLO without a version): those peers are rejected with `PROTOCOL`. Versions 2 (peerlink 1.0 and 1.1), 3 (1.2) and 4 (2.0) interoperate. The relay's degraded-mode `broadcast` only reaches version 4 peers.
 
 ---
 
@@ -496,6 +562,12 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
   - **Identity is up to the app.** For example, a challenge proof signed with the contact's key and bound to the connection's fingerprints (`peer.getFingerprints()`). The app must also check that the proven author is the contact that was dialed.
   - A contact holding the secret can declare someone else's id and get in the way (e.g., be dropped as a duplicate in their place), but cannot impersonate them if the app checks identity.
   - The tracker sees the IPs of the listener and of the caller at the same address, that is, who looked for whom that day (not the content).
+- **Relay server:**
+  - With `secret`, the server cannot read content or topic names, forge messages, swap the sender, topic or type, or replay old messages (±60 s window and a 180 s cache). Without `secret`, content passes through the server in plain text.
+  - The server still sees metadata: who is in the room, when they join and leave, message sizes and times, topics (hashed) and who opens direct connections with whom. It can drop someone's messages (selective censorship) or go down.
+  - `secret` proves the sender knows the secret, not who they are: author identity is up to the app.
+  - In `connectTo` signaling the server cannot put itself in the middle (the `secret` proof binds the DTLS fingerprints), and the id declared in HELLO must be the peer the server reported. At most 16 relay connections are in handshake at once, so nobody can make a peer open connections endlessly.
+  - Someone removed from a group still knows the `secret`. To restrict content to members, the app should encrypt with its own key and rotate it on each removal.
 - **Incoming data:**
   - Declared file sizes and `maxFileSize` are validated, and `offer.name` arrives sanitized (no path, no forbidden characters, no reserved Windows names).
   - Messages and metadata have size limits.
@@ -534,6 +606,7 @@ Namespaces:
 - `peerlink:swarm`: announces and offers per swarm;
 - `peerlink:tracker`;
 - `peerlink:dial`: `dial()` attempts;
+- `peerlink:relay`: relay connection, dropped messages, `connectTo` and degraded mode;
 - `peerlink:peer`: connections, handshake and heartbeat.
 
 Separate them with commas and prefix with `-` to exclude, e.g. `peerlink:*,-peerlink:tracker`.

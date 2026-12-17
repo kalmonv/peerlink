@@ -14,7 +14,7 @@ const p = new Peerlink({
 
 p.on('peerconnect', async (peer: PeerHandle) => {
   const latency: number = peer.latency;
-  const via: 'room' | 'listen' | 'dial' = peer.source;
+  const via: 'room' | 'listen' | 'dial' | 'relay' = peer.source;
   void via;
   const [, reply, next] = await p.send<{ ok: boolean }>(peer, { q: 1 }, { awaitReply: true });
   if (reply?.ok && next) await next.reply('ok');
@@ -128,7 +128,36 @@ void isListening;
 // Modo direto: discagem
 const dialAbort = new AbortController();
 const dialed: PeerHandle = await direct.dial({ secret: contactSecret, expectId: 'a'.repeat(40), timeout: 10_000, signal: dialAbort.signal });
-const dialSource: 'room' | 'listen' | 'dial' = dialed.source;
+const dialSource: 'room' | 'listen' | 'dial' | 'relay' = dialed.source;
 // @ts-expect-error dial exige o segredo
 direct.dial({ expectId: 'a'.repeat(40) });
 void dialSource;
+
+// Relay
+const relayed = new Peerlink({
+  identifier: 'sala',
+  relay: { urls: ['wss://relay.example'], fallback: 'none', reconnect: { min: 500 } }
+});
+relayed.on('relayconnect', (url: string) => void url);
+relayed.on('relaydisconnect', (url: string) => void url);
+relayed.on('relaywarning', (err) => { const code: 'RELAY_FAILED' | string = err.code; void code; });
+const isRelayed: boolean = relayed.relayConnected;
+void isRelayed;
+// @ts-expect-error relay exige urls
+new Peerlink({ relay: { fallback: 'none' } });
+// @ts-expect-error fallback só aceita 'none' ou 'room'
+new Peerlink({ relay: { urls: [], fallback: 'mesh' } });
+relayed.on('broadcast', (m) => { const t: string = m.topic; const f: string = m.from; const i: string = m.id; void t; void f; void i; });
+relayed.on('direct', (m) => { const f: string = m.from; void f; });
+relayed.on('relaywarning', (err) => { const p: string | null | undefined = err.peerId; void p; });
+await relayed.broadcast({ texto: 'oi' });
+await relayed.broadcast('digitando', { topic: 'canal:geral' });
+await relayed.sendTo('a'.repeat(40), new Uint8Array(1));
+relayed.subscribe('canal:geral');
+relayed.unsubscribe('canal:geral');
+// @ts-expect-error topic é string
+relayed.subscribe(1);
+const viaRelay: PeerHandle = await relayed.connectTo('a'.repeat(40), { timeout: 10_000, signal: new AbortController().signal });
+void viaRelay;
+// @ts-expect-error connectTo exige o peerId
+relayed.connectTo();

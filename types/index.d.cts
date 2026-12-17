@@ -39,7 +39,20 @@ export type PeerlinkErrorCode =
   | 'TOO_LARGE'
   | 'LISTENER'
   | 'UNSUPPORTED'
-  | 'AUTH_FAILED';
+  | 'AUTH_FAILED'
+  | 'RELAY_FAILED'
+  | 'UNREACHABLE';
+
+/** Mensagem recebida pelo relay ('broadcast' e 'direct'). */
+export interface RelayMessage<T = any> {
+  /** peerId de quem enviou: informado pelo servidor e, com secret, conferido contra a mensagem cifrada. */
+  from: string;
+  /** Nome do tópico ('' para a sala inteira). Só em 'broadcast'. */
+  topic?: string;
+  data: T;
+  /** SHA-256 (hex) dos bytes recebidos, calculado por quem recebe. */
+  id: string;
+}
 
 /** Servidor STUN/TURN (mesmo formato do RTCIceServer do browser). */
 export interface IceServer {
@@ -125,6 +138,37 @@ export interface PeerlinkOptions {
   };
   /** Reconexão do WebSocket com os trackers (ver reconnect() e 'trackerdisconnect'). */
   trackerReconnect?: TrackerReconnectOptions;
+  /**
+   * Servidor relay. Com ele, start() entra na sala do relay e o tracker não é usado para a
+   * sala. Sem esta opção, o comportamento é o de sempre (tracker e full mesh).
+   */
+  relay?: RelayOptions;
+  /**
+   * Implementação de WebSocket para o relay. Padrão: o WebSocket global; no Node 18 a 21,
+   * o pacote ws (carregado no start()).
+   */
+  WebSocket?: unknown;
+}
+
+export interface RelayOptions {
+  /** URLs WebSocket do relay (ws:// ou wss://), em ordem: usa uma por vez e passa à próxima se falhar. */
+  urls: string[];
+  /** O que fazer quando nenhum relay responde. 'room' só para salas pequenas. Padrão 'none'. */
+  fallback?: 'none' | 'room';
+  /** Responde às ofertas de connectTo vindas do relay. Padrão true. */
+  acceptConnections?: boolean;
+  /** Payload máximo de broadcast e sendTo (bytes), até 15360. Padrão 15360. */
+  maxMessageSize?: number;
+  /** Janela aceita para o horário das mensagens (ms). Padrão 60000. */
+  replayWindow?: number;
+  /** Validade do cache de mensagens já vistas (ms), ao menos 2 × replayWindow. Padrão 180000. */
+  seenTtl?: number;
+  /**
+   * Reconexão. A primeira tentativa depois de uma queda espera um tempo sorteado entre 0 e
+   * `min`; as seguintes sorteiam entre `min` e um teto que dobra até `max`.
+   * Padrão { min: 1000, max: 30000 }.
+   */
+  reconnect?: { min?: number; max?: number };
 }
 
 export interface TrackerReconnectOptions {
@@ -220,8 +264,11 @@ export interface PeerHandleEvents {
 }
 
 export interface PeerHandle extends TypedEmitter<PeerHandleEvents> {
-  /** Por onde a conexão chegou: sala (start()), alguém discou para nós (listen) ou nós discamos (dial). */
-  readonly source: 'room' | 'listen' | 'dial';
+  /**
+   * Por onde a conexão chegou: sala (start()), alguém discou para nós (listen), nós discamos
+   * (dial), ou connectTo pelo relay, de qualquer um dos lados (relay).
+   */
+  readonly source: 'room' | 'listen' | 'dial' | 'relay';
   /** peerId declarado pelo peer (autenticado só com `secret`). */
   readonly id: string;
   readonly closed: boolean;
@@ -462,6 +509,19 @@ export interface PeerlinkEvents {
   trackerdisconnect: [trackerUrl: string];
   /** Falha recuperável de tracker (o cliente tenta de novo sozinho). code 'TRACKER_FAILED', erro original em cause. */
   trackerwarning: [err: PeerlinkError];
+  /** Entrou na sala do relay, inclusive depois de uma queda ou de uma troca de sala. */
+  relayconnect: [url: string];
+  /** Par do relayconnect: o relay caiu ou a instância saiu da sala (pause, destroy, troca de sala). */
+  relaydisconnect: [url: string];
+  /**
+   * Falha recuperável do relay (a reconexão continua sozinha), code 'RELAY_FAILED'; ou
+   * 'UNREACHABLE' quando um sendTo era para um peer fora da sala (err.peerId).
+   */
+  relaywarning: [err: PeerlinkError & { peerId?: string | null }];
+  /** Mensagem da sala ou de um tópico assinado, recebida pelo relay. */
+  broadcast: [msg: RelayMessage & { topic: string }];
+  /** Mensagem de sendTo endereçada a nós. */
+  direct: [msg: RelayMessage];
   peerconnect: [peer: PeerHandle];
   peerclose: [peer: PeerHandle, reason: PeerCloseReason];
   msg: [peer: PeerHandle, msg: MessageData];
@@ -494,8 +554,37 @@ declare class Peerlink {
   readonly id: string;
   /** Peers conectados, por id. */
   readonly peers: Map<string, PeerHandle>;
-  /** Conecta aos trackers. Resolve na primeira resposta de um tracker (ou após ~1,5 s). */
+  /**
+   * Conecta aos trackers e resolve na primeira resposta de um tracker (ou após ~1,5 s).
+   * Com a opção relay, entra na sala do relay em vez do tracker e resolve ao entrar (ou
+   * após ~1,5 s; a reconexão continua e 'relayconnect' avisa).
+   */
   start(): Promise<void>;
+  /** true enquanto há um relay conectado e na sala. */
+  readonly relayConnected: boolean;
+  /**
+   * Relay: envia para a sala, ou só para quem assina `topic`. Resolve quando sai para o
+   * servidor, não quando chega. Rejeita com RELAY_FAILED sem relay conectado e TOO_LARGE
+   * acima de relay.maxMessageSize.
+   */
+  broadcast(data: MessagePayload, opts?: { topic?: string }): Promise<void>;
+  /**
+   * Relay: mensagem pequena para um peer. Resolve no envio, sem confirmação; se o peer não
+   * está na sala, o servidor avisa depois por 'relaywarning' (UNREACHABLE).
+   */
+  sendTo(peerId: string, data: MessagePayload): Promise<void>;
+  /**
+   * Relay: abre uma conexão WebRTC com um peer da sala, sinalizada pelo relay (peer.source
+   * === 'relay'; 'peerconnect' também é emitido dos dois lados). Com uma conexão viva a
+   * ele, de qualquer origem, resolve com ela. Chamadas para o mesmo peer compartilham a
+   * tentativa; se os dois lados chamam ao mesmo tempo, fica uma conexão só. Rejeita com
+   * TIMEOUT (padrão 30 s), ABORTED (signal), UNREACHABLE (fora da sala), REJECTED
+   * (acceptConnections: false), AUTH_FAILED, PEER_CLOSED ou RELAY_FAILED.
+   */
+  connectTo(peerId: string, opts?: { timeout?: number; signal?: AbortSignal }): Promise<PeerHandle>;
+  /** Relay: assina um tópico (até 64). Persiste entre quedas, pause/resume e troca de sala. */
+  subscribe(topic: string): void;
+  unsubscribe(topic: string): void;
   /** true entre pause() e resume()/start(). */
   readonly paused: boolean;
   /**

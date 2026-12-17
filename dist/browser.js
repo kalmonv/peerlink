@@ -1,559 +1,6 @@
 var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
-const fromNumH = (n) => n / 2 ** 32 | 0;
-const fromNumL = (n) => n >>> 0;
-function setU64FromNum(view, byteOffset, n, isLE) {
-  const h = fromNumH(n);
-  const l = fromNumL(n);
-  view.setUint32(byteOffset, isLE ? l : h, isLE);
-  view.setUint32(byteOffset + 4, isLE ? h : l, isLE);
-}
-function isBytes(a) {
-  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
-}
-const atitle = (title) => title ? `"${title}" ` : "";
-function anumber(n, title = "") {
-  if (typeof n !== "number")
-    throw new TypeError(atitle(title) + "expected number, got " + typeof n);
-  if (!Number.isSafeInteger(n) || n < 0)
-    throw new RangeError(atitle(title) + "expected integer >= 0, got " + n);
-  return n;
-}
-function abytes(value, length, title = "") {
-  if (isBytes(value) && length === void 0)
-    return value;
-  const bytes = isBytes(value);
-  const ofLen = "";
-  const got = bytes ? `length=${value.length}` : `type=${typeof value}`;
-  const message = atitle(title) + "expected Uint8Array" + ofLen + ", got " + got;
-  if (!bytes)
-    throw new TypeError(message);
-  throw new RangeError(message);
-}
-function ahash(h) {
-  if (typeof h !== "function" || typeof h.create !== "function")
-    throw new TypeError("expected hash wrapped by utils.createHasher");
-  anumber(h.outputLen);
-  anumber(h.blockLen);
-  if (h.outputLen < 1 || h.blockLen < 1)
-    throw new Error("hash blockLen / outputLen must be >= 1");
-}
-const aobject = (value, label) => {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new TypeError((label === "object" ? "" : `"${label}" `) + "expected object, got type=" + typeof value);
-};
-const aopts = (value, label) => {
-  aobject(value, label);
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null)
-    throw new TypeError(`"${label}" expected plain object`);
-  if (Object.hasOwn(value, "__proto__"))
-    throw new TypeError(`"${label}.__proto__" is not allowed`);
-};
-function aexists(instance, checkFinished = true) {
-  if (instance.destroyed)
-    throw new Error("hash was destroyed");
-  if (checkFinished && instance.finished)
-    throw new Error("digest() was already called");
-}
-function aoutput(out, instance) {
-  abytes(out, void 0, "output");
-  const min2 = instance.outputLen;
-  if (!(out.length >= min2)) {
-    throw new RangeError('"output" expected length >= ' + min2);
-  }
-}
-function clean(...arrays) {
-  for (let i = 0; i < arrays.length; i++) {
-    arrays[i].fill(0);
-  }
-}
-function createView(arr) {
-  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
-}
-function rotr(word, shift) {
-  return word << 32 - shift | word >>> shift;
-}
-function rotl(word, shift) {
-  return word << shift | word >>> 32 - shift >>> 0;
-}
-const hasHexBuiltin = /* @__PURE__ */ (() => (
-  // @ts-ignore
-  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
-))();
-const hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-function bytesToHex(bytes) {
-  abytes(bytes);
-  if (hasHexBuiltin)
-    return bytes.toHex();
-  let hex = "";
-  for (let i = 0; i < bytes.length; i++) {
-    hex += hexes[bytes[i]];
-  }
-  return hex;
-}
-function utf8ToBytes(str) {
-  if (typeof str !== "string")
-    throw new TypeError("string expected");
-  const encoded = new TextEncoder().encode(str);
-  try {
-    return new Uint8Array(encoded);
-  } finally {
-    clean(encoded);
-  }
-}
-function checkOpts(defaults, opts, title = "opts") {
-  aopts(defaults, "defaults");
-  if (opts !== void 0)
-    aopts(opts, title);
-  const merged = Object.assign(/* @__PURE__ */ Object.create(null), defaults, opts);
-  return merged;
-}
-function createHasher(hashCons, info = {}) {
-  if (typeof hashCons !== "function")
-    throw new TypeError('"hashCons" expected function, got type=' + typeof hashCons);
-  info = checkOpts({}, info, "info");
-  const hashC = (msg, opts) => hashCons(opts).update(msg).digest();
-  const tmp = hashCons(void 0);
-  hashC.outputLen = tmp.outputLen;
-  hashC.blockLen = tmp.blockLen;
-  hashC.canXOF = tmp.canXOF;
-  hashC.create = (opts) => hashCons(opts);
-  Object.assign(hashC, info);
-  return Object.freeze(hashC);
-}
-const oidNist = (suffix) => ({
-  // Current NIST hashAlgs suffixes used here fit in one DER subidentifier octet.
-  // Larger suffix values would need base-128 OID encoding and a different length byte.
-  oid: Uint8Array.from([6, 9, 96, 134, 72, 1, 101, 3, 4, 2, suffix])
-});
-function Chi(a, b, c) {
-  return a & b ^ ~a & c;
-}
-function Maj(a, b, c) {
-  return a & b ^ a & c ^ b & c;
-}
-class HashMD {
-  constructor(blockLen, outputLen, padOffset, isLE) {
-    __publicField(this, "blockLen");
-    __publicField(this, "outputLen");
-    __publicField(this, "canXOF", false);
-    __publicField(this, "padOffset");
-    __publicField(this, "isLE");
-    // For partial updates less than block size
-    __publicField(this, "buffer");
-    __publicField(this, "view");
-    __publicField(this, "finished", false);
-    __publicField(this, "length", 0);
-    __publicField(this, "pos", 0);
-    __publicField(this, "destroyed", false);
-    this.blockLen = blockLen;
-    this.outputLen = outputLen;
-    this.padOffset = padOffset;
-    this.isLE = isLE;
-    this.buffer = new Uint8Array(blockLen);
-    this.view = createView(this.buffer);
-  }
-  update(data) {
-    aexists(this);
-    abytes(data);
-    const { view, buffer, blockLen } = this;
-    const len = data.length;
-    let processed = false;
-    for (let pos = 0; pos < len; ) {
-      const take = Math.min(blockLen - this.pos, len - pos);
-      if (take === blockLen) {
-        const dataView = createView(data);
-        for (; blockLen <= len - pos; pos += blockLen)
-          this.process(dataView, pos);
-        processed = true;
-        continue;
-      }
-      buffer.set(pos === 0 && take === len ? data : data.subarray(pos, pos + take), this.pos);
-      this.pos += take;
-      pos += take;
-      if (this.pos === blockLen) {
-        this.process(view, 0);
-        this.pos = 0;
-        processed = true;
-      }
-    }
-    this.length += data.length;
-    if (processed)
-      this.roundClean();
-    return this;
-  }
-  digestInto(out) {
-    aexists(this);
-    aoutput(out, this);
-    this.finished = true;
-    const { buffer, view, blockLen, isLE } = this;
-    let { pos } = this;
-    buffer[pos++] = 128;
-    buffer.fill(0, pos);
-    if (this.padOffset > blockLen - pos) {
-      this.process(view, 0);
-      buffer.fill(0);
-    }
-    setU64FromNum(view, blockLen - 8, this.length * 8, isLE);
-    this.process(view, 0);
-    this.roundClean();
-    const oview = out === buffer ? view : createView(out);
-    const len = this.outputLen;
-    const outLen = len / 4;
-    const state2 = this.get();
-    if (len % 4 || outLen > state2.length)
-      throw new Error("invalid outputLen");
-    for (let i = 0; i < outLen; i++)
-      oview.setUint32(4 * i, state2[i], isLE);
-  }
-  digest() {
-    const { buffer, outputLen } = this;
-    this.digestInto(buffer);
-    const res = buffer.slice(0, outputLen);
-    this.destroy();
-    return res;
-  }
-  _cloneIntoMeta(to) {
-    const { buffer, length, finished, destroyed, pos } = this;
-    to.destroyed = destroyed;
-    to.finished = finished;
-    to.length = length;
-    to.pos = pos;
-    if (pos)
-      to.buffer.set(buffer);
-    return to;
-  }
-  clone() {
-    return this._cloneInto();
-  }
-}
-const SHA256_IV = /* @__PURE__ */ Uint32Array.from([
-  1779033703,
-  3144134277,
-  1013904242,
-  2773480762,
-  1359893119,
-  2600822924,
-  528734635,
-  1541459225
-]);
-const SHA256_K = /* @__PURE__ */ Uint32Array.from([
-  1116352408,
-  1899447441,
-  3049323471,
-  3921009573,
-  961987163,
-  1508970993,
-  2453635748,
-  2870763221,
-  3624381080,
-  310598401,
-  607225278,
-  1426881987,
-  1925078388,
-  2162078206,
-  2614888103,
-  3248222580,
-  3835390401,
-  4022224774,
-  264347078,
-  604807628,
-  770255983,
-  1249150122,
-  1555081692,
-  1996064986,
-  2554220882,
-  2821834349,
-  2952996808,
-  3210313671,
-  3336571891,
-  3584528711,
-  113926993,
-  338241895,
-  666307205,
-  773529912,
-  1294757372,
-  1396182291,
-  1695183700,
-  1986661051,
-  2177026350,
-  2456956037,
-  2730485921,
-  2820302411,
-  3259730800,
-  3345764771,
-  3516065817,
-  3600352804,
-  4094571909,
-  275423344,
-  430227734,
-  506948616,
-  659060556,
-  883997877,
-  958139571,
-  1322822218,
-  1537002063,
-  1747873779,
-  1955562222,
-  2024104815,
-  2227730452,
-  2361852424,
-  2428436474,
-  2756734187,
-  3204031479,
-  3329325298
-]);
-const SHA256_W = /* @__PURE__ */ new Uint32Array(64);
-class SHA2_32B extends HashMD {
-  constructor(outputLen, IV) {
-    super(64, outputLen, 8, false);
-    // We cannot use array here since array allows indexing by variable
-    // which means optimizer/compiler cannot use registers.
-    // Numeric initializers matter: starting the fields as `undefined` changes
-    // V8's field representation and makes sha256 3x slower (measured).
-    __publicField(this, "A", 0);
-    __publicField(this, "B", 0);
-    __publicField(this, "C", 0);
-    __publicField(this, "D", 0);
-    __publicField(this, "E", 0);
-    __publicField(this, "F", 0);
-    __publicField(this, "G", 0);
-    __publicField(this, "H", 0);
-    this.A = IV[0] | 0;
-    this.B = IV[1] | 0;
-    this.C = IV[2] | 0;
-    this.D = IV[3] | 0;
-    this.E = IV[4] | 0;
-    this.F = IV[5] | 0;
-    this.G = IV[6] | 0;
-    this.H = IV[7] | 0;
-  }
-  get() {
-    const { A, B, C, D, E, F, G, H } = this;
-    return [A, B, C, D, E, F, G, H];
-  }
-  // prettier-ignore
-  set(A, B, C, D, E, F, G, H) {
-    this.A = A | 0;
-    this.B = B | 0;
-    this.C = C | 0;
-    this.D = D | 0;
-    this.E = E | 0;
-    this.F = F | 0;
-    this.G = G | 0;
-    this.H = H | 0;
-  }
-  _cloneInto(to) {
-    (to || (to = new this.constructor())).set(...this.get());
-    return this._cloneIntoMeta(to);
-  }
-  process(view, offset) {
-    for (let i = 0; i < 16; i++, offset += 4)
-      SHA256_W[i] = view.getUint32(offset, false);
-    for (let i = 16; i < 64; i++) {
-      const W15 = SHA256_W[i - 15];
-      const W2 = SHA256_W[i - 2];
-      const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
-      const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;
-      SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
-    }
-    let { A, B, C, D, E, F, G, H } = this;
-    for (let i = 0; i < 64; i++) {
-      const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
-      const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
-      const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
-      const T2 = sigma0 + Maj(A, B, C) | 0;
-      H = G;
-      G = F;
-      F = E;
-      E = D + T1 | 0;
-      D = C;
-      C = B;
-      B = A;
-      A = T1 + T2 | 0;
-    }
-    A = A + this.A | 0;
-    B = B + this.B | 0;
-    C = C + this.C | 0;
-    D = D + this.D | 0;
-    E = E + this.E | 0;
-    F = F + this.F | 0;
-    G = G + this.G | 0;
-    H = H + this.H | 0;
-    this.set(A, B, C, D, E, F, G, H);
-  }
-  roundClean() {
-    clean(SHA256_W);
-  }
-  destroy() {
-    this.destroyed = true;
-    this.set(0, 0, 0, 0, 0, 0, 0, 0);
-    clean(this.buffer);
-  }
-}
-class _SHA256 extends SHA2_32B {
-  constructor() {
-    super(32, SHA256_IV);
-  }
-}
-const sha256 = /* @__PURE__ */ createHasher(
-  () => new _SHA256(),
-  /* @__PURE__ */ oidNist(1)
-);
-const SHA1_IV = /* @__PURE__ */ Uint32Array.from([
-  1732584193,
-  4023233417,
-  2562383102,
-  271733878,
-  3285377520
-]);
-const SHA1_W = /* @__PURE__ */ new Uint32Array(80);
-class _SHA1 extends HashMD {
-  constructor() {
-    super(64, 20, 8, false);
-    __publicField(this, "A", SHA1_IV[0] | 0);
-    __publicField(this, "B", SHA1_IV[1] | 0);
-    __publicField(this, "C", SHA1_IV[2] | 0);
-    __publicField(this, "D", SHA1_IV[3] | 0);
-    __publicField(this, "E", SHA1_IV[4] | 0);
-  }
-  get() {
-    const { A, B, C, D, E } = this;
-    return [A, B, C, D, E];
-  }
-  set(A, B, C, D, E) {
-    this.A = A | 0;
-    this.B = B | 0;
-    this.C = C | 0;
-    this.D = D | 0;
-    this.E = E | 0;
-  }
-  _cloneInto(to) {
-    (to || (to = new this.constructor())).set(...this.get());
-    return this._cloneIntoMeta(to);
-  }
-  process(view, offset) {
-    for (let i = 0; i < 16; i++, offset += 4)
-      SHA1_W[i] = view.getUint32(offset, false);
-    for (let i = 16; i < 80; i++)
-      SHA1_W[i] = rotl(SHA1_W[i - 3] ^ SHA1_W[i - 8] ^ SHA1_W[i - 14] ^ SHA1_W[i - 16], 1);
-    let { A, B, C, D, E } = this;
-    for (let i = 0; i < 80; i++) {
-      let F, K;
-      if (i < 20) {
-        F = Chi(B, C, D);
-        K = 1518500249;
-      } else if (i < 40) {
-        F = B ^ C ^ D;
-        K = 1859775393;
-      } else if (i < 60) {
-        F = Maj(B, C, D);
-        K = 2400959708;
-      } else {
-        F = B ^ C ^ D;
-        K = 3395469782;
-      }
-      const T = rotl(A, 5) + F + E + K + SHA1_W[i] | 0;
-      E = D;
-      D = C;
-      C = rotl(B, 30);
-      B = A;
-      A = T;
-    }
-    A = A + this.A | 0;
-    B = B + this.B | 0;
-    C = C + this.C | 0;
-    D = D + this.D | 0;
-    E = E + this.E | 0;
-    this.set(A, B, C, D, E);
-  }
-  roundClean() {
-    clean(SHA1_W);
-  }
-  destroy() {
-    this.destroyed = true;
-    this.set(0, 0, 0, 0, 0);
-    clean(this.buffer);
-  }
-}
-const sha1 = /* @__PURE__ */ createHasher(() => new _SHA1());
-class _HMAC {
-  constructor(hash, key) {
-    __publicField(this, "oHash");
-    __publicField(this, "iHash");
-    __publicField(this, "blockLen");
-    __publicField(this, "outputLen");
-    __publicField(this, "canXOF", false);
-    __publicField(this, "finished", false);
-    __publicField(this, "destroyed", false);
-    ahash(hash);
-    abytes(key, void 0, "key");
-    this.iHash = hash.create();
-    if (typeof this.iHash.update !== "function")
-      throw new Error("expected Hash instance");
-    this.blockLen = this.iHash.blockLen;
-    this.outputLen = this.iHash.outputLen;
-    const blockLen = this.blockLen;
-    const pad = new Uint8Array(blockLen);
-    pad.set(key.length > blockLen ? hash.create().update(key).digest() : key);
-    for (let i = 0; i < pad.length; i++)
-      pad[i] ^= 54;
-    this.iHash.update(pad);
-    this.oHash = hash.create();
-    for (let i = 0; i < pad.length; i++)
-      pad[i] ^= 54 ^ 92;
-    this.oHash.update(pad);
-    clean(pad);
-  }
-  update(buf) {
-    aexists(this);
-    this.iHash.update(buf);
-    return this;
-  }
-  digestInto(out) {
-    aexists(this);
-    aoutput(out, this);
-    this.finished = true;
-    const buf = out.subarray(0, this.outputLen);
-    this.iHash.digestInto(buf);
-    this.oHash.update(buf);
-    this.oHash.digestInto(buf);
-    this.destroy();
-  }
-  digest() {
-    const out = new Uint8Array(this.oHash.outputLen);
-    this.digestInto(out);
-    return out;
-  }
-  _cloneInto(to) {
-    to || (to = Object.create(Object.getPrototypeOf(this), {}));
-    const { oHash, iHash, finished, destroyed, blockLen, outputLen, canXOF } = this;
-    to = to;
-    to.finished = finished;
-    to.destroyed = destroyed;
-    to.blockLen = blockLen;
-    to.outputLen = outputLen;
-    to.canXOF = canXOF;
-    to.oHash = oHash._cloneInto(to.oHash);
-    to.iHash = iHash._cloneInto(to.iHash);
-    return to;
-  }
-  clone() {
-    return this._cloneInto();
-  }
-  destroy() {
-    this.destroyed = true;
-    this.oHash.destroy();
-    this.iHash.destroy();
-  }
-}
-const hmac = /* @__PURE__ */ (() => {
-  const hmac_ = (hash, key, message) => new _HMAC(hash, key).update(message).digest();
-  hmac_.create = (hash, key) => new _HMAC(hash, key);
-  return hmac_;
-})();
 const reportAsync = (err) => {
   setTimeout(() => {
     throw err;
@@ -639,6 +86,9 @@ const TYPES = {
   PONG: 51,
   MEDIA_INFO: 64,
   RENEGOTIATE: 80,
+  // Mensagem do relay (broadcast/sendTo) no modo degradado: o frame que o
+  // servidor entregaria, levado pela conexão WebRTC (ver relayMessaging.js).
+  RELAY: 96,
   // Handshake: os dois lados enviam HELLO; com `secret`, cada um prova o segredo
   // com AUTH (HMAC sobre os nonces e as fingerprints DTLS). O peer de menor id
   // (árbitro) responde HELLO_ACK quando aceita a conexão (deduplicação determinística).
@@ -646,9 +96,10 @@ const TYPES = {
   HELLO_ACK: 154,
   AUTH: 155
 };
-const PROTOCOL_VERSION = 3;
+const PROTOCOL_VERSION = 4;
 const MIN_PROTOCOL_VERSION = 2;
 const RESUME_MIN_VERSION = 3;
+const RELAY_MIN_VERSION = 4;
 const AUTH_CONTEXT = "peerlink-auth-v2";
 const FLAGS = { NONE: 0, FIN: 1 };
 const HEADER_SIZE = 9;
@@ -2270,7 +1721,7 @@ const createDebug = (ns) => {
   };
 };
 const shortId = (id) => typeof id === "string" ? id.slice(0, 8) : String(id);
-const debug$9 = createDebug("peer");
+const debug$d = createDebug("peer");
 const PING_PAYLOAD_SIZE = 8;
 const LATENCY_REFRESH = 3e4;
 const HANDSHAKE_TIMEOUT = 15e3;
@@ -2340,7 +1791,7 @@ class PeerHandle extends Emitter {
     this._heldFrames = null;
     this._handshakeTimer = unrefTimer(setTimeout(() => {
       if (this.ready || this.closed) return;
-      debug$9("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
+      debug$d("handshake não concluído em %d ms, fechando", HANDSHAKE_TIMEOUT);
       this._close("timeout");
     }, HANDSHAKE_TIMEOUT));
     if (core._handles) core._handles.add(this);
@@ -2696,7 +2147,7 @@ class PeerHandle extends Emitter {
     const expected = await this.core.opts.cryptoAdapter.hmacSha256(this._secret(), authMessage(remote, local));
     if (this.closed) return;
     if (!safeEqual(proof, expected)) {
-      debug$9("peer %s falhou na autenticação", shortId(this.id));
+      debug$d("peer %s falhou na autenticação", shortId(this.id));
       const err = new PeerlinkError("AUTH_FAILED", "Peer failed to prove the shared secret");
       err.peerId = this.id;
       this.core.emit("error", err);
@@ -2744,7 +2195,7 @@ class PeerHandle extends Emitter {
     this._handshakeTimer = null;
     this.ready = true;
     this.core.peers.set(this.id, this);
-    debug$9("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
+    debug$d("peer %s conectado (%s)", shortId(this.id), this.isArbiter ? "árbitro" : "não árbitro");
     this._startHeartbeat();
     this.core.emit("peerconnect", this);
     if (swarm && typeof swarm.onPeerConnect === "function") swarm.onPeerConnect(this);
@@ -2761,7 +2212,7 @@ class PeerHandle extends Emitter {
       if (this.closed) return;
       const silent = now() - this.lastSeen;
       if (silent > timeout) {
-        debug$9("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
+        debug$d("peer %s sem resposta há %d ms, fechando", shortId(this.id), Math.round(silent));
         this._close("timeout");
         return;
       }
@@ -2799,6 +2250,14 @@ class PeerHandle extends Emitter {
     if (!Number.isFinite(rtt) || rtt < 0 || rtt > 10 * 60 * 1e3) return;
     this.latency = Math.round(rtt);
     this._lastPong = now();
+  }
+  // Há transferência em andamento (mensagem de vários frames, arquivo, stream
+  // ou mídia)? Usado para não fechar uma conexão no meio de uma transferência.
+  isBusy() {
+    if (this.closed) return false;
+    const m = this.msg, s = this.streams;
+    const localStreams = this.peer && Array.isArray(this.peer.streams) ? this.peer.streams.length : 0;
+    return m.inFlight.size > 0 || m.recvBuffers.size > 0 || this.files.transfers.size > 0 || s.streams.size > 0 || s.writers.size > 0 || s.closing.size > 0 || this.media.activeStreams.size > 0 || localStreams > 0;
   }
   isAlive() {
     if (this.closed || !this.peer.connected) return false;
@@ -2843,6 +2302,8 @@ class PeerHandle extends Emitter {
       }
     } else if (frame.type === TYPES.PONG) {
       this._onPong(frame.payload);
+    } else if (frame.type === TYPES.RELAY) {
+      if (this.core._relayMsg) this.core._relayMsg.receiveFromPeer(this, frame.payload);
     } else if (frame.type === TYPES.RENEGOTIATE) {
       let signalData;
       try {
@@ -2881,7 +2342,7 @@ class PeerHandle extends Emitter {
       this.core.peers.delete(this.id);
       removed = true;
     }
-    if (this.ready) debug$9("peer %s fechado", shortId(this.id));
+    if (this.ready) debug$d("peer %s fechado", shortId(this.id));
     this.flow.destroy();
     this.msg.destroy();
     this.files.destroy();
@@ -3190,14 +2651,14 @@ var dist = {};
   }
   var ieee754 = {};
   /*! ieee754. BSD-3-Clause License. Feross Aboukhadijeh <https://feross.org/opensource> */
-  ieee754.read = function(buffer2, offset, isLE, mLen, nBytes) {
+  ieee754.read = function(buffer2, offset, isLE2, mLen, nBytes) {
     var e, m;
     var eLen = nBytes * 8 - mLen - 1;
     var eMax = (1 << eLen) - 1;
     var eBias = eMax >> 1;
     var nBits = -7;
-    var i2 = isLE ? nBytes - 1 : 0;
-    var d = isLE ? -1 : 1;
+    var i2 = isLE2 ? nBytes - 1 : 0;
+    var d = isLE2 ? -1 : 1;
     var s = buffer2[offset + i2];
     i2 += d;
     e = s & (1 << -nBits) - 1;
@@ -3220,14 +2681,14 @@ var dist = {};
     }
     return (s ? -1 : 1) * m * Math.pow(2, e - mLen);
   };
-  ieee754.write = function(buffer2, value, offset, isLE, mLen, nBytes) {
+  ieee754.write = function(buffer2, value, offset, isLE2, mLen, nBytes) {
     var e, m, c;
     var eLen = nBytes * 8 - mLen - 1;
     var eMax = (1 << eLen) - 1;
     var eBias = eMax >> 1;
     var rt = mLen === 23 ? Math.pow(2, -24) - Math.pow(2, -77) : 0;
-    var i2 = isLE ? 0 : nBytes - 1;
-    var d = isLE ? 1 : -1;
+    var i2 = isLE2 ? 0 : nBytes - 1;
+    var d = isLE2 ? 1 : -1;
     var s = value < 0 || value === 0 && 1 / value < 0 ? 1 : 0;
     value = Math.abs(value);
     if (isNaN(value) || value === Infinity) {
@@ -4119,10 +3580,10 @@ var dist = {};
       byteLength3 = byteLength3 >>> 0;
       if (!noAssert) checkOffset(offset, byteLength3, this.length);
       let val = this[offset];
-      let mul = 1;
+      let mul3 = 1;
       let i2 = 0;
-      while (++i2 < byteLength3 && (mul *= 256)) {
-        val += this[offset + i2] * mul;
+      while (++i2 < byteLength3 && (mul3 *= 256)) {
+        val += this[offset + i2] * mul3;
       }
       return val;
     };
@@ -4133,9 +3594,9 @@ var dist = {};
         checkOffset(offset, byteLength3, this.length);
       }
       let val = this[offset + --byteLength3];
-      let mul = 1;
-      while (byteLength3 > 0 && (mul *= 256)) {
-        val += this[offset + --byteLength3] * mul;
+      let mul3 = 1;
+      while (byteLength3 > 0 && (mul3 *= 256)) {
+        val += this[offset + --byteLength3] * mul3;
       }
       return val;
     };
@@ -4193,13 +3654,13 @@ var dist = {};
       byteLength3 = byteLength3 >>> 0;
       if (!noAssert) checkOffset(offset, byteLength3, this.length);
       let val = this[offset];
-      let mul = 1;
+      let mul3 = 1;
       let i2 = 0;
-      while (++i2 < byteLength3 && (mul *= 256)) {
-        val += this[offset + i2] * mul;
+      while (++i2 < byteLength3 && (mul3 *= 256)) {
+        val += this[offset + i2] * mul3;
       }
-      mul *= 128;
-      if (val >= mul) val -= Math.pow(2, 8 * byteLength3);
+      mul3 *= 128;
+      if (val >= mul3) val -= Math.pow(2, 8 * byteLength3);
       return val;
     };
     Buffer4.prototype.readIntBE = function readIntBE(offset, byteLength3, noAssert) {
@@ -4207,13 +3668,13 @@ var dist = {};
       byteLength3 = byteLength3 >>> 0;
       if (!noAssert) checkOffset(offset, byteLength3, this.length);
       let i2 = byteLength3;
-      let mul = 1;
+      let mul3 = 1;
       let val = this[offset + --i2];
-      while (i2 > 0 && (mul *= 256)) {
-        val += this[offset + --i2] * mul;
+      while (i2 > 0 && (mul3 *= 256)) {
+        val += this[offset + --i2] * mul3;
       }
-      mul *= 128;
-      if (val >= mul) val -= Math.pow(2, 8 * byteLength3);
+      mul3 *= 128;
+      if (val >= mul3) val -= Math.pow(2, 8 * byteLength3);
       return val;
     };
     Buffer4.prototype.readInt8 = function readInt8(offset, noAssert) {
@@ -4300,11 +3761,11 @@ var dist = {};
         const maxBytes = Math.pow(2, 8 * byteLength3) - 1;
         checkInt(this, value, offset, byteLength3, maxBytes, 0);
       }
-      let mul = 1;
+      let mul3 = 1;
       let i2 = 0;
       this[offset] = value & 255;
-      while (++i2 < byteLength3 && (mul *= 256)) {
-        this[offset + i2] = value / mul & 255;
+      while (++i2 < byteLength3 && (mul3 *= 256)) {
+        this[offset + i2] = value / mul3 & 255;
       }
       return offset + byteLength3;
     };
@@ -4317,10 +3778,10 @@ var dist = {};
         checkInt(this, value, offset, byteLength3, maxBytes, 0);
       }
       let i2 = byteLength3 - 1;
-      let mul = 1;
+      let mul3 = 1;
       this[offset + i2] = value & 255;
-      while (--i2 >= 0 && (mul *= 256)) {
-        this[offset + i2] = value / mul & 255;
+      while (--i2 >= 0 && (mul3 *= 256)) {
+        this[offset + i2] = value / mul3 & 255;
       }
       return offset + byteLength3;
     };
@@ -4421,14 +3882,14 @@ var dist = {};
         checkInt(this, value, offset, byteLength3, limit - 1, -limit);
       }
       let i2 = 0;
-      let mul = 1;
+      let mul3 = 1;
       let sub = 0;
       this[offset] = value & 255;
-      while (++i2 < byteLength3 && (mul *= 256)) {
+      while (++i2 < byteLength3 && (mul3 *= 256)) {
         if (value < 0 && sub === 0 && this[offset + i2 - 1] !== 0) {
           sub = 1;
         }
-        this[offset + i2] = (value / mul >> 0) - sub & 255;
+        this[offset + i2] = (value / mul3 >> 0) - sub & 255;
       }
       return offset + byteLength3;
     };
@@ -4440,14 +3901,14 @@ var dist = {};
         checkInt(this, value, offset, byteLength3, limit - 1, -limit);
       }
       let i2 = byteLength3 - 1;
-      let mul = 1;
+      let mul3 = 1;
       let sub = 0;
       this[offset + i2] = value & 255;
-      while (--i2 >= 0 && (mul *= 256)) {
+      while (--i2 >= 0 && (mul3 *= 256)) {
         if (value < 0 && sub === 0 && this[offset + i2 + 1] !== 0) {
           sub = 1;
         }
-        this[offset + i2] = (value / mul >> 0) - sub & 255;
+        this[offset + i2] = (value / mul3 >> 0) - sub & 255;
       }
       return offset + byteLength3;
     };
@@ -5889,11 +5350,11 @@ function oldBrowser() {
 var Buffer$1 = safeBufferExports.Buffer;
 var crypto = commonjsGlobal.crypto || commonjsGlobal.msCrypto;
 if (crypto && crypto.getRandomValues) {
-  browser$1.exports = randomBytes;
+  browser$1.exports = randomBytes$1;
 } else {
   browser$1.exports = oldBrowser;
 }
-function randomBytes(size, cb) {
+function randomBytes$1(size, cb) {
   if (size > MAX_UINT32) throw new RangeError("requested too many random bytes");
   var bytes = Buffer$1.allocUnsafe(size);
   if (size > 0) {
@@ -8002,7 +7463,7 @@ function requireBuffer_list() {
       }
     }, {
       key: "join",
-      value: function join(s) {
+      value: function join2(s) {
         if (this.length === 0) return "";
         var p = this.head;
         var ret = "" + p.data;
@@ -10372,7 +9833,7 @@ function createError(err, code, props) {
 }
 var errCode$1 = createError;
 /*! simple-peer. MIT License. Feross Aboukhadijeh <https://feross.org/opensource> */
-const debug$8 = browserExports$1("simple-peer");
+const debug$c = browserExports$1("simple-peer");
 const getBrowserRTC2 = getBrowserRtc;
 const randombytes$2 = browserExports;
 const stream$1 = readableBrowserExports;
@@ -11198,7 +10659,7 @@ let Peer$2 = class Peer extends stream$1.Duplex {
   _debug() {
     const args = [].slice.call(arguments);
     args[0] = "[" + this._id + "] " + args[0];
-    debug$8.apply(null, args);
+    debug$c.apply(null, args);
   }
 };
 Peer$2.WEBRTC_SUPPORT = !!getBrowserRTC2();
@@ -11215,6 +10676,7 @@ Peer$2.config = {
 };
 Peer$2.channelConfig = {};
 var simplePeer = Peer$2;
+const SimplePeer = /* @__PURE__ */ getDefaultExportFromCjs$1(simplePeer);
 var common$2 = {};
 const __viteBrowserExternal = {};
 const __viteBrowserExternal$1 = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
@@ -11444,7 +10906,7 @@ var clone$1 = { exports: {} };
   }
 })(clone$1);
 var cloneExports = clone$1.exports;
-const debug$7 = browserExports$1("simple-websocket");
+const debug$b = browserExports$1("simple-websocket");
 const randombytes$1 = browserExports;
 const stream = readableBrowserExports;
 const queueMicrotask$2 = queueMicrotask_1;
@@ -11644,7 +11106,7 @@ let Socket$1 = class Socket extends stream.Duplex {
   _debug() {
     const args = [].slice.call(arguments);
     args[0] = "[" + this._id + "] " + args[0];
-    debug$7.apply(null, args);
+    debug$b.apply(null, args);
   }
 };
 Socket$1.WEBSOCKET_SUPPORT = !!_WebSocket;
@@ -11671,7 +11133,7 @@ let Tracker$1 = class Tracker extends EventEmitter$1 {
 };
 var tracker = Tracker$1;
 const clone = cloneExports;
-const debug$6 = browserExports$1("bittorrent-tracker:websocket-tracker");
+const debug$a = browserExports$1("bittorrent-tracker:websocket-tracker");
 const Peer$1 = simplePeer;
 const randombytes = browserExports;
 const Socket2 = simpleWebsocket;
@@ -11686,7 +11148,7 @@ const OFFER_TIMEOUT = 50 * 1e3;
 let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
   constructor(client2, announceUrl) {
     super(client2, announceUrl);
-    debug$6("new websocket tracker %s", announceUrl);
+    debug$a("new websocket tracker %s", announceUrl);
     this.peers = {};
     this.socket = null;
     this.reconnecting = false;
@@ -11844,7 +11306,7 @@ let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
   }
   _onAnnounceResponse(data) {
     if (data.info_hash !== this.client._infoHashBinary) {
-      debug$6(
+      debug$a(
         "ignoring websocket data from %s for %s (looking for %s: reused socket)",
         this.announceUrl,
         common$1.binaryToHex(data.info_hash),
@@ -11855,7 +11317,7 @@ let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
     if (data.peer_id && data.peer_id === this.client._peerIdBinary) {
       return;
     }
-    debug$6(
+    debug$a(
       "received %s from %s for %s",
       JSON.stringify(data),
       this.announceUrl,
@@ -11880,7 +11342,7 @@ let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
     }
     let peer;
     if (data.offer && data.peer_id) {
-      debug$6("creating peer (from remote offer)");
+      debug$a("creating peer (from remote offer)");
       peer = this._createPeer();
       peer.id = common$1.binaryToHex(data.peer_id);
       peer.once("signal", (answer) => {
@@ -11909,7 +11371,7 @@ let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
         peer.trackerTimeout = null;
         delete this.peers[offerId];
       } else {
-        debug$6(`got unexpected answer: ${JSON.stringify(data.answer)}`);
+        debug$a(`got unexpected answer: ${JSON.stringify(data.answer)}`);
       }
     }
   }
@@ -11948,26 +11410,26 @@ let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
       this._openSocket();
     }, ms2);
     if (this.reconnectTimer.unref) this.reconnectTimer.unref();
-    debug$6("reconnecting socket in %s ms", ms2);
+    debug$a("reconnecting socket in %s ms", ms2);
   }
   _send(params) {
     if (this.destroyed) return;
     this.expectingResponse = true;
     const message = JSON.stringify(params);
-    debug$6("send %s", message);
+    debug$a("send %s", message);
     this.socket.send(message);
   }
   _generateOffers(numwant, cb) {
     const self2 = this;
     const offers = [];
-    debug$6("generating %s offers", numwant);
+    debug$a("generating %s offers", numwant);
     for (let i = 0; i < numwant; ++i) {
       generateOffer();
     }
     checkDone();
     function generateOffer() {
       const offerId = randombytes(20).toString("hex");
-      debug$6("creating peer (from _generateOffers)");
+      debug$a("creating peer (from _generateOffers)");
       const peer = self2.peers[offerId] = self2._createPeer({ initiator: true });
       peer.once("signal", (offer) => {
         offers.push({
@@ -11977,7 +11439,7 @@ let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
         checkDone();
       });
       peer.trackerTimeout = setTimeout(() => {
-        debug$6("tracker timeout: destroying peer");
+        debug$a("tracker timeout: destroying peer");
         peer.trackerTimeout = null;
         delete self2.peers[offerId];
         peer.destroy();
@@ -11986,7 +11448,7 @@ let WebSocketTracker$1 = class WebSocketTracker extends Tracker2 {
     }
     function checkDone() {
       if (offers.length === numwant) {
-        debug$6("generated %s offers", numwant);
+        debug$a("generated %s offers", numwant);
         cb(offers);
       }
     }
@@ -12017,7 +11479,7 @@ WebSocketTracker$1._socketPool = socketPool;
 function noop() {
 }
 var websocketTracker = WebSocketTracker$1;
-const debug$5 = browserExports$1("bittorrent-tracker:client");
+const debug$9 = browserExports$1("bittorrent-tracker:client");
 const EventEmitter = eventsExports;
 const once2 = onceExports;
 const parallel = runParallel_1;
@@ -12040,7 +11502,7 @@ let Client$2 = class Client extends EventEmitter {
     this.infoHash = typeof opts.infoHash === "string" ? opts.infoHash.toLowerCase() : opts.infoHash.toString("hex");
     this._infoHashBuffer = Buffer$2.from(this.infoHash, "hex");
     this._infoHashBinary = this._infoHashBuffer.toString("binary");
-    debug$5("new client %s", this.infoHash);
+    debug$9("new client %s", this.infoHash);
     this.destroyed = false;
     this._port = opts.port;
     this._getAnnounceOpts = opts.getAnnounceOpts;
@@ -12103,7 +11565,7 @@ let Client$2 = class Client extends EventEmitter {
   start(opts) {
     opts = this._defaultAnnounceOpts(opts);
     opts.event = "started";
-    debug$5("send `start` %o", opts);
+    debug$9("send `start` %o", opts);
     this._announce(opts);
     this._trackers.forEach((tracker2) => {
       tracker2.setInterval();
@@ -12120,7 +11582,7 @@ let Client$2 = class Client extends EventEmitter {
   stop(opts) {
     opts = this._defaultAnnounceOpts(opts);
     opts.event = "stopped";
-    debug$5("send `stop` %o", opts);
+    debug$9("send `stop` %o", opts);
     this._announce(opts);
   }
   /**
@@ -12135,7 +11597,7 @@ let Client$2 = class Client extends EventEmitter {
     if (!opts) opts = {};
     opts = this._defaultAnnounceOpts(opts);
     opts.event = "completed";
-    debug$5("send `complete` %o", opts);
+    debug$9("send `complete` %o", opts);
     this._announce(opts);
   }
   /**
@@ -12149,7 +11611,7 @@ let Client$2 = class Client extends EventEmitter {
   update(opts) {
     opts = this._defaultAnnounceOpts(opts);
     if (opts.event) delete opts.event;
-    debug$5("send `update` %o", opts);
+    debug$9("send `update` %o", opts);
     this._announce(opts);
   }
   _announce(opts) {
@@ -12162,14 +11624,14 @@ let Client$2 = class Client extends EventEmitter {
    * @param {Object} opts
    */
   scrape(opts) {
-    debug$5("send `scrape`");
+    debug$9("send `scrape`");
     if (!opts) opts = {};
     this._trackers.forEach((tracker2) => {
       tracker2.scrape(opts);
     });
   }
   setInterval(intervalMs) {
-    debug$5("setInterval %d", intervalMs);
+    debug$9("setInterval %d", intervalMs);
     this._trackers.forEach((tracker2) => {
       tracker2.setInterval(intervalMs);
     });
@@ -12177,7 +11639,7 @@ let Client$2 = class Client extends EventEmitter {
   destroy(cb) {
     if (this.destroyed) return;
     this.destroyed = true;
-    debug$5("destroy");
+    debug$9("destroy");
     const tasks = this._trackers.map((tracker2) => (cb2) => {
       tracker2.destroy(cb2);
     });
@@ -12235,7 +11697,7 @@ bittorrentTracker.exports.Client = Client2;
 bittorrentTracker.exports.Server = Server;
 var bittorrentTrackerExports = bittorrentTracker.exports;
 const Client$1 = /* @__PURE__ */ getDefaultExportFromCjs$1(bittorrentTrackerExports);
-const debug$4 = createDebug("tracker");
+const debug$8 = createDebug("tracker");
 const trackerError = (err) => {
   if (err instanceof PeerlinkError) return err;
   const e = new PeerlinkError("TRACKER_FAILED", err && err.message ? err.message : String(err));
@@ -12270,18 +11732,18 @@ function createTrackerClient(core, infoHashHex, peerIdHex, swarm) {
 }
 function attachTrackerEvents(core, client2, swarm = core._room) {
   client2.on("error", (err) => {
-    debug$4("erro: %s", err && err.message);
+    debug$8("erro: %s", err && err.message);
     core.emit("error", trackerError(err));
   });
   client2.on("warning", (err) => {
-    debug$4("aviso: %s", err && err.message);
+    debug$8("aviso: %s", err && err.message);
     core.emit("trackerwarning", trackerError(err));
   });
   const connected = /* @__PURE__ */ new Set();
   const isRoom = !swarm || swarm.mode === "room";
   client2.on("update", (data) => {
     if (!data || !data.announce) return;
-    debug$4("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
+    debug$8("update de %s: %d seeders, %d leechers", data.announce, data.complete, data.incomplete);
     if (swarm) swarm.recordCount(data.announce, data.complete, data.incomplete);
     if (!isRoom) return;
     if (connected.has(data.announce)) return;
@@ -12290,7 +11752,7 @@ function attachTrackerEvents(core, client2, swarm = core._room) {
   });
   client2.on("trackerdisconnect", (url) => {
     if (!connected.delete(url)) return;
-    debug$4("desconectado de %s", url);
+    debug$8("desconectado de %s", url);
     core.emit("trackerdisconnect", url);
   });
   if (isRoom && typeof client2.destroy === "function") {
@@ -12305,22 +11767,22 @@ function attachTrackerEvents(core, client2, swarm = core._room) {
   client2.on("peer", (webrtcPeer) => {
     const dialing = !!swarm && swarm.mode === "dial";
     if (dialing && !webrtcPeer.initiator) {
-      debug$4("oferta de %s no endereço discado, descartando", shortId(webrtcPeer.id));
+      debug$8("oferta de %s no endereço discado, descartando", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
     const existing = webrtcPeer.id && core.peers.get(webrtcPeer.id);
     if (existing && existing.isAlive() && !dialing) {
       if (swarm && existing._swarm !== swarm) swarm.noteMember(webrtcPeer.id);
-      debug$4("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
+      debug$8("peer %s já conectado, descartando oferta", shortId(webrtcPeer.id));
       webrtcPeer.destroy();
       return;
     }
-    debug$4("novo peer %s", shortId(webrtcPeer.id));
+    debug$8("novo peer %s", shortId(webrtcPeer.id));
     new core.PeerHandle(core, webrtcPeer, swarm);
   });
 }
-const debug$3 = createDebug("swarm");
+const debug$7 = createDebug("swarm");
 const ANNOUNCE_MIN_DELAY = 2e3;
 const ANNOUNCE_MAX_DELAY = 3e4;
 const MAX_OFFERS = 5;
@@ -12367,7 +11829,7 @@ class Swarm {
     this.stop();
     this.infoHash = infoHash;
     this._offeredAt = -Infinity;
-    debug$3("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
+    debug$7("start (%s): infoHash %s", this.mode, infoHash.slice(0, 8));
     this.client = createTrackerClient(this.core, infoHash, this.core.id, this);
     this.kickAnnounce();
     return this.client;
@@ -12411,7 +11873,7 @@ class Swarm {
     this.announceTimer = unrefTimer(setTimeout(() => {
       this.announceTimer = null;
       if (!this._active() || this.connectedCount() > 0) return;
-      debug$3("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
+      debug$7("announce (sem peers), próximo em até %d ms", Math.min(delay * 2, ANNOUNCE_MAX_DELAY));
       try {
         this.client.update();
       } catch (e) {
@@ -12434,7 +11896,7 @@ class Swarm {
     this.reannounceTimer = unrefTimer(setTimeout(() => {
       this.reannounceTimer = null;
       if (!this._active()) return;
-      debug$3("peer perdido, re-anunciando");
+      debug$7("peer perdido, re-anunciando");
       try {
         this.client.update();
       } catch (e) {
@@ -12504,7 +11966,7 @@ class Swarm {
   }
   announceOpts() {
     const numwant = this.offersWanted();
-    debug$3("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
+    debug$7("anúncio (%s) com %d oferta(s) por tracker (%d peers)", this.mode, numwant, this.connectedCount());
     return { numwant };
   }
   // Anuncia agora. force: com o máximo de ofertas, ignorando targetPeers e a
@@ -12539,7 +12001,7 @@ function nextListenChange(timeMs, period, skew) {
   return Math.min(...candidates.filter((t) => t > timeMs));
 }
 const generateSecret = (randomBytes2 = null) => randomHex(32, randomBytes2);
-const debug$2 = createDebug("dial");
+const debug$6 = createDebug("dial");
 const DEFAULT_DIAL_TIMEOUT = 3e4;
 class DialAttempt {
   constructor(core, { secret, expectId = null, onEnd = null }) {
@@ -12573,7 +12035,7 @@ class DialAttempt {
       if (this._matches(peer)) this._finish(peer);
     };
     this.swarm = swarm;
-    debug$2("discando (época %d)%s", epoch, this.expectId ? " para " + shortId(this.expectId) : "");
+    debug$6("discando (época %d)%s", epoch, this.expectId ? " para " + shortId(this.expectId) : "");
     swarm.start(infoHash);
     this._rotateTimer = unrefTimer(setTimeout(
       () => this._join().catch((err) => this.fail(err)),
@@ -12588,12 +12050,12 @@ class DialAttempt {
   // conhece o segredo) é descartado e a tentativa continua.
   _accept(peer) {
     if (this._matches(peer)) return true;
-    debug$2("respondeu %s, esperado %s: descartando", shortId(peer.id), shortId(this.expectId));
+    debug$6("respondeu %s, esperado %s: descartando", shortId(peer.id), shortId(this.expectId));
     return false;
   }
   _finish(peer) {
     if (this.done) return;
-    debug$2("conectado a %s", shortId(peer.id));
+    debug$6("conectado a %s", shortId(peer.id));
     this._settle((w) => w.resolve(peer));
   }
   fail(err) {
@@ -12642,7 +12104,7 @@ class DialAttempt {
     if (this._onEnd) this._onEnd(this);
   }
 }
-const debug$1 = createDebug("tracker");
+const debug$5 = createDebug("tracker");
 const DEFAULT_TRACKER_RECONNECT = Object.freeze({ min: 1e3, max: 3e4, timeout: 15e3 });
 function reconnectDelay(retries, min2, max2, rand = Math.random) {
   const base = Math.min(max2, min2 * 2 ** Math.min(retries, 30));
@@ -12722,7 +12184,7 @@ function probeUrl(url, now2) {
   if (!pick) return false;
   const { timeout } = pick._peerlink.owner.config;
   if (!timeout || now2 - lastData <= TRACKER_ANNOUNCE_INTERVAL + timeout) return false;
-  debug$1("%s calado há %d ms: anúncio de teste", url, now2 - lastData);
+  debug$5("%s calado há %d ms: anúncio de teste", url, now2 - lastData);
   try {
     pick.announce({ ...pick.client._defaultAnnounceOpts(), numwant: 0 });
   } catch (e) {
@@ -12743,7 +12205,7 @@ function otherOnSocket(t, socket) {
 function wakeAll(why) {
   const now2 = Date.now();
   if (why !== "online" && now2 - lastWake < WAKE_MIN_INTERVAL) {
-    debug$1("%s: último wake há %d ms, ignorado", why, now2 - lastWake);
+    debug$5("%s: último wake há %d ms, ignorado", why, now2 - lastWake);
     return;
   }
   lastWake = now2;
@@ -12759,7 +12221,7 @@ function wakeAll(why) {
   }
   let probed = 0;
   for (const url of [...byUrl.keys()]) if (probeUrl(url, now2)) probed++;
-  debug$1("%s: %d tracker(s) caído(s) religado(s), %d URL(s) testada(s)", why, reopened, probed);
+  debug$5("%s: %d tracker(s) caído(s) religado(s), %d URL(s) testada(s)", why, reopened, probed);
 }
 class TrackerSockets {
   constructor(core) {
@@ -12776,7 +12238,7 @@ class TrackerSockets {
     for (const t of list) {
       if (!isWebSocketTracker(t) || t._peerlink) continue;
       if (!hasInternals(t)) {
-        debug$1("internos do bittorrent-tracker mudaram: %s fica com a reconexão original", t.announceUrl);
+        debug$5("internos do bittorrent-tracker mudaram: %s fica com a reconexão original", t.announceUrl);
         continue;
       }
       this._patch(t, client2, swarm);
@@ -12826,7 +12288,7 @@ class TrackerSockets {
         reopened++;
       }
     }
-    debug$1("reconnect(): %d tracker(s) caído(s) religado(s)", reopened);
+    debug$5("reconnect(): %d tracker(s) caído(s) religado(s)", reopened);
     for (const swarm of swarms) {
       if (typeof swarm._active === "function" && !swarm._active()) continue;
       if (this._hasSilentTracker(swarm)) {
@@ -12902,7 +12364,7 @@ class TrackerSockets {
       if (state2.released) return;
       const { min: min2, max: max2 } = self2.config;
       const delay = reconnectDelay(this.retries, min2, max2);
-      debug$1("reconectando a %s em %d ms (tentativa %d)", url, delay, this.retries + 1);
+      debug$5("reconectando a %s em %d ms (tentativa %d)", url, delay, this.retries + 1);
       this.reconnectTimer = unrefTimer(setTimeout(() => {
         this.reconnectTimer = null;
         if (state2.released || !isWaiting(this)) return;
@@ -12941,7 +12403,7 @@ class TrackerSockets {
         const special = opts && (opts.event === "stopped" || opts.event === "completed") || !this.socket || !this.socket.connected;
         const now2 = Date.now();
         if (!special && state2.minInterval && state2.announcedOn === this.socket && now2 - state2.lastAnnounce < state2.minInterval) {
-          debug$1("%s: anúncio adiado (min interval de %d ms)", url, state2.minInterval);
+          debug$5("%s: anúncio adiado (min interval de %d ms)", url, state2.minInterval);
           return;
         }
         if (!special) {
@@ -12960,7 +12422,7 @@ class TrackerSockets {
       orig.connect.call(this);
       if (wasDown) this.retries = retries;
       if (!wasDown || state2.released) return;
-      debug$1("reconectado a %s", url);
+      debug$5("reconectado a %s", url);
       for (const other of [...byUrl.get(url) || []]) {
         if (other !== this && isWaiting(other)) reopen(other, Math.max(other.retries, this.retries));
       }
@@ -12990,7 +12452,7 @@ class TrackerSockets {
       const s = this.socket;
       const gone = () => state2.released || this.destroyed || this.socket !== s || !s;
       const kill = () => {
-        debug$1("%s não respondeu em %d ms: fechando o socket", url, timeout);
+        debug$5("%s não respondeu em %d ms: fechando o socket", url, timeout);
         client2.emit("warning", new Error(`Tracker did not respond in ${timeout} ms: ${url}`));
         try {
           s.destroy();
@@ -13002,7 +12464,7 @@ class TrackerSockets {
         if (gone()) return;
         const other = otherOnSocket(this, s);
         if (!other) return kill();
-        debug$1("%s não respondeu a este swarm em %d ms: confirmando o socket por outro swarm", url, timeout);
+        debug$5("%s não respondeu a este swarm em %d ms: confirmando o socket por outro swarm", url, timeout);
         state2.probe = unrefTimer(setTimeout(() => {
           state2.probe = null;
           if (!gone()) kill();
@@ -13013,6 +12475,1132 @@ class TrackerSockets {
         }
       }, timeout));
     };
+  }
+}
+const RELAY_PROTOCOL_VERSION = 1;
+const FRAME = { PUB: 1, TO: 2, SIGNAL: 3 };
+const FRAME_NAMES = { [FRAME.PUB]: "pub", [FRAME.TO]: "to", [FRAME.SIGNAL]: "signal" };
+const ID_BYTES = 20;
+const TOPIC_BYTES = 16;
+const ROOM_TOPIC = "";
+const TS_BYTES = 8;
+const NONCE_BYTES = 12;
+const TAG_BYTES = 16;
+const TEXT_HEADER_BYTES = ID_BYTES + TS_BYTES + TOPIC_BYTES + 1;
+const FORMAT = { STRING: 0, JSON: 1, BYTES: 2 };
+const FORMAT_NAMES = { [FORMAT.STRING]: "string", [FORMAT.JSON]: "json", [FORMAT.BYTES]: "bytes" };
+const MAX_MESSAGE_SIZE = 15 * 1024;
+const HEX_RE = /^[0-9a-f]*$/;
+const isHexId = (s, bytes) => typeof s === "string" && s.length === bytes * 2 && HEX_RE.test(s);
+function hexToBytes(hex) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0 || !HEX_RE.test(hex)) {
+    throw new TypeError("Invalid hex string");
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function bytesToHex$1(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, "0");
+  return s;
+}
+const malformed = (msg) => new PeerlinkError("PROTOCOL", `Malformed relay frame: ${msg}`);
+const idBytes = (hex, what) => {
+  if (!isHexId(hex, ID_BYTES)) throw new TypeError(`${what} must be ${ID_BYTES * 2} lowercase hex characters`);
+  return hexToBytes(hex);
+};
+const topicBytes = (hex) => {
+  if (hex === ROOM_TOPIC) return new Uint8Array(TOPIC_BYTES);
+  if (!isHexId(hex, TOPIC_BYTES)) throw new TypeError(`topic must be '' or ${TOPIC_BYTES * 2} lowercase hex characters`);
+  return hexToBytes(hex);
+};
+const isZero = (u8) => u8.every((b) => b === 0);
+const topicHex = (u8) => isZero(u8) ? ROOM_TOPIC : bytesToHex$1(u8);
+const toU8 = (data) => {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  throw new TypeError("Frame must be binary");
+};
+const join = (parts) => {
+  let n = 0;
+  for (const p of parts) n += p.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+};
+const checkType = (type2) => {
+  if (!FRAME_NAMES[type2]) throw new TypeError(`Unknown relay frame type: ${type2}`);
+};
+function encodeClientFrame({ type: type2, topic, to, data }) {
+  checkType(type2);
+  const target = type2 === FRAME.PUB ? topicBytes(topic) : idBytes(to, "to");
+  return join([Uint8Array.of(type2), target, toU8(data)]);
+}
+function encodeServerFrame({ type: type2, from, topic, data }) {
+  checkType(type2);
+  const parts = [Uint8Array.of(type2), idBytes(from, "from")];
+  if (type2 === FRAME.PUB) parts.push(topicBytes(topic));
+  parts.push(toU8(data));
+  return join(parts);
+}
+function decodeServerFrame(buf) {
+  const u8 = toU8(buf);
+  if (u8.length < 1) throw malformed("empty");
+  const type2 = u8[0];
+  if (!FRAME_NAMES[type2]) throw malformed(`unknown type ${type2}`);
+  const head = 1 + ID_BYTES + (type2 === FRAME.PUB ? TOPIC_BYTES : 0);
+  if (u8.length < head) throw malformed("header too short");
+  const from = bytesToHex$1(u8.subarray(1, 1 + ID_BYTES));
+  const data = u8.subarray(head);
+  return type2 === FRAME.PUB ? { type: type2, from, topic: topicHex(u8.subarray(1 + ID_BYTES, head)), data } : { type: type2, from, data };
+}
+function encodePayload(data) {
+  if (typeof data === "string") return { format: FORMAT.STRING, bytes: new TextEncoder().encode(data) };
+  if (data instanceof Uint8Array) return { format: FORMAT.BYTES, bytes: data };
+  const json = JSON.stringify(data);
+  if (json === void 0) throw new TypeError("Payload is not serializable");
+  return { format: FORMAT.JSON, bytes: new TextEncoder().encode(json) };
+}
+function decodePayload(format, bytes) {
+  switch (format) {
+    case FORMAT.STRING:
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    case FORMAT.JSON:
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    case FORMAT.BYTES:
+      return bytes.slice();
+    default:
+      throw malformed(`unknown payload format ${format}`);
+  }
+}
+function encodeText({ from, ts, topic = ROOM_TOPIC, format, payload }) {
+  if (!Number.isSafeInteger(ts) || ts < 0) throw new TypeError("ts must be a non-negative safe integer");
+  if (!(format in FORMAT_NAMES)) throw new TypeError(`Unknown payload format: ${format}`);
+  const head = new Uint8Array(TEXT_HEADER_BYTES);
+  head.set(idBytes(from, "from"), 0);
+  new DataView(head.buffer).setBigUint64(ID_BYTES, BigInt(ts));
+  head.set(topicBytes(topic), ID_BYTES + TS_BYTES);
+  head[TEXT_HEADER_BYTES - 1] = format;
+  return join([head, toU8(payload)]);
+}
+function decodeText(buf) {
+  const u8 = toU8(buf);
+  if (u8.length < TEXT_HEADER_BYTES) throw malformed("text too short");
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const ts = dv.getBigUint64(ID_BYTES);
+  if (ts > BigInt(Number.MAX_SAFE_INTEGER)) throw malformed("ts out of range");
+  const format = u8[TEXT_HEADER_BYTES - 1];
+  if (!(format in FORMAT_NAMES)) throw malformed(`unknown payload format ${format}`);
+  return {
+    from: bytesToHex$1(u8.subarray(0, ID_BYTES)),
+    ts: Number(ts),
+    topic: topicHex(u8.subarray(ID_BYTES + TS_BYTES, ID_BYTES + TS_BYTES + TOPIC_BYTES)),
+    format,
+    payload: u8.subarray(TEXT_HEADER_BYTES)
+  };
+}
+function relayAad(room, type2) {
+  checkType(type2);
+  return join([idBytes(room, "room"), Uint8Array.of(type2)]);
+}
+const debug$4 = createDebug("relay");
+const DEFAULT_RELAY = Object.freeze({
+  fallback: "none",
+  acceptConnections: true,
+  maxMessageSize: MAX_MESSAGE_SIZE,
+  replayWindow: 6e4,
+  seenTtl: 18e4,
+  reconnect: Object.freeze({ min: 1e3, max: 3e4 })
+});
+const RELAY_JOIN_TIMEOUT = 1e4;
+const RELAY_PING_INTERVAL = 25e3;
+const RELAY_PING_TIMEOUT = 1e4;
+function relayReconnectDelay(failures, min2, max2, rand = Math.random) {
+  if (failures <= 0) return Math.round(rand() * min2);
+  const cap = Math.min(max2, min2 * 2 ** Math.min(failures, 30));
+  return Math.round(min2 + rand() * (cap - min2));
+}
+const relayError = (message, cause) => {
+  const err = new PeerlinkError("RELAY_FAILED", message);
+  if (cause) err.cause = cause;
+  return err;
+};
+class RelayClient {
+  constructor(core, opts) {
+    this.core = core;
+    this.opts = opts;
+    this.urls = opts.urls.slice();
+    this.urlIndex = 0;
+    this.state = "idle";
+    this.ws = null;
+    this.url = null;
+    this.room = null;
+    this.failures = 0;
+    this.token = core.randomHex(32);
+    this._retryTimer = null;
+    this._joinTimer = null;
+    this._pingTimer = null;
+    this._pongTimer = null;
+    this._joinedWaiters = [];
+    this._joinedAt = 0;
+    this.pingInterval = RELAY_PING_INTERVAL;
+    this.pingTimeout = RELAY_PING_TIMEOUT;
+    this.joinTimeout = RELAY_JOIN_TIMEOUT;
+    this.rand = Math.random;
+    this.onFrame = null;
+    this.onUp = null;
+    this.onDown = null;
+    this.onServerError = null;
+    this.onJoined = null;
+    this._onOnline = () => this._wake("online");
+    this._onVisibility = () => {
+      if (globalThis.document && globalThis.document.visibilityState === "visible") this._wake("visible");
+    };
+  }
+  get active() {
+    return this.room !== null;
+  }
+  get connected() {
+    return this.state === "joined";
+  }
+  // Entra (ou troca para) a sala `room`. Resolve quando estiver na sala; não
+  // rejeita (falhas viram 'relaywarning' e a reconexão continua).
+  start(room) {
+    const changed = this.room !== room;
+    const wasActive = this.active;
+    this.room = room;
+    if (!wasActive) this._watchGlobal(true);
+    if (this.state === "joined" || this.state === "joining") {
+      if (changed) {
+        if (this.state === "joined") this._emitDisconnect();
+        this._sendJoin();
+      }
+    } else if (this.state === "connecting") ;
+    else {
+      this._clearRetry();
+      this._connect();
+    }
+    return this.whenJoined();
+  }
+  whenJoined() {
+    if (this.state === "joined") return Promise.resolve();
+    return new Promise((resolve) => this._joinedWaiters.push(resolve));
+  }
+  // Sai da sala e fecha o socket. Sem reconexão até o próximo start().
+  stop() {
+    if (!this.active && this.state === "idle") return;
+    const wasJoined = this.state === "joined";
+    this.room = null;
+    this._watchGlobal(false);
+    this._clearRetry();
+    if (wasJoined) this.sendJson({ type: "leave" });
+    this._closeSocket();
+    this.state = "idle";
+    this.failures = 0;
+    if (wasJoined) this._emitDisconnect();
+    this._resolveWaiters();
+  }
+  // Reconecta agora, zerando o backoff, se está esperando. Conectado, confere
+  // o socket com um ping. Sem efeito parado.
+  reconnect() {
+    if (!this.active) return;
+    if (this.state === "waiting") {
+      this._clearRetry();
+      this.failures = 0;
+      this._connect();
+    } else if (this.state === "joined") {
+      this._probe();
+    }
+  }
+  sendJson(obj) {
+    const ws2 = this.ws;
+    if (!ws2 || ws2.readyState !== 1) return false;
+    try {
+      ws2.send(JSON.stringify(obj));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  // Frame binário (pub, to, signal). Só com a sala aberta.
+  sendBinary(u8) {
+    if (this.state !== "joined") return false;
+    try {
+      this.ws.send(u8);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  get bufferedAmount() {
+    return this.ws ? this.ws.bufferedAmount || 0 : 0;
+  }
+  // ---- internos ----
+  _WebSocket() {
+    const W = this.core.opts.WebSocket || globalThis.WebSocket;
+    if (typeof W !== "function") throw relayError("No WebSocket implementation available");
+    return W;
+  }
+  _connect() {
+    if (!this.active) return;
+    const url = this.urls[this.urlIndex % this.urls.length];
+    this.url = url;
+    this.state = "connecting";
+    debug$4("conectando a %s", url);
+    let ws2;
+    try {
+      ws2 = new (this._WebSocket())(url);
+    } catch (e) {
+      this._fail(relayError(`Relay connection failed: ${url}`, e));
+      return;
+    }
+    ws2.binaryType = "arraybuffer";
+    this.ws = ws2;
+    this._joinTimer = unrefTimer(setTimeout(() => {
+      if (this.ws === ws2) this._fail(relayError(`Relay did not answer in ${this.joinTimeout} ms: ${url}`));
+    }, this.joinTimeout));
+    ws2.onopen = () => {
+      if (this.ws !== ws2) return;
+      this._sendJoin();
+    };
+    ws2.onmessage = (ev) => {
+      if (this.ws !== ws2) return;
+      this._onMessage(ev.data);
+    };
+    ws2.onerror = () => {
+    };
+    ws2.onclose = (ev) => {
+      if (this.ws !== ws2) return;
+      this._onClose(ev && ev.code);
+    };
+  }
+  _sendJoin() {
+    this.state = "joining";
+    this.sendJson({ type: "join", v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token });
+  }
+  _onMessage(data) {
+    this._alive();
+    if (typeof data !== "string") {
+      if (this.state === "joined" && this.onFrame) this.onFrame(new Uint8Array(data));
+      return;
+    }
+    let msg;
+    try {
+      msg = JSON.parse(data);
+    } catch (e) {
+      debug$4("JSON inválido do relay");
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+    switch (msg.type) {
+      case "joined":
+        if (this.state === "joining" && msg.peerId === this.core.id) this._joined();
+        return;
+      case "pong":
+        return;
+      case "erro":
+        if (msg.ref === "join") {
+          this._fail(relayError(`Relay refused to join: ${msg.motivo}`), { keepUrl: msg.motivo !== "versao" });
+        } else if (this.onServerError) {
+          this.onServerError(msg);
+        } else {
+          debug$4("erro do relay: %s (%s)", msg.motivo, msg.ref);
+        }
+        return;
+      default:
+        debug$4("mensagem desconhecida do relay: %s", msg.type);
+    }
+  }
+  _joined() {
+    clearTimeout(this._joinTimer);
+    this._joinTimer = null;
+    this.state = "joined";
+    this.failures = 0;
+    this._joinedAt = Date.now();
+    debug$4("na sala do relay %s", this.url);
+    this._schedulePing();
+    if (this.onJoined) this.onJoined();
+    if (this.onUp) this.onUp();
+    this.core.emit("relayconnect", this.url);
+    this._resolveWaiters();
+  }
+  _resolveWaiters() {
+    const waiters = this._joinedWaiters;
+    this._joinedWaiters = [];
+    for (const w of waiters) w();
+  }
+  // Tentativa que falhou antes ou durante o join. keepUrl: o servidor
+  // respondeu mas recusou por algo passageiro (peer-em-uso, sala-cheia...),
+  // então vale tentar a mesma URL; senão, passa para a próxima.
+  _fail(err, { keepUrl = false } = {}) {
+    debug$4("falha: %s", err.message);
+    this.core.emit("relaywarning", err);
+    this._closeSocket();
+    this.failures++;
+    if (this.onDown) this.onDown();
+    if (!keepUrl) this.urlIndex = (this.urlIndex + 1) % this.urls.length;
+    this._scheduleRetry();
+  }
+  _onClose(code) {
+    const wasJoined = this.state === "joined";
+    const url = this.url;
+    this._closeSocket();
+    if (wasJoined) {
+      debug$4("relay caiu (%s): %s", code, url);
+      this._emitDisconnect(url);
+      this.failures = 0;
+      if (this.onDown) this.onDown();
+      this._scheduleRetry();
+    } else if (this.active) {
+      this._fail(relayError(`Relay connection closed before joining (${code}): ${url}`));
+    }
+  }
+  _scheduleRetry() {
+    if (!this.active) {
+      this.state = "idle";
+      return;
+    }
+    this.state = "waiting";
+    const { min: min2, max: max2 } = this.opts.reconnect;
+    const delay = relayReconnectDelay(this.failures, min2, max2, this.rand);
+    debug$4("nova tentativa em %d ms", delay);
+    this._retryTimer = unrefTimer(setTimeout(() => {
+      this._retryTimer = null;
+      this._connect();
+    }, delay));
+  }
+  _clearRetry() {
+    clearTimeout(this._retryTimer);
+    this._retryTimer = null;
+  }
+  _emitDisconnect(url = this.url) {
+    this.core.emit("relaydisconnect", url);
+  }
+  _closeSocket() {
+    clearTimeout(this._joinTimer);
+    clearTimeout(this._pingTimer);
+    clearTimeout(this._pongTimer);
+    this._joinTimer = this._pingTimer = this._pongTimer = null;
+    const ws2 = this.ws;
+    this.ws = null;
+    if (!ws2) return;
+    ws2.onopen = ws2.onmessage = ws2.onclose = null;
+    ws2.onerror = () => {
+    };
+    try {
+      ws2.close();
+    } catch (e) {
+    }
+  }
+  // ---- batimento ----
+  // Qualquer coisa recebida prova que o socket vive.
+  _alive() {
+    clearTimeout(this._pongTimer);
+    this._pongTimer = null;
+    if (this.state === "joined") this._schedulePing();
+  }
+  _schedulePing() {
+    clearTimeout(this._pingTimer);
+    this._pingTimer = unrefTimer(setTimeout(() => this._probe(), this.pingInterval));
+  }
+  _probe() {
+    if (this.state !== "joined" || this._pongTimer) return;
+    const ws2 = this.ws;
+    this.sendJson({ type: "ping" });
+    this._pongTimer = unrefTimer(setTimeout(() => {
+      if (this.ws !== ws2) return;
+      debug$4("relay sem resposta ao ping: %s", this.url);
+      this._onClose("ping-timeout");
+    }, this.pingTimeout));
+  }
+  // 'online' ou volta à aba: reconecta agora se está esperando; conectado,
+  // confere o socket (provavelmente morto se a rede mudou).
+  _wake(why) {
+    if (!this.active) return;
+    debug$4("wake (%s)", why);
+    this.reconnect();
+  }
+  _watchGlobal(on) {
+    const g2 = globalThis;
+    const doc = g2.document;
+    const method = on ? "addEventListener" : "removeEventListener";
+    if (typeof g2[method] === "function" && doc) g2[method]("online", this._onOnline);
+    if (doc && typeof doc[method] === "function") doc[method]("visibilitychange", this._onVisibility);
+  }
+}
+const ROOM_CONTEXT = "peerlink-relay|";
+const TOPIC_CONTEXT = "peerlink-topic|";
+const KEY_CONTEXT = "peerlink-relay-key|";
+const KEY_BYTES = 32;
+const utf8 = (s) => new TextEncoder().encode(s);
+const requireAdapter = (a, fns) => {
+  for (const fn2 of fns) {
+    if (!a || typeof a[fn2] !== "function") throw new TypeError(`relay requires a cryptoAdapter with ${fn2}`);
+  }
+};
+async function deriveRelayRoom(adapter, identifier, secret) {
+  if (typeof identifier !== "string" || !identifier) throw new TypeError("identifier required");
+  if (secret) {
+    requireAdapter(adapter, ["hmacSha256"]);
+    return (await adapter.hmacSha256(secret, ROOM_CONTEXT + identifier)).slice(0, 40);
+  }
+  requireAdapter(adapter, ["sha1"]);
+  return adapter.sha1(ROOM_CONTEXT + identifier);
+}
+async function deriveTopicId(adapter, name, secret) {
+  if (typeof name !== "string") throw new TypeError("topic must be a string");
+  if (name === ROOM_TOPIC) return ROOM_TOPIC;
+  let hex;
+  if (secret) {
+    requireAdapter(adapter, ["hmacSha256"]);
+    hex = await adapter.hmacSha256(secret, TOPIC_CONTEXT + name);
+  } else {
+    requireAdapter(adapter, ["sha256"]);
+    hex = await adapter.sha256(utf8(TOPIC_CONTEXT + name));
+  }
+  return hex.slice(0, TOPIC_BYTES * 2);
+}
+const randomBytes = (adapter, n) => {
+  if (adapter && typeof adapter.randomBytes === "function") return adapter.randomBytes(n);
+  const c = globalThis.crypto;
+  if (!c || typeof c.getRandomValues !== "function") throw new Error("crypto.getRandomValues is not available");
+  return c.getRandomValues(new Uint8Array(n));
+};
+async function createRelayCipher(adapter, { identifier, secret, room }) {
+  if (!secret) {
+    return {
+      encrypted: false,
+      seal: async (type2, text) => text,
+      open: async (type2, data) => data
+    };
+  }
+  requireAdapter(adapter, ["hkdfSha256", "aesGcmKey", "aesGcmSeal", "aesGcmOpen"]);
+  const key = await adapter.aesGcmKey(await adapter.hkdfSha256(secret, KEY_CONTEXT + identifier, KEY_BYTES));
+  const aads = {
+    [FRAME.PUB]: relayAad(room, FRAME.PUB),
+    [FRAME.TO]: relayAad(room, FRAME.TO),
+    [FRAME.SIGNAL]: relayAad(room, FRAME.SIGNAL)
+  };
+  const aadFor = (type2) => {
+    const aad = aads[type2];
+    if (!aad) throw new TypeError(`Unknown relay frame type: ${type2}`);
+    return aad;
+  };
+  return {
+    encrypted: true,
+    seal: async (type2, text) => {
+      const nonce = randomBytes(adapter, NONCE_BYTES);
+      const sealed = await adapter.aesGcmSeal(key, nonce, text, aadFor(type2));
+      const out = new Uint8Array(NONCE_BYTES + sealed.length);
+      out.set(nonce, 0);
+      out.set(sealed, NONCE_BYTES);
+      return out;
+    },
+    // Lança se a autenticação falhar.
+    open: async (type2, data) => {
+      if (data.length < NONCE_BYTES + TAG_BYTES) throw new Error("Ciphertext too short");
+      return adapter.aesGcmOpen(key, data.subarray(0, NONCE_BYTES), data.subarray(NONCE_BYTES), aadFor(type2));
+    }
+  };
+}
+async function packRelayData(cipher, { type: type2, from, topic = ROOM_TOPIC, payload, ts = Date.now(), maxSize = MAX_MESSAGE_SIZE }) {
+  const { format, bytes } = encodePayload(payload);
+  if (bytes.length > maxSize) {
+    throw new PeerlinkError("TOO_LARGE", `Relay message too large: ${bytes.length} bytes (max ${maxSize})`);
+  }
+  const text = encodeText({ from, ts, topic: type2 === FRAME.PUB ? topic : ROOM_TOPIC, format, payload: bytes });
+  return cipher.seal(type2, text);
+}
+async function unpackRelayData(cipher, { type: type2, from, topic = ROOM_TOPIC, data }) {
+  let text;
+  try {
+    text = await cipher.open(type2, data);
+  } catch (e) {
+    throw new PeerlinkError("PROTOCOL", "Relay message failed authentication");
+  }
+  const t = decodeText(text);
+  if (t.from !== from) throw new PeerlinkError("PROTOCOL", "Relay message sender does not match the server");
+  const expectedTopic = type2 === FRAME.PUB ? topic : ROOM_TOPIC;
+  if (t.topic !== expectedTopic) throw new PeerlinkError("PROTOCOL", "Relay message topic does not match the frame");
+  let payload;
+  try {
+    payload = decodePayload(t.format, t.payload);
+  } catch (e) {
+    throw new PeerlinkError("PROTOCOL", "Relay message payload is invalid");
+  }
+  return { from: t.from, ts: t.ts, topic: t.topic, payload };
+}
+const debug$3 = createDebug("relay");
+const MAX_TOPICS = 64;
+class RelayMessaging {
+  constructor(core, client2) {
+    this.core = core;
+    this.client = client2;
+    this.topics = /* @__PURE__ */ new Map();
+    this.topicNames = /* @__PURE__ */ new Map();
+    this.onSignal = null;
+    this.onSignalAbsent = null;
+    this._topicIds = /* @__PURE__ */ new Map();
+    this.seen = /* @__PURE__ */ new Map();
+    this._inbound = Promise.resolve();
+    this._outbound = Promise.resolve();
+    this.now = () => Date.now();
+    client2.onFrame = (u8) => this._enqueueInbound(u8);
+    client2.onServerError = (msg) => this._onServerError(msg);
+    client2.onJoined = () => this._resubscribe();
+  }
+  get opts() {
+    return this.core.opts.relay;
+  }
+  // ---- tópicos ----
+  async _topicId(name) {
+    let id = this._topicIds.get(name);
+    if (id === void 0) {
+      id = await deriveTopicId(this.core.opts.cryptoAdapter, name, this.core.opts.secret);
+      this._topicIds.set(name, id);
+    }
+    return id;
+  }
+  subscribe(name) {
+    checkTopicName(name);
+    if (name === ROOM_TOPIC || this.topics.has(name)) return;
+    if (this.topics.size >= MAX_TOPICS) {
+      throw new RangeError(`Too many topics: at most ${MAX_TOPICS} besides the room`);
+    }
+    this.topics.set(name, null);
+    this._topicId(name).then((id) => {
+      if (!this.topics.has(name) || this.topics.get(name) !== null) return;
+      this.topics.set(name, id);
+      this.topicNames.set(id, name);
+      this.client.sendJson({ type: "sub", topics: [id] });
+    }, (err) => {
+      this.topics.delete(name);
+      this.core.emit("relaywarning", relayFailed(`Could not derive topic id: ${err && err.message}`, err));
+    });
+  }
+  unsubscribe(name) {
+    checkTopicName(name);
+    if (!this.topics.has(name)) return;
+    const id = this.topics.get(name);
+    this.topics.delete(name);
+    if (id) {
+      this.topicNames.delete(id);
+      this.client.sendJson({ type: "unsub", topics: [id] });
+    }
+  }
+  // Cada `joined` (primeiro, depois de queda ou troca de sala) reenvia os tópicos.
+  _resubscribe() {
+    const ids = [...this.topics.values()].filter(Boolean);
+    if (ids.length) this.client.sendJson({ type: "sub", topics: ids });
+  }
+  // ---- saída ----
+  broadcast(data, { topic = ROOM_TOPIC } = {}) {
+    checkTopicName(topic);
+    return this._enqueueOutbound(async () => {
+      const topicId = await this._topicId(topic);
+      return this._send(FRAME.PUB, { topic: topicId }, data);
+    });
+  }
+  sendTo(peerId, data) {
+    if (typeof peerId !== "string" || !isHexId(peerId.toLowerCase(), ID_BYTES)) {
+      return Promise.reject(new TypeError("peerId must be 40 hex characters"));
+    }
+    const to = peerId.toLowerCase();
+    return this._enqueueOutbound(() => this._send(FRAME.TO, { to }, data));
+  }
+  // Oferta/resposta de connectTo. Limite do protocolo, e não o relay.maxMessageSize
+  // do app: um SDP sem trickle tem alguns KB.
+  sendSignal(to, payload) {
+    return this._enqueueOutbound(() => this._send(FRAME.SIGNAL, { to }, payload, MAX_MESSAGE_SIZE));
+  }
+  _enqueueOutbound(task) {
+    const run = this._outbound.then(task);
+    this._outbound = run.then(() => {
+    }, () => {
+    });
+    return run;
+  }
+  // Conexões WebRTC que recebem broadcast/sendTo no modo degradado: as da
+  // sala (tracker ou connectTo), vivas e com o frame RELAY (protocolo v4+).
+  _meshPeers() {
+    return [...this.core.peers.values()].filter((p) => (p.source === "room" || p.source === "relay") && p.isAlive() && p.protocolVersion >= RELAY_MIN_VERSION);
+  }
+  _degraded() {
+    const fb = this.core._relayFallback;
+    return !!fb && fb.active && !this.client.connected;
+  }
+  async _send(type2, target, payload, maxSize = this.opts.maxMessageSize) {
+    const cipher = this.core._relayCipher;
+    if (!cipher) throw relayFailed("Relay is not connected");
+    if (!this.client.connected) {
+      if (type2 !== FRAME.SIGNAL && this._degraded()) return this._sendMesh(cipher, type2, target, payload, maxSize);
+      throw relayFailed("Relay is not connected");
+    }
+    const data = await packRelayData(cipher, {
+      type: type2,
+      from: this.core.id,
+      topic: target.topic,
+      payload,
+      ts: this.now(),
+      maxSize
+    });
+    if (cipher !== this.core._relayCipher || !this.client.connected) throw relayFailed("Relay is not connected");
+    const frame = encodeClientFrame({ type: type2, topic: target.topic, to: target.to, data });
+    if (!this.client.sendBinary(frame)) throw relayFailed("Relay is not connected");
+  }
+  // Modo degradado (servidor.md, 8): o mesmo `data` cifrado vai num frame RELAY
+  // pelas conexões WebRTC, com o cabeçalho que o servidor montaria. O `from`
+  // é conferido por quem recebe contra o id da conexão.
+  async _sendMesh(cipher, type2, target, payload, maxSize) {
+    let peers;
+    if (type2 === FRAME.TO) {
+      const peer = this._meshPeers().find((p) => p.id === target.to);
+      if (!peer) {
+        const err = new PeerlinkError("UNREACHABLE", `Peer ${shortId(target.to)} is not connected (relay down)`);
+        err.peerId = target.to;
+        throw err;
+      }
+      peers = [peer];
+    } else {
+      peers = this._meshPeers();
+    }
+    const data = await packRelayData(cipher, { type: type2, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+    if (cipher !== this.core._relayCipher) throw relayFailed("Relay room changed");
+    const frame = encodeServerFrame({ type: type2, from: this.core.id, topic: target.topic, data });
+    for (const peer of peers) peer.sendRaw(TYPES.RELAY, 0, 0, 0, frame);
+  }
+  // Frame RELAY recebido por uma conexão WebRTC (modo degradado de quem enviou).
+  receiveFromPeer(peer, payload) {
+    if (peer.source !== "room" && peer.source !== "relay") return;
+    let f;
+    try {
+      f = decodeServerFrame(payload);
+    } catch (e) {
+      return;
+    }
+    if (f.type === FRAME.SIGNAL || f.from !== peer.id) return;
+    this._enqueueFrame(f);
+  }
+  // ---- entrada ----
+  _enqueueInbound(u8) {
+    let f;
+    try {
+      f = decodeServerFrame(u8);
+    } catch (e) {
+      debug$3("frame do relay descartado: %s", e && e.message);
+      return;
+    }
+    this._enqueueFrame(f);
+  }
+  _enqueueFrame(f) {
+    this._inbound = this._inbound.then(() => this._receive(f)).catch((err) => {
+      debug$3("mensagem descartada: %s", err && err.message);
+    });
+  }
+  async _receive(f) {
+    const cipher = this.core._relayCipher;
+    if (!cipher) return;
+    let topicName = ROOM_TOPIC;
+    if (f.type === FRAME.PUB && f.topic !== ROOM_TOPIC) {
+      topicName = this.topicNames.get(f.topic);
+      if (topicName === void 0) throw new Error("topic not subscribed");
+    }
+    const id = await this.core.opts.cryptoAdapter.sha256(f.data);
+    const key = f.type + ":" + id;
+    const now2 = this.now();
+    this._pruneSeen(now2);
+    if (this.seen.has(key)) throw new Error("duplicate");
+    const msg = await unpackRelayData(cipher, { type: f.type, from: f.from, topic: f.topic, data: f.data });
+    if (cipher !== this.core._relayCipher) throw new Error("room changed");
+    if (Math.abs(now2 - msg.ts) > this.opts.replayWindow) throw new Error("outside the replay window");
+    if (this.seen.has(key)) throw new Error("duplicate");
+    this.seen.set(key, now2 + this.opts.seenTtl);
+    if (f.type === FRAME.SIGNAL) {
+      if (this.onSignal) this.onSignal(msg.from, msg.payload);
+    } else if (f.type === FRAME.PUB) {
+      this.core.emit("broadcast", { from: msg.from, topic: topicName, data: msg.payload, id });
+    } else {
+      this.core.emit("direct", { from: msg.from, data: msg.payload, id });
+    }
+  }
+  _pruneSeen(now2) {
+    for (const [key, expires] of this.seen) {
+      if (expires > now2) break;
+      this.seen.delete(key);
+    }
+  }
+  // ---- erros do servidor ----
+  _onServerError(msg) {
+    if (msg.motivo === "ausente" && msg.ref === "to") {
+      const err2 = new PeerlinkError("UNREACHABLE", `Peer ${shortId(msg.to)} is not in the relay room`);
+      err2.peerId = typeof msg.to === "string" ? msg.to : null;
+      this.core.emit("relaywarning", err2);
+      return;
+    }
+    if (msg.ref === "signal") {
+      if (msg.motivo === "ausente" && this.onSignalAbsent && typeof msg.to === "string") this.onSignalAbsent(msg.to);
+      return;
+    }
+    const err = relayFailed(`Relay error: ${msg.motivo} (${msg.ref})`);
+    err.motivo = msg.motivo;
+    this.core.emit("relaywarning", err);
+  }
+}
+function checkTopicName(name) {
+  if (typeof name !== "string") throw new TypeError("topic must be a string");
+}
+function relayFailed(message, cause) {
+  const err = new PeerlinkError("RELAY_FAILED", message);
+  if (cause) err.cause = cause;
+  return err;
+}
+const debug$2 = createDebug("relay");
+const DEFAULT_CONNECT_TIMEOUT = 3e4;
+const MAX_PENDING_INBOUND = 16;
+const SID_RE = /^[0-9a-f]{16}$/;
+class RelayConnect {
+  constructor(core, messaging) {
+    this.core = core;
+    this.messaging = messaging;
+    this.attempts = /* @__PURE__ */ new Map();
+    this.pendingInbound = /* @__PURE__ */ new Set();
+    this.createPeer = (opts) => new SimplePeer(opts);
+    const self2 = this;
+    this.swarm = {
+      mode: "relay",
+      get secret() {
+        return core.opts.secret || null;
+      },
+      members: /* @__PURE__ */ new Set(),
+      noteMember() {
+      },
+      onPeerRemoved() {
+      },
+      acceptPeer: (peer) => self2._acceptPeer(peer),
+      onPeerConnect: (peer) => self2._onPeerConnect(peer),
+      onDuplicate: (existing) => self2._settle(existing.id, (w) => w.resolve(existing))
+    };
+  }
+  // ---- saída ----
+  connectTo(peerId, { timeout = DEFAULT_CONNECT_TIMEOUT, signal = null } = {}) {
+    if (typeof peerId !== "string" || !isHexId(peerId.toLowerCase(), ID_BYTES)) {
+      return Promise.reject(new TypeError("peerId must be 40 hex characters"));
+    }
+    if (timeout !== Infinity && !(Number.isSafeInteger(timeout) && timeout > 0)) {
+      return Promise.reject(new RangeError("timeout must be a positive integer (ms) or Infinity"));
+    }
+    const id = peerId.toLowerCase();
+    if (id === this.core.id) return Promise.reject(new TypeError("Cannot connect to self"));
+    if (signal && signal.aborted) return Promise.reject(new PeerlinkError("ABORTED", "connectTo aborted"));
+    const existing = this.core.peers.get(id);
+    if (existing && existing.isAlive()) return Promise.resolve(existing);
+    if (!this.core._relay.connected) {
+      return Promise.reject(new PeerlinkError("RELAY_FAILED", "Relay is not connected"));
+    }
+    let attempt = this.attempts.get(id);
+    if (!attempt) attempt = this._startAttempt(id);
+    return this._wait(attempt, { timeout, signal });
+  }
+  _startAttempt(id) {
+    const attempt = { id, sid: this.core.randomHex(8), sp: null, handle: null, waiters: /* @__PURE__ */ new Set(), done: false };
+    this.attempts.set(id, attempt);
+    debug$2("connectTo %s", shortId(id));
+    const sp = this._newPeer(true, id, (err) => this._fail(attempt, err));
+    attempt.sp = sp;
+    sp.once("signal", (offer) => {
+      if (attempt.done || attempt.sp !== sp) return;
+      this._sendSignal(id, { k: "offer", sid: attempt.sid, sdp: offer }).catch((err) => this._fail(attempt, err));
+    });
+    return attempt;
+  }
+  _wait(attempt, { timeout, signal }) {
+    return new Promise((resolve, reject) => {
+      const w = { resolve, reject, timer: null, signal, onAbort: null };
+      const leave = (err) => {
+        if (!attempt.waiters.delete(w)) return;
+        this._release(w);
+        reject(err);
+        if (attempt.waiters.size === 0) this._abandon(attempt);
+      };
+      if (Number.isFinite(timeout)) {
+        w.timer = unrefTimer(setTimeout(() => leave(new PeerlinkError("TIMEOUT", "connectTo timed out")), timeout));
+      }
+      if (signal) {
+        w.onAbort = () => leave(new PeerlinkError("ABORTED", "connectTo aborted"));
+        signal.addEventListener("abort", w.onAbort, { once: true });
+      }
+      attempt.waiters.add(w);
+    });
+  }
+  _release(w) {
+    clearTimeout(w.timer);
+    if (w.signal && w.onAbort) w.signal.removeEventListener("abort", w.onAbort);
+  }
+  // Ninguém mais espera: desiste da tentativa (fecha o que ainda não conectou).
+  _abandon(attempt) {
+    if (attempt.done) return;
+    attempt.done = true;
+    if (this.attempts.get(attempt.id) === attempt) this.attempts.delete(attempt.id);
+    this._dropPeer(attempt.sp);
+    if (attempt.handle && !attempt.handle.ready) attempt.handle._close("local");
+  }
+  _settle(id, deliver) {
+    const attempt = this.attempts.get(id);
+    if (!attempt || attempt.done) return;
+    attempt.done = true;
+    this.attempts.delete(id);
+    const waiters = [...attempt.waiters];
+    attempt.waiters.clear();
+    for (const w of waiters) {
+      this._release(w);
+      deliver(w);
+    }
+  }
+  _fail(attempt, err) {
+    if (attempt.done) return;
+    debug$2("connectTo %s falhou: %s", shortId(attempt.id), err && err.message);
+    this._dropPeer(attempt.sp);
+    if (attempt.handle && !attempt.handle.ready) attempt.handle._close("connection");
+    this._settle(attempt.id, (w) => w.reject(err));
+  }
+  // ---- entrada (sinalização vinda do relay) ----
+  onSignal(from, msg) {
+    if (!msg || typeof msg !== "object" || typeof msg.sid !== "string" || !SID_RE.test(msg.sid)) return;
+    if (this.core.paused || this.core.destroyed) return;
+    if (msg.k === "offer") this._onOffer(from, msg);
+    else if (msg.k === "answer") this._onAnswer(from, msg);
+    else if (msg.k === "reject") this._onReject(from, msg);
+  }
+  _onOffer(from, msg) {
+    if (!isSdp(msg.sdp, "offer")) return;
+    if (!this.core.opts.relay.acceptConnections) {
+      debug$2("oferta de %s recusada (acceptConnections: false)", shortId(from));
+      this._sendSignal(from, { k: "reject", sid: msg.sid }).catch(() => {
+      });
+      return;
+    }
+    const attempt = this.attempts.get(from);
+    if (attempt && !attempt.handle) {
+      if (this.core.id < from) {
+        debug$2("connectTo simultâneo com %s: fica a nossa oferta", shortId(from));
+        return;
+      }
+      debug$2("connectTo simultâneo com %s: fica a oferta dele", shortId(from));
+      this._dropPeer(attempt.sp);
+      attempt.sp = null;
+    }
+    if (this.pendingInbound.size >= MAX_PENDING_INBOUND) {
+      debug$2("oferta de %s recusada: conexões de entrada demais no handshake", shortId(from));
+      this._sendSignal(from, { k: "reject", sid: msg.sid }).catch(() => {
+      });
+      return;
+    }
+    const sp = this._newPeer(false, from, () => {
+    });
+    sp.once("signal", (answer) => {
+      this._sendSignal(from, { k: "answer", sid: msg.sid, sdp: answer }).catch(() => sp.destroy());
+    });
+    const handle = this._createHandle(sp, from);
+    if (attempt && !attempt.done) attempt.handle = handle;
+    try {
+      sp.signal(msg.sdp);
+    } catch (e) {
+      handle._close("protocol");
+    }
+  }
+  _onAnswer(from, msg) {
+    const attempt = this.attempts.get(from);
+    if (!attempt || attempt.done || attempt.sid !== msg.sid || !attempt.sp || attempt.handle) return;
+    if (!isSdp(msg.sdp, "answer")) return;
+    attempt.handle = this._createHandle(attempt.sp, from);
+    try {
+      attempt.sp.signal(msg.sdp);
+    } catch (e) {
+      this._fail(attempt, new PeerlinkError("PROTOCOL", "Invalid answer from relay peer"));
+    }
+  }
+  _onReject(from, msg) {
+    const attempt = this.attempts.get(from);
+    if (!attempt || attempt.done || attempt.sid !== msg.sid || attempt.handle) return;
+    this._fail(attempt, new PeerlinkError("REJECTED", "Peer does not accept connections over the relay"));
+  }
+  // O servidor respondeu `ausente` a um signal: o alvo não está na sala.
+  onAbsent(peerId) {
+    const attempt = this.attempts.get(peerId);
+    if (!attempt || attempt.handle) return;
+    const err = new PeerlinkError("UNREACHABLE", `Peer ${shortId(peerId)} is not in the relay room`);
+    err.peerId = peerId;
+    this._fail(attempt, err);
+  }
+  // ---- PeerHandle ----
+  _newPeer(initiator, id, onEarlyError) {
+    const sp = this.createPeer({
+      initiator,
+      trickle: false,
+      config: this.core.opts.rtcConfig,
+      wrtc: this.core.opts.wrtc
+    });
+    sp.id = id;
+    const onError = (err) => {
+      onEarlyError(new PeerlinkError("PEER_CLOSED", `WebRTC error: ${err && err.message ? err.message : err}`));
+      try {
+        sp.destroy();
+      } catch (e) {
+      }
+    };
+    sp.once("error", onError);
+    sp._relayEarlyError = onError;
+    return sp;
+  }
+  _dropPeer(sp) {
+    if (!sp) return;
+    try {
+      sp.destroy();
+    } catch (e) {
+    }
+  }
+  _createHandle(sp, expectId) {
+    if (sp._relayEarlyError) {
+      const off = sp.removeListener || sp.off;
+      off.call(sp, "error", sp._relayEarlyError);
+    }
+    const handle = new this.core.PeerHandle(this.core, sp, this.swarm);
+    handle._relayExpect = expectId;
+    this.pendingInbound.add(handle);
+    handle.once("close", () => {
+      this.pendingInbound.delete(handle);
+      this._onHandleClosed(handle);
+    });
+    return handle;
+  }
+  // O id declarado no HELLO tem de ser quem o relay informou.
+  _acceptPeer(peer) {
+    if (peer._relayExpect && peer.id !== peer._relayExpect) {
+      debug$2("HELLO de %s, esperado %s: descartando", shortId(peer.id), shortId(peer._relayExpect));
+      return false;
+    }
+    return true;
+  }
+  _onPeerConnect(peer) {
+    this.pendingInbound.delete(peer);
+    this._settle(peer.id, (w) => w.resolve(peer));
+  }
+  _onHandleClosed(handle) {
+    const id = handle._relayExpect;
+    const attempt = this.attempts.get(id);
+    if (!attempt || attempt.done || attempt.handle !== handle || handle.ready) return;
+    const existing = this.core.peers.get(id);
+    if (existing && existing !== handle && existing.isAlive()) {
+      this._settle(id, (w) => w.resolve(existing));
+      return;
+    }
+    const reason = handle.closeReason;
+    const err = reason === "auth" ? new PeerlinkError("AUTH_FAILED", "Relay peer failed authentication") : new PeerlinkError(reason === "timeout" ? "TIMEOUT" : "PEER_CLOSED", `Connection to ${shortId(id)} failed (${reason})`);
+    this._settle(id, (w) => w.reject(err));
+  }
+  _sendSignal(to, payload) {
+    return this.messaging.sendSignal(to, payload);
+  }
+  // pause()/destroy(): as tentativas falham e as conexões pendentes fecham.
+  failAll(err) {
+    for (const attempt of [...this.attempts.values()]) this._fail(attempt, err);
+  }
+}
+function isSdp(sdp, type2) {
+  return !!sdp && typeof sdp === "object" && sdp.type === type2 && typeof sdp.sdp === "string" && sdp.sdp.length > 0;
+}
+const debug$1 = createDebug("relay");
+const FALLBACK_DELAY_MIN = 5e3;
+const FALLBACK_DELAY_MAX = 15e3;
+const ROOM_CLOSE_DELAY = 3e4;
+class RelayFallback {
+  constructor(core) {
+    this.core = core;
+    this.active = false;
+    this._timer = null;
+    this._closeTimer = null;
+    this.delayMin = FALLBACK_DELAY_MIN;
+    this.delayMax = FALLBACK_DELAY_MAX;
+    this.closeDelay = ROOM_CLOSE_DELAY;
+    this.rand = Math.random;
+  }
+  get enabled() {
+    return this.core.opts.relay.fallback === "room";
+  }
+  // O relay não está na sala (nunca entrou, caiu ou uma tentativa falhou).
+  relayDown() {
+    const core = this.core;
+    if (!this.enabled || this.active || this._timer) return;
+    if (core.paused || core.destroyed || !core._relay.active) return;
+    const delay = Math.round(this.delayMin + this.rand() * (this.delayMax - this.delayMin));
+    debug$1("sem relay: modo degradado em %d ms", delay);
+    this._timer = unrefTimer(setTimeout(() => {
+      this._timer = null;
+      this._enter().catch((err) => debug$1("modo degradado falhou: %s", err && err.message));
+    }, delay));
+  }
+  // O relay entrou na sala: sai do tracker e, depois de closeDelay, fecha as
+  // conexões da sala que não estão transferindo nada.
+  relayUp() {
+    clearTimeout(this._timer);
+    this._timer = null;
+    if (!this.active) return;
+    debug$1("relay de volta: saindo do tracker");
+    this.active = false;
+    this.core._room.stop();
+    this._scheduleClose();
+  }
+  // Troca de sala (setIdentifier) durante o modo degradado: entra na sala nova do tracker.
+  refresh() {
+    if (this.active) this._enter().catch(() => {
+    });
+  }
+  // pause()/destroy(): para tudo (a sala do tracker e as conexões já são
+  // fechadas pelo _leave da instância).
+  stop() {
+    clearTimeout(this._timer);
+    clearTimeout(this._closeTimer);
+    this._timer = this._closeTimer = null;
+    this.active = false;
+  }
+  async _enter() {
+    const core = this.core;
+    if (core._relay.connected || core.paused || core.destroyed || !core._relay.active) return;
+    const identifier = core.opts.identifier;
+    const infoHash = await core._roomInfoHash();
+    if (core._relay.connected || core.paused || core.destroyed || core.opts.identifier !== identifier) return;
+    debug$1("modo degradado: entrando no tracker");
+    this.active = true;
+    clearTimeout(this._closeTimer);
+    this._closeTimer = null;
+    core._room.start(infoHash);
+  }
+  _scheduleClose() {
+    clearTimeout(this._closeTimer);
+    this._closeTimer = unrefTimer(setTimeout(() => {
+      this._closeTimer = null;
+      this._closeIdle();
+    }, this.closeDelay));
+  }
+  _closeIdle() {
+    const core = this.core;
+    if (this.active || core.paused || core.destroyed) return;
+    let busy = 0;
+    for (const peer of [...core.peers.values()]) {
+      if (peer.source !== "room") continue;
+      if (peer.isBusy()) {
+        busy++;
+        continue;
+      }
+      peer.close();
+    }
+    if (busy > 0) this._scheduleClose();
   }
 }
 const debug = createDebug("core");
@@ -13080,6 +13668,47 @@ function validateOptions(o) {
       throw new TypeError("secret requires a cryptoAdapter with hmacSha256");
     }
   }
+  if (o.relay) validateRelayOptions(o.relay, o);
+}
+function validateRelayOptions(r, o) {
+  const posInt = (v) => Number.isSafeInteger(v) && v > 0;
+  if (!Array.isArray(r.urls) || r.urls.length === 0 || !r.urls.every((u) => typeof u === "string" && /^wss?:\/\/./i.test(u))) {
+    throw new TypeError("relay.urls must be a non-empty array of ws:// or wss:// URLs");
+  }
+  if (r.fallback !== "none" && r.fallback !== "room") {
+    throw new TypeError("relay.fallback must be 'none' or 'room'");
+  }
+  if (typeof r.acceptConnections !== "boolean") {
+    throw new TypeError("relay.acceptConnections must be a boolean");
+  }
+  if (!posInt(r.maxMessageSize) || r.maxMessageSize > MAX_MESSAGE_SIZE) {
+    throw new RangeError(`relay.maxMessageSize must be an integer between 1 and ${MAX_MESSAGE_SIZE}`);
+  }
+  if (!posInt(r.replayWindow)) {
+    throw new RangeError("relay.replayWindow must be a positive integer (ms)");
+  }
+  if (!posInt(r.seenTtl) || r.seenTtl < 2 * r.replayWindow) {
+    throw new RangeError("relay.seenTtl must be an integer (ms) of at least 2 × relay.replayWindow");
+  }
+  const rc = r.reconnect;
+  if (!rc || !posInt(rc.min) || !posInt(rc.max) || rc.max < rc.min) {
+    throw new RangeError("relay.reconnect.min and .max must be positive integers (ms), with max >= min");
+  }
+  const a = o.cryptoAdapter;
+  const need = o.secret ? ["hmacSha256", "hkdfSha256", "aesGcmKey", "aesGcmSeal", "aesGcmOpen"] : ["sha1"];
+  for (const fn2 of need) {
+    if (!a || typeof a[fn2] !== "function") throw new TypeError(`relay requires a cryptoAdapter with ${fn2}`);
+  }
+}
+function relayOptions(r) {
+  if (r == null || r === false) return null;
+  if (typeof r !== "object") throw new TypeError("relay must be an object { urls, ... }");
+  return {
+    ...DEFAULT_RELAY,
+    ...r,
+    urls: Array.isArray(r.urls) ? r.urls.slice() : r.urls,
+    reconnect: { ...DEFAULT_RELAY.reconnect, ...r.reconnect }
+  };
 }
 let Peerlink$1 = class Peerlink extends Emitter {
   constructor(opts = {}) {
@@ -13115,7 +13744,10 @@ let Peerlink$1 = class Peerlink extends Emitter {
       trackerReconnect: {
         ...DEFAULT_TRACKER_RECONNECT,
         ...opts.trackerReconnect
-      }
+      },
+      // Servidor relay (servidor.md): com ele, a sala é a do relay e o tracker
+      // não é usado para ela.
+      relay: relayOptions(opts.relay)
     };
     validateOptions(this.opts);
     this.id = this.opts.id != null ? this.opts.id.toLowerCase() : this.randomHex(20);
@@ -13132,6 +13764,19 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this.paused = false;
     this.destroyed = false;
     this._trackerSockets = new TrackerSockets(this);
+    this._relay = this.opts.relay ? new RelayClient(this, this.opts.relay) : null;
+    this._relayCipher = null;
+    this._relayMsg = this._relay ? new RelayMessaging(this, this._relay) : null;
+    this._relayConnect = this._relayMsg ? new RelayConnect(this, this._relayMsg) : null;
+    if (this._relayConnect) {
+      this._relayMsg.onSignal = (from, msg) => this._relayConnect.onSignal(from, msg);
+      this._relayMsg.onSignalAbsent = (peerId) => this._relayConnect.onAbsent(peerId);
+    }
+    this._relayFallback = this._relay ? new RelayFallback(this) : null;
+    if (this._relayFallback) {
+      this._relay.onUp = () => this._relayFallback.relayUp();
+      this._relay.onDown = () => this._relayFallback.relayDown();
+    }
     this.onListenerError = (err, evt) => this._reportListenerError(err, evt);
   }
   // Hex aleatório criptográfico (peerId, nonces do handshake).
@@ -13155,8 +13800,13 @@ let Peerlink$1 = class Peerlink extends Emitter {
   setIdentifier(str) {
     if (this.opts.identifier === str) return Promise.resolve();
     this.opts.identifier = str;
-    if (this.client && !this.destroyed) return this.start();
+    const inRoom = this._relay ? this._relay.active : !!this.client;
+    if (inRoom && !this.destroyed) return this.start();
     return Promise.resolve();
+  }
+  // true enquanto há um relay conectado e na sala.
+  get relayConnected() {
+    return !!this._relay && this._relay.connected;
   }
   // Cliente do tracker da sala (null fora dela). Mantido como propriedade da
   // instância por compatibilidade (diagnóstico, testes).
@@ -13173,8 +13823,8 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this.paused = false;
     this._roomWanted = true;
     if (wasPaused && this._listen) this._syncListen();
-    const cryptoAdp = this.opts.cryptoAdapter;
-    const infoHashHex = this.opts.secret ? (await cryptoAdp.hmacSha256(this.opts.secret, "peerlink-room|" + this.opts.identifier)).slice(0, 40) : await cryptoAdp.sha1(this.opts.identifier);
+    if (this._relay) return this._startRelay();
+    const infoHashHex = await this._roomInfoHash();
     if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
     if (this.paused) return;
     this._finishStart();
@@ -13185,6 +13835,37 @@ let Peerlink$1 = class Peerlink extends Emitter {
       client2.once("update", () => this._finishStart());
       this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
     });
+  }
+  // start() com relay: entra na sala do relay (o tracker não é usado para a
+  // sala). Resolve quando estiver na sala ou após 1,5 s, como com o tracker;
+  // sem servidor, a reconexão continua e 'relayconnect' avisa quando entrar.
+  async _startRelay() {
+    const { identifier, secret, cryptoAdapter: cryptoAdapter2 } = this.opts;
+    const room = await deriveRelayRoom(cryptoAdapter2, identifier, secret);
+    const cipher = await createRelayCipher(cryptoAdapter2, { identifier, secret, room });
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+    if (this.paused) return;
+    if (this.opts.identifier !== identifier) return;
+    this._finishStart();
+    this._relayCipher = cipher;
+    debug("start: relay room %s, urls %o", room.slice(0, 8), this.opts.relay.urls);
+    if (!this._relayPeersWarned) {
+      this._relayPeersWarned = true;
+      debug("aviso: com relay, `peers` lista só as conexões WebRTC abertas (connectTo, listen, dial), não a sala; use broadcast() para falar com a sala");
+    }
+    return new Promise((resolve) => {
+      this._startFinish = resolve;
+      this._relay.start(room).then(() => this._finishStart());
+      if (!this._relay.connected) this._relayFallback.relayDown();
+      this._relayFallback.refresh();
+      this._startTimer = unrefTimer(setTimeout(() => this._finishStart(), 1500));
+    });
+  }
+  // infoHash da sala no tracker. Com secret, é derivado também do segredo: quem
+  // só conhece o identifier não encontra o swarm, e o tracker não vê o identifier.
+  async _roomInfoHash() {
+    const cryptoAdp = this.opts.cryptoAdapter;
+    return this.opts.secret ? (await cryptoAdp.hmacSha256(this.opts.secret, "peerlink-room|" + this.opts.identifier)).slice(0, 40) : cryptoAdp.sha1(this.opts.identifier);
   }
   _finishStart() {
     clearTimeout(this._startTimer);
@@ -13354,6 +14035,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
     const reason = this.destroyed ? "Instance destroyed" : "Instance paused";
     for (const attempt of [...this._dials.values()]) attempt.fail(new PeerlinkError("PEER_CLOSED", reason));
     this._dials.clear();
+    if (this._relayConnect) this._relayConnect.failAll(new PeerlinkError("PEER_CLOSED", reason));
     const handles = /* @__PURE__ */ new Set([...this._handles, ...this.peers.values()]);
     const closeReason = this.destroyed ? "destroyed" : "paused";
     for (const peer of handles) {
@@ -13366,6 +14048,8 @@ let Peerlink$1 = class Peerlink extends Emitter {
     this._handles.clear();
     this.peers.clear();
     this._room.stop();
+    if (this._relayFallback) this._relayFallback.stop();
+    if (this._relay) this._relay.stop();
     if (this._listen) this._stopListen(this._listen);
   }
   destroy() {
@@ -13383,6 +14067,7 @@ let Peerlink$1 = class Peerlink extends Emitter {
   reconnect() {
     if (this.destroyed || this.paused) return;
     this._trackerSockets.reconnect();
+    if (this._relay) this._relay.reconnect();
   }
   // Pede mais peers ao tracker agora. Resolve com o mapa de peers quando o
   // tracker responder (ou após REQUEST_PEERS_TIMEOUT). As conexões novas
@@ -13408,6 +14093,43 @@ let Peerlink$1 = class Peerlink extends Emitter {
       this._room.kickAnnounce();
     });
   }
+  // --- Relay: mensagens para a sala e para um peer ----------------------------
+  _requireRelay() {
+    if (!this._relayMsg) throw new PeerlinkError("RELAY_FAILED", "The relay option is not set");
+    if (this.destroyed) throw new PeerlinkError("PEER_CLOSED", "Instance destroyed");
+  }
+  // Envia para a sala (ou para quem assina `topic`). Resolve quando sai para o
+  // servidor, não quando chega. Sem relay conectado: RELAY_FAILED.
+  async broadcast(data, opts) {
+    this._requireRelay();
+    return this._relayMsg.broadcast(data, opts);
+  }
+  // Mensagem pequena para um peer, pelo relay. Resolve no envio; se o peer não
+  // estiver na sala, o servidor avisa depois ('relaywarning' com UNREACHABLE).
+  async sendTo(peerId, data) {
+    this._requireRelay();
+    return this._relayMsg.sendTo(peerId, data);
+  }
+  // Assina um tópico (por nome). Vale até unsubscribe(), inclusive depois de
+  // quedas, pause/resume e troca de sala. A sala inteira ('') é sempre assinada.
+  subscribe(topic) {
+    this._requireRelay();
+    this._relayMsg.subscribe(topic);
+  }
+  unsubscribe(topic) {
+    this._requireRelay();
+    this._relayMsg.unsubscribe(topic);
+  }
+  // Abre uma conexão WebRTC com um peer da sala, sinalizada pelo relay. Com uma
+  // conexão viva a ele (de qualquer origem), resolve com ela. Chamadas para o
+  // mesmo peer compartilham a tentativa. timeout (ms, padrão 30 s; Infinity =
+  // sem limite) → TIMEOUT; signal → ABORTED; peer fora da sala → UNREACHABLE;
+  // peer com acceptConnections: false → REJECTED.
+  async connectTo(peerId, opts) {
+    this._requireRelay();
+    if (this.paused) throw new PeerlinkError("PEER_CLOSED", "Instance paused");
+    return this._relayConnect.connectTo(peerId, opts);
+  }
   send(peer, msg, opts) {
     return peer.msg.send(msg, opts);
   }
@@ -13422,8 +14144,1360 @@ let Peerlink$1 = class Peerlink extends Emitter {
     return peer.media.sendMedia(stream2, meta);
   }
 };
+const fromNumH = (n) => n / 2 ** 32 | 0;
+const fromNumL = (n) => n >>> 0;
+function setU64FromNum(view, byteOffset, n, isLE2) {
+  const h = fromNumH(n);
+  const l = fromNumL(n);
+  view.setUint32(byteOffset, isLE2 ? l : h, isLE2);
+  view.setUint32(byteOffset + 4, isLE2 ? h : l, isLE2);
+}
+function isBytes$1(a) {
+  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
+}
+const atitle$1 = (title) => title ? `"${title}" ` : "";
+function anumber$1(n, title = "") {
+  if (typeof n !== "number")
+    throw new TypeError(atitle$1(title) + "expected number, got " + typeof n);
+  if (!Number.isSafeInteger(n) || n < 0)
+    throw new RangeError(atitle$1(title) + "expected integer >= 0, got " + n);
+  return n;
+}
+function abytes$1(value, length, title = "") {
+  if (isBytes$1(value) && length === void 0)
+    return value;
+  const bytes = isBytes$1(value);
+  const ofLen = "";
+  const got = bytes ? `length=${value.length}` : `type=${typeof value}`;
+  const message = atitle$1(title) + "expected Uint8Array" + ofLen + ", got " + got;
+  if (!bytes)
+    throw new TypeError(message);
+  throw new RangeError(message);
+}
+function ahash(h) {
+  if (typeof h !== "function" || typeof h.create !== "function")
+    throw new TypeError("expected hash wrapped by utils.createHasher");
+  anumber$1(h.outputLen);
+  anumber$1(h.blockLen);
+  if (h.outputLen < 1 || h.blockLen < 1)
+    throw new Error("hash blockLen / outputLen must be >= 1");
+}
+const aobject = (value, label) => {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    throw new TypeError((label === "object" ? "" : `"${label}" `) + "expected object, got type=" + typeof value);
+};
+const aopts = (value, label) => {
+  aobject(value, label);
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null)
+    throw new TypeError(`"${label}" expected plain object`);
+  if (Object.hasOwn(value, "__proto__"))
+    throw new TypeError(`"${label}.__proto__" is not allowed`);
+};
+function aexists(instance, checkFinished = true) {
+  if (instance.destroyed)
+    throw new Error("hash was destroyed");
+  if (checkFinished && instance.finished)
+    throw new Error("digest() was already called");
+}
+function aoutput(out, instance) {
+  abytes$1(out, void 0, "output");
+  const min2 = instance.outputLen;
+  if (!(out.length >= min2)) {
+    throw new RangeError('"output" expected length >= ' + min2);
+  }
+}
+function clean$1(...arrays) {
+  for (let i = 0; i < arrays.length; i++) {
+    arrays[i].fill(0);
+  }
+}
+function createView(arr) {
+  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
+}
+function rotr(word, shift) {
+  return word << 32 - shift | word >>> shift;
+}
+function rotl(word, shift) {
+  return word << shift | word >>> 32 - shift >>> 0;
+}
+const hasHexBuiltin = /* @__PURE__ */ (() => (
+  // @ts-ignore
+  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
+))();
+const hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+function bytesToHex(bytes) {
+  abytes$1(bytes);
+  if (hasHexBuiltin)
+    return bytes.toHex();
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += hexes[bytes[i]];
+  }
+  return hex;
+}
+function utf8ToBytes(str) {
+  if (typeof str !== "string")
+    throw new TypeError("string expected");
+  const encoded = new TextEncoder().encode(str);
+  try {
+    return new Uint8Array(encoded);
+  } finally {
+    clean$1(encoded);
+  }
+}
+function checkOpts(defaults, opts, title = "opts") {
+  aopts(defaults, "defaults");
+  if (opts !== void 0)
+    aopts(opts, title);
+  const merged = Object.assign(/* @__PURE__ */ Object.create(null), defaults, opts);
+  return merged;
+}
+function createHasher(hashCons, info = {}) {
+  if (typeof hashCons !== "function")
+    throw new TypeError('"hashCons" expected function, got type=' + typeof hashCons);
+  info = checkOpts({}, info, "info");
+  const hashC = (msg, opts) => hashCons(opts).update(msg).digest();
+  const tmp = hashCons(void 0);
+  hashC.outputLen = tmp.outputLen;
+  hashC.blockLen = tmp.blockLen;
+  hashC.canXOF = tmp.canXOF;
+  hashC.create = (opts) => hashCons(opts);
+  Object.assign(hashC, info);
+  return Object.freeze(hashC);
+}
+const oidNist = (suffix) => ({
+  // Current NIST hashAlgs suffixes used here fit in one DER subidentifier octet.
+  // Larger suffix values would need base-128 OID encoding and a different length byte.
+  oid: Uint8Array.from([6, 9, 96, 134, 72, 1, 101, 3, 4, 2, suffix])
+});
+function Chi(a, b, c) {
+  return a & b ^ ~a & c;
+}
+function Maj(a, b, c) {
+  return a & b ^ a & c ^ b & c;
+}
+class HashMD {
+  constructor(blockLen, outputLen, padOffset, isLE2) {
+    __publicField(this, "blockLen");
+    __publicField(this, "outputLen");
+    __publicField(this, "canXOF", false);
+    __publicField(this, "padOffset");
+    __publicField(this, "isLE");
+    // For partial updates less than block size
+    __publicField(this, "buffer");
+    __publicField(this, "view");
+    __publicField(this, "finished", false);
+    __publicField(this, "length", 0);
+    __publicField(this, "pos", 0);
+    __publicField(this, "destroyed", false);
+    this.blockLen = blockLen;
+    this.outputLen = outputLen;
+    this.padOffset = padOffset;
+    this.isLE = isLE2;
+    this.buffer = new Uint8Array(blockLen);
+    this.view = createView(this.buffer);
+  }
+  update(data) {
+    aexists(this);
+    abytes$1(data);
+    const { view, buffer, blockLen } = this;
+    const len = data.length;
+    let processed = false;
+    for (let pos = 0; pos < len; ) {
+      const take = Math.min(blockLen - this.pos, len - pos);
+      if (take === blockLen) {
+        const dataView = createView(data);
+        for (; blockLen <= len - pos; pos += blockLen)
+          this.process(dataView, pos);
+        processed = true;
+        continue;
+      }
+      buffer.set(pos === 0 && take === len ? data : data.subarray(pos, pos + take), this.pos);
+      this.pos += take;
+      pos += take;
+      if (this.pos === blockLen) {
+        this.process(view, 0);
+        this.pos = 0;
+        processed = true;
+      }
+    }
+    this.length += data.length;
+    if (processed)
+      this.roundClean();
+    return this;
+  }
+  digestInto(out) {
+    aexists(this);
+    aoutput(out, this);
+    this.finished = true;
+    const { buffer, view, blockLen, isLE: isLE2 } = this;
+    let { pos } = this;
+    buffer[pos++] = 128;
+    buffer.fill(0, pos);
+    if (this.padOffset > blockLen - pos) {
+      this.process(view, 0);
+      buffer.fill(0);
+    }
+    setU64FromNum(view, blockLen - 8, this.length * 8, isLE2);
+    this.process(view, 0);
+    this.roundClean();
+    const oview = out === buffer ? view : createView(out);
+    const len = this.outputLen;
+    const outLen = len / 4;
+    const state2 = this.get();
+    if (len % 4 || outLen > state2.length)
+      throw new Error("invalid outputLen");
+    for (let i = 0; i < outLen; i++)
+      oview.setUint32(4 * i, state2[i], isLE2);
+  }
+  digest() {
+    const { buffer, outputLen } = this;
+    this.digestInto(buffer);
+    const res = buffer.slice(0, outputLen);
+    this.destroy();
+    return res;
+  }
+  _cloneIntoMeta(to) {
+    const { buffer, length, finished, destroyed, pos } = this;
+    to.destroyed = destroyed;
+    to.finished = finished;
+    to.length = length;
+    to.pos = pos;
+    if (pos)
+      to.buffer.set(buffer);
+    return to;
+  }
+  clone() {
+    return this._cloneInto();
+  }
+}
+const SHA256_IV = /* @__PURE__ */ Uint32Array.from([
+  1779033703,
+  3144134277,
+  1013904242,
+  2773480762,
+  1359893119,
+  2600822924,
+  528734635,
+  1541459225
+]);
+const SHA256_K = /* @__PURE__ */ Uint32Array.from([
+  1116352408,
+  1899447441,
+  3049323471,
+  3921009573,
+  961987163,
+  1508970993,
+  2453635748,
+  2870763221,
+  3624381080,
+  310598401,
+  607225278,
+  1426881987,
+  1925078388,
+  2162078206,
+  2614888103,
+  3248222580,
+  3835390401,
+  4022224774,
+  264347078,
+  604807628,
+  770255983,
+  1249150122,
+  1555081692,
+  1996064986,
+  2554220882,
+  2821834349,
+  2952996808,
+  3210313671,
+  3336571891,
+  3584528711,
+  113926993,
+  338241895,
+  666307205,
+  773529912,
+  1294757372,
+  1396182291,
+  1695183700,
+  1986661051,
+  2177026350,
+  2456956037,
+  2730485921,
+  2820302411,
+  3259730800,
+  3345764771,
+  3516065817,
+  3600352804,
+  4094571909,
+  275423344,
+  430227734,
+  506948616,
+  659060556,
+  883997877,
+  958139571,
+  1322822218,
+  1537002063,
+  1747873779,
+  1955562222,
+  2024104815,
+  2227730452,
+  2361852424,
+  2428436474,
+  2756734187,
+  3204031479,
+  3329325298
+]);
+const SHA256_W = /* @__PURE__ */ new Uint32Array(64);
+class SHA2_32B extends HashMD {
+  constructor(outputLen, IV) {
+    super(64, outputLen, 8, false);
+    // We cannot use array here since array allows indexing by variable
+    // which means optimizer/compiler cannot use registers.
+    // Numeric initializers matter: starting the fields as `undefined` changes
+    // V8's field representation and makes sha256 3x slower (measured).
+    __publicField(this, "A", 0);
+    __publicField(this, "B", 0);
+    __publicField(this, "C", 0);
+    __publicField(this, "D", 0);
+    __publicField(this, "E", 0);
+    __publicField(this, "F", 0);
+    __publicField(this, "G", 0);
+    __publicField(this, "H", 0);
+    this.A = IV[0] | 0;
+    this.B = IV[1] | 0;
+    this.C = IV[2] | 0;
+    this.D = IV[3] | 0;
+    this.E = IV[4] | 0;
+    this.F = IV[5] | 0;
+    this.G = IV[6] | 0;
+    this.H = IV[7] | 0;
+  }
+  get() {
+    const { A, B, C, D, E, F, G, H } = this;
+    return [A, B, C, D, E, F, G, H];
+  }
+  // prettier-ignore
+  set(A, B, C, D, E, F, G, H) {
+    this.A = A | 0;
+    this.B = B | 0;
+    this.C = C | 0;
+    this.D = D | 0;
+    this.E = E | 0;
+    this.F = F | 0;
+    this.G = G | 0;
+    this.H = H | 0;
+  }
+  _cloneInto(to) {
+    (to || (to = new this.constructor())).set(...this.get());
+    return this._cloneIntoMeta(to);
+  }
+  process(view, offset) {
+    for (let i = 0; i < 16; i++, offset += 4)
+      SHA256_W[i] = view.getUint32(offset, false);
+    for (let i = 16; i < 64; i++) {
+      const W15 = SHA256_W[i - 15];
+      const W22 = SHA256_W[i - 2];
+      const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
+      const s1 = rotr(W22, 17) ^ rotr(W22, 19) ^ W22 >>> 10;
+      SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
+    }
+    let { A, B, C, D, E, F, G, H } = this;
+    for (let i = 0; i < 64; i++) {
+      const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
+      const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
+      const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
+      const T2 = sigma0 + Maj(A, B, C) | 0;
+      H = G;
+      G = F;
+      F = E;
+      E = D + T1 | 0;
+      D = C;
+      C = B;
+      B = A;
+      A = T1 + T2 | 0;
+    }
+    A = A + this.A | 0;
+    B = B + this.B | 0;
+    C = C + this.C | 0;
+    D = D + this.D | 0;
+    E = E + this.E | 0;
+    F = F + this.F | 0;
+    G = G + this.G | 0;
+    H = H + this.H | 0;
+    this.set(A, B, C, D, E, F, G, H);
+  }
+  roundClean() {
+    clean$1(SHA256_W);
+  }
+  destroy() {
+    this.destroyed = true;
+    this.set(0, 0, 0, 0, 0, 0, 0, 0);
+    clean$1(this.buffer);
+  }
+}
+class _SHA256 extends SHA2_32B {
+  constructor() {
+    super(32, SHA256_IV);
+  }
+}
+const sha256 = /* @__PURE__ */ createHasher(
+  () => new _SHA256(),
+  /* @__PURE__ */ oidNist(1)
+);
+const SHA1_IV = /* @__PURE__ */ Uint32Array.from([
+  1732584193,
+  4023233417,
+  2562383102,
+  271733878,
+  3285377520
+]);
+const SHA1_W = /* @__PURE__ */ new Uint32Array(80);
+class _SHA1 extends HashMD {
+  constructor() {
+    super(64, 20, 8, false);
+    __publicField(this, "A", SHA1_IV[0] | 0);
+    __publicField(this, "B", SHA1_IV[1] | 0);
+    __publicField(this, "C", SHA1_IV[2] | 0);
+    __publicField(this, "D", SHA1_IV[3] | 0);
+    __publicField(this, "E", SHA1_IV[4] | 0);
+  }
+  get() {
+    const { A, B, C, D, E } = this;
+    return [A, B, C, D, E];
+  }
+  set(A, B, C, D, E) {
+    this.A = A | 0;
+    this.B = B | 0;
+    this.C = C | 0;
+    this.D = D | 0;
+    this.E = E | 0;
+  }
+  _cloneInto(to) {
+    (to || (to = new this.constructor())).set(...this.get());
+    return this._cloneIntoMeta(to);
+  }
+  process(view, offset) {
+    for (let i = 0; i < 16; i++, offset += 4)
+      SHA1_W[i] = view.getUint32(offset, false);
+    for (let i = 16; i < 80; i++)
+      SHA1_W[i] = rotl(SHA1_W[i - 3] ^ SHA1_W[i - 8] ^ SHA1_W[i - 14] ^ SHA1_W[i - 16], 1);
+    let { A, B, C, D, E } = this;
+    for (let i = 0; i < 80; i++) {
+      let F, K;
+      if (i < 20) {
+        F = Chi(B, C, D);
+        K = 1518500249;
+      } else if (i < 40) {
+        F = B ^ C ^ D;
+        K = 1859775393;
+      } else if (i < 60) {
+        F = Maj(B, C, D);
+        K = 2400959708;
+      } else {
+        F = B ^ C ^ D;
+        K = 3395469782;
+      }
+      const T = rotl(A, 5) + F + E + K + SHA1_W[i] | 0;
+      E = D;
+      D = C;
+      C = rotl(B, 30);
+      B = A;
+      A = T;
+    }
+    A = A + this.A | 0;
+    B = B + this.B | 0;
+    C = C + this.C | 0;
+    D = D + this.D | 0;
+    E = E + this.E | 0;
+    this.set(A, B, C, D, E);
+  }
+  roundClean() {
+    clean$1(SHA1_W);
+  }
+  destroy() {
+    this.destroyed = true;
+    this.set(0, 0, 0, 0, 0);
+    clean$1(this.buffer);
+  }
+}
+const sha1 = /* @__PURE__ */ createHasher(() => new _SHA1());
+class _HMAC {
+  constructor(hash, key) {
+    __publicField(this, "oHash");
+    __publicField(this, "iHash");
+    __publicField(this, "blockLen");
+    __publicField(this, "outputLen");
+    __publicField(this, "canXOF", false);
+    __publicField(this, "finished", false);
+    __publicField(this, "destroyed", false);
+    ahash(hash);
+    abytes$1(key, void 0, "key");
+    this.iHash = hash.create();
+    if (typeof this.iHash.update !== "function")
+      throw new Error("expected Hash instance");
+    this.blockLen = this.iHash.blockLen;
+    this.outputLen = this.iHash.outputLen;
+    const blockLen = this.blockLen;
+    const pad = new Uint8Array(blockLen);
+    pad.set(key.length > blockLen ? hash.create().update(key).digest() : key);
+    for (let i = 0; i < pad.length; i++)
+      pad[i] ^= 54;
+    this.iHash.update(pad);
+    this.oHash = hash.create();
+    for (let i = 0; i < pad.length; i++)
+      pad[i] ^= 54 ^ 92;
+    this.oHash.update(pad);
+    clean$1(pad);
+  }
+  update(buf) {
+    aexists(this);
+    this.iHash.update(buf);
+    return this;
+  }
+  digestInto(out) {
+    aexists(this);
+    aoutput(out, this);
+    this.finished = true;
+    const buf = out.subarray(0, this.outputLen);
+    this.iHash.digestInto(buf);
+    this.oHash.update(buf);
+    this.oHash.digestInto(buf);
+    this.destroy();
+  }
+  digest() {
+    const out = new Uint8Array(this.oHash.outputLen);
+    this.digestInto(out);
+    return out;
+  }
+  _cloneInto(to) {
+    to || (to = Object.create(Object.getPrototypeOf(this), {}));
+    const { oHash, iHash, finished, destroyed, blockLen, outputLen, canXOF } = this;
+    to = to;
+    to.finished = finished;
+    to.destroyed = destroyed;
+    to.blockLen = blockLen;
+    to.outputLen = outputLen;
+    to.canXOF = canXOF;
+    to.oHash = oHash._cloneInto(to.oHash);
+    to.iHash = iHash._cloneInto(to.iHash);
+    return to;
+  }
+  clone() {
+    return this._cloneInto();
+  }
+  destroy() {
+    this.destroyed = true;
+    this.oHash.destroy();
+    this.iHash.destroy();
+  }
+}
+const hmac = /* @__PURE__ */ (() => {
+  const hmac_ = (hash, key, message) => new _HMAC(hash, key).update(message).digest();
+  hmac_.create = (hash, key) => new _HMAC(hash, key);
+  return hmac_;
+})();
+const HKDF_COUNTER = /* @__PURE__ */ Uint8Array.of(0);
+const EMPTY_BUFFER = /* @__PURE__ */ Uint8Array.of();
+function expand(hash, prk, info, length = 32, _recycled) {
+  ahash(hash);
+  anumber$1(length, "length");
+  abytes$1(prk, void 0, "prk");
+  const olen = hash.outputLen;
+  if (prk.length < olen)
+    throw new Error('"prk" must be at least HashLen octets');
+  if (length > 255 * olen)
+    throw new Error("Length must be <= 255*HashLen");
+  const blocks = Math.ceil(length / olen);
+  if (info === void 0)
+    info = EMPTY_BUFFER;
+  else
+    abytes$1(info, void 0, "info");
+  if (!blocks) {
+    if (_recycled)
+      clean$1(prk);
+    return new Uint8Array();
+  }
+  const okm = _recycled && blocks === 1 ? prk : new Uint8Array(blocks * olen);
+  const { iHash, oHash } = hmac.create(hash, prk);
+  const T = _recycled ? prk : new Uint8Array(olen);
+  const worker = blocks > 1 ? (_recycled == null ? void 0 : _recycled.iHash) || hash.create() : void 0;
+  for (let counter = 0; counter < blocks - 1; counter++) {
+    HKDF_COUNTER[0] = counter + 1;
+    const iWork = iHash._cloneInto(worker);
+    if (counter)
+      iWork.update(T);
+    iWork.update(info).update(HKDF_COUNTER).digestInto(T);
+    oHash._cloneInto(worker).update(T).digestInto(T);
+    okm.set(T, olen * counter);
+  }
+  HKDF_COUNTER[0] = blocks;
+  if (blocks > 1)
+    iHash.update(T);
+  iHash.update(info).update(HKDF_COUNTER).digestInto(T);
+  oHash.update(T).digestInto(T);
+  okm.set(T, olen * (blocks - 1));
+  iHash.destroy();
+  oHash.destroy();
+  worker == null ? void 0 : worker.destroy();
+  if (T !== okm)
+    clean$1(T);
+  clean$1(HKDF_COUNTER);
+  if (length === okm.length)
+    return okm;
+  const res = okm.slice(0, length);
+  clean$1(okm);
+  return res;
+}
+const hkdf = (hash, ikm, salt, info, length) => {
+  ahash(hash);
+  if (salt === void 0)
+    salt = new Uint8Array(hash.outputLen);
+  const HMAC = hmac.create(hash, salt).update(ikm);
+  return expand(hash, HMAC.digest(), info, length, HMAC);
+};
+/*! noble-ciphers - MIT License (c) 2023 Paul Miller (paulmillr.com) */
+function isBytes(a) {
+  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
+}
+const atitle = (title) => title ? `"${title}" ` : "";
+function anumber(n, title = "") {
+  if (typeof n !== "number")
+    throw new TypeError(atitle(title) + "expected number, got " + typeof n);
+  if (!Number.isSafeInteger(n) || n < 0)
+    throw new RangeError(atitle(title) + "expected integer >= 0, got " + n);
+  return n;
+}
+function abytes(value, length, title = "") {
+  if (isBytes(value) && (length === void 0 || value.length === length))
+    return value;
+  if (length !== void 0)
+    anumber(length, "length");
+  const bytes = isBytes(value);
+  const ofLen = length !== void 0 ? ` of length ${length}` : "";
+  const got = bytes ? `length=${value.length}` : `type=${typeof value}`;
+  const message = atitle(title) + "expected Uint8Array" + ofLen + ", got " + got;
+  if (!bytes)
+    throw new TypeError(message);
+  throw new RangeError(message);
+}
+function clean(...arrays) {
+  for (let i = 0; i < arrays.length; i++) {
+    arrays[i].fill(0);
+  }
+}
+const isLE = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
+function byteSwap(word) {
+  return word << 24 & 4278190080 | word << 8 & 16711680 | word >>> 8 & 65280 | word >>> 24 & 255;
+}
+function equalBytes(a, b) {
+  a = abytes(a);
+  b = abytes(b);
+  if (a.length !== b.length)
+    return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++)
+    diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+function _checkExtraAAD(args, withAAD, start = 0) {
+  for (let i = start; i < args.length; i++) {
+    if (isBytes(args[i]))
+      throw new TypeError(withAAD ? "AAD expected as a single argument" : "AAD not supported");
+  }
+}
+function _consumeEncryption(consumed) {
+  if (!consumed)
+    return true;
+  const error = new Error("cannot encrypt() twice with same key + nonce");
+  Object.defineProperty(error, "code", { value: "ERR_CIPHER_ENCRYPT_TWICE" });
+  throw error;
+}
+const wrapCipher = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
+  function wrappedCipher(key, ...args) {
+    abytes(key, void 0, "key");
+    if (params.nonceLength !== void 0) {
+      const nonce = args[0];
+      abytes(nonce, params.varSizeNonce ? void 0 : params.nonceLength, "nonce");
+      args[0] = copyBytes(nonce);
+    }
+    const tagl = params.tagLength;
+    const aadStart = params.nonceLength !== void 0 ? 1 : 0;
+    if (!params.withAAD)
+      _checkExtraAAD(args, false, aadStart);
+    if (params.withAAD && args[aadStart] !== void 0)
+      abytes(args[aadStart], void 0, "AAD");
+    const cipher = constructor(key, ...args);
+    const checkOutput = (fnLength, output) => {
+      if (output !== void 0) {
+        if (fnLength !== 2)
+          throw new TypeError("cipher output not supported");
+        abytes(output, void 0, "output");
+      }
+    };
+    let consumed = false;
+    const wrCipher = {
+      encrypt(data, output) {
+        consumed = _consumeEncryption(consumed);
+        abytes(data, void 0, "data");
+        checkOutput(cipher.encrypt.length, output);
+        return cipher.encrypt(data, output);
+      },
+      decrypt(data, output) {
+        abytes(data, void 0, "data");
+        if (tagl && data.length < tagl)
+          throw new Error('"ciphertext" expected length >= tagLength=' + tagl);
+        checkOutput(cipher.decrypt.length, output);
+        return cipher.decrypt(data, output);
+      }
+    };
+    return wrCipher;
+  }
+  Object.assign(wrappedCipher, params);
+  return wrappedCipher;
+};
+function copyBytes(bytes) {
+  abytes(bytes);
+  const res = new Uint8Array(bytes.length);
+  res.set(bytes);
+  return res;
+}
+const BLOCK_SIZE$1 = 16;
+const BIG_THRESHOLD = 512;
+const R8 = /* @__PURE__ */ (() => {
+  const t = new Int32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let r = 0;
+    for (let b = 0; b < 8; b++)
+      if (i & 1 << b)
+        r ^= 3774873600 >>> 7 - b;
+    t[i] = r;
+  }
+  return t;
+})();
+const W0 = /* @__PURE__ */ new Int32Array(1024);
+const W1 = /* @__PURE__ */ new Int32Array(1024);
+const W2 = /* @__PURE__ */ new Int32Array(1024);
+const W3 = /* @__PURE__ */ new Int32Array(1024);
+const ST = /* @__PURE__ */ new Int32Array(4);
+const PAD = /* @__PURE__ */ new Uint8Array(BLOCK_SIZE$1);
+const be32 = (b, i) => b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3];
+const rbe32 = (b, i) => b[i + 3] << 24 | b[i + 2] << 16 | b[i + 1] << 8 | b[i];
+const putBE32 = (o, off, v) => {
+  o[off] = v >>> 24;
+  o[off + 1] = v >>> 16;
+  o[off + 2] = v >>> 8;
+  o[off + 3] = v;
+};
+function fillTables(w0, w1, w2, w3, tables, bits, h0, h1, h2, h3) {
+  const n = 1 << bits;
+  for (let t = 0; t < tables; t++) {
+    const off = t * n;
+    w0[off] = 0;
+    w1[off] = 0;
+    w2[off] = 0;
+    w3[off] = 0;
+    for (let bit = n >>> 1; bit >= 1; bit >>>= 1) {
+      const idx = off + bit;
+      w0[idx] = h0;
+      w1[idx] = h1;
+      w2[idx] = h2;
+      w3[idx] = h3;
+      const m = -(h3 & 1);
+      h3 = h3 >>> 1 | h2 << 31;
+      h2 = h2 >>> 1 | h1 << 31;
+      h1 = h1 >>> 1 | h0 << 31;
+      h0 = h0 >>> 1 ^ 3774873600 & m;
+    }
+    for (let i = 2; i < n; i <<= 1) {
+      const bi = off + i;
+      const b0 = w0[bi];
+      const b1 = w1[bi];
+      const b2 = w2[bi];
+      const b3 = w3[bi];
+      for (let j = 1; j < i; j++) {
+        const ji = off + j;
+        const di = bi + j;
+        w0[di] = b0 ^ w0[ji];
+        w1[di] = b1 ^ w1[ji];
+        w2[di] = b2 ^ w2[ji];
+        w3[di] = b3 ^ w3[ji];
+      }
+    }
+  }
+}
+function mulBlock(w0, w1, w2, w3, big, s0, s1, s2, s3) {
+  let z0 = 0;
+  let z1 = 0;
+  let z2 = 0;
+  let z3 = 0;
+  for (let wi = 3; wi >= 0; wi--) {
+    let w = wi === 3 ? s3 : wi === 2 ? s2 : wi === 1 ? s1 : s0;
+    if (big) {
+      if (wi < 3) {
+        const a = z3;
+        z3 = z2;
+        z2 = z1;
+        z1 = z0 ^ a << 31 ^ a << 30 ^ a << 25;
+        z0 = a ^ a >>> 1 ^ a >>> 2 ^ a >>> 7;
+      }
+      const i0 = w >>> 24;
+      const i1 = (w >>> 16 & 255) + 256;
+      const i2 = (w >>> 8 & 255) + 512;
+      const i3 = (w & 255) + 768;
+      z0 ^= w0[i0] ^ w0[i1] ^ w0[i2] ^ w0[i3];
+      z1 ^= w1[i0] ^ w1[i1] ^ w1[i2] ^ w1[i3];
+      z2 ^= w2[i0] ^ w2[i1] ^ w2[i2] ^ w2[i3];
+      z3 ^= w3[i0] ^ w3[i1] ^ w3[i2] ^ w3[i3];
+    } else {
+      for (let k = 0; k < 4; k++) {
+        const r = R8[z3 & 255];
+        z3 = z3 >>> 8 | z2 << 24;
+        z2 = z2 >>> 8 | z1 << 24;
+        z1 = z1 >>> 8 | z0 << 24;
+        z0 = z0 >>> 8 ^ r;
+        const hi = w >>> 4 & 15;
+        const lo = (w & 15) + 16;
+        z0 ^= w0[hi] ^ w0[lo];
+        z1 ^= w1[hi] ^ w1[lo];
+        z2 ^= w2[hi] ^ w2[lo];
+        z3 ^= w3[hi] ^ w3[lo];
+        w >>>= 8;
+      }
+    }
+  }
+  ST[0] = z0;
+  ST[1] = z1;
+  ST[2] = z2;
+  ST[3] = z3;
+}
+function qm8ScratchBlocks(data, fullBytes, rev) {
+  let s0 = ST[0], s1 = ST[1], s2 = ST[2], s3 = ST[3];
+  {
+    for (let p = 0; p < fullBytes; p += 16) {
+      let i0 = s3 >>> 24 ^ data[p + 12], i1 = ((s3 >>> 16 ^ data[p + 13]) & 255) + 256;
+      let i2 = ((s3 >>> 8 ^ data[p + 14]) & 255) + 512, i3 = ((s3 ^ data[p + 15]) & 255) + 768;
+      let z0 = W0[i0] ^ W0[i1] ^ W0[i2] ^ W0[i3], z1 = W1[i0] ^ W1[i1] ^ W1[i2] ^ W1[i3];
+      let z2 = W2[i0] ^ W2[i1] ^ W2[i2] ^ W2[i3], z3 = W3[i0] ^ W3[i1] ^ W3[i2] ^ W3[i3];
+      let a = z3;
+      z3 = z2;
+      z2 = z1;
+      z1 = z0 ^ a << 31 ^ a << 30 ^ a << 25;
+      z0 = a ^ a >>> 1 ^ a >>> 2 ^ a >>> 7;
+      i0 = s2 >>> 24 ^ data[p + 8];
+      i1 = ((s2 >>> 16 ^ data[p + 9]) & 255) + 256;
+      i2 = ((s2 >>> 8 ^ data[p + 10]) & 255) + 512;
+      i3 = ((s2 ^ data[p + 11]) & 255) + 768;
+      z0 ^= W0[i0] ^ W0[i1] ^ W0[i2] ^ W0[i3];
+      z1 ^= W1[i0] ^ W1[i1] ^ W1[i2] ^ W1[i3];
+      z2 ^= W2[i0] ^ W2[i1] ^ W2[i2] ^ W2[i3];
+      z3 ^= W3[i0] ^ W3[i1] ^ W3[i2] ^ W3[i3];
+      a = z3;
+      z3 = z2;
+      z2 = z1;
+      z1 = z0 ^ a << 31 ^ a << 30 ^ a << 25;
+      z0 = a ^ a >>> 1 ^ a >>> 2 ^ a >>> 7;
+      i0 = s1 >>> 24 ^ data[p + 4];
+      i1 = ((s1 >>> 16 ^ data[p + 5]) & 255) + 256;
+      i2 = ((s1 >>> 8 ^ data[p + 6]) & 255) + 512;
+      i3 = ((s1 ^ data[p + 7]) & 255) + 768;
+      z0 ^= W0[i0] ^ W0[i1] ^ W0[i2] ^ W0[i3];
+      z1 ^= W1[i0] ^ W1[i1] ^ W1[i2] ^ W1[i3];
+      z2 ^= W2[i0] ^ W2[i1] ^ W2[i2] ^ W2[i3];
+      z3 ^= W3[i0] ^ W3[i1] ^ W3[i2] ^ W3[i3];
+      a = z3;
+      z3 = z2;
+      z2 = z1;
+      z1 = z0 ^ a << 31 ^ a << 30 ^ a << 25;
+      z0 = a ^ a >>> 1 ^ a >>> 2 ^ a >>> 7;
+      i0 = s0 >>> 24 ^ data[p];
+      i1 = ((s0 >>> 16 ^ data[p + 1]) & 255) + 256;
+      i2 = ((s0 >>> 8 ^ data[p + 2]) & 255) + 512;
+      i3 = ((s0 ^ data[p + 3]) & 255) + 768;
+      s0 = z0 ^ W0[i0] ^ W0[i1] ^ W0[i2] ^ W0[i3];
+      s1 = z1 ^ W1[i0] ^ W1[i1] ^ W1[i2] ^ W1[i3];
+      s2 = z2 ^ W2[i0] ^ W2[i1] ^ W2[i2] ^ W2[i3];
+      s3 = z3 ^ W3[i0] ^ W3[i1] ^ W3[i2] ^ W3[i3];
+    }
+  }
+  ST[0] = s0;
+  ST[1] = s1;
+  ST[2] = s2;
+  ST[3] = s3;
+}
+function _ghashScratchInit(h0, h1, h2, h3, totalLen) {
+  ST[0] = 0;
+  ST[1] = 0;
+  ST[2] = 0;
+  ST[3] = 0;
+  const big = totalLen > BIG_THRESHOLD;
+  fillTables(W0, W1, W2, W3, big ? 4 : 2, big ? 8 : 4, h0, h1, h2, h3);
+  return big ? 1024 : 32;
+}
+function _ghashScratchReset() {
+  ST[0] = 0;
+  ST[1] = 0;
+  ST[2] = 0;
+  ST[3] = 0;
+}
+function _ghashScratchUpdate(wipeLen, data, rev) {
+  const len = data.length;
+  const full = len - len % BLOCK_SIZE$1;
+  if (full > 0) {
+    if (wipeLen === 1024) {
+      qm8ScratchBlocks(data, full);
+    } else {
+      for (let p = 0; p < full; p += BLOCK_SIZE$1) {
+        {
+          mulBlock(W0, W1, W2, W3, false, ST[0] ^ be32(data, p), ST[1] ^ be32(data, p + 4), ST[2] ^ be32(data, p + 8), ST[3] ^ be32(data, p + 12));
+        }
+      }
+    }
+  }
+  if (full < len) {
+    PAD.fill(0);
+    PAD.set(data.subarray(full));
+    try {
+      if (wipeLen === 1024)
+        qm8ScratchBlocks(PAD, BLOCK_SIZE$1, rev);
+      else if (!rev)
+        mulBlock(W0, W1, W2, W3, false, ST[0] ^ be32(PAD, 0), ST[1] ^ be32(PAD, 4), ST[2] ^ be32(PAD, 8), ST[3] ^ be32(PAD, 12));
+      else
+        ;
+    } finally {
+      PAD.fill(0);
+    }
+  }
+}
+function _ghashScratchWord(wipeLen, w0, w1, w2, w3) {
+  mulBlock(W0, W1, W2, W3, wipeLen === 1024, ST[0] ^ w0, ST[1] ^ w1, ST[2] ^ w2, ST[3] ^ w3);
+}
+function _ghashScratchState() {
+  return ST;
+}
+function _ghashScratchDigest(out, off, m0, m1, m2, m3, rev) {
+  putBE32(out, off, ST[0] ^ m0);
+  putBE32(out, off + 4, ST[1] ^ m1);
+  putBE32(out, off + 8, ST[2] ^ m2);
+  putBE32(out, off + 12, ST[3] ^ m3);
+}
+function _ghashScratchWipe(wipeLen) {
+  ST.fill(0);
+  PAD.fill(0);
+  W0.fill(0, 0, wipeLen);
+  W1.fill(0, 0, wipeLen);
+  W2.fill(0, 0, wipeLen);
+  W3.fill(0, 0, wipeLen);
+}
+const BLOCK_SIZE = 16;
+const POLY = 283;
+function validateKeyLength(key) {
+  if (![16, 24, 32].includes(key.length))
+    throw new Error('"aes key" expected Uint8Array of length 16/24/32, got length=' + key.length);
+}
+function mul2(n) {
+  return n << 1 ^ POLY & -(n >> 7);
+}
+function mul(a, b) {
+  let res = 0;
+  for (; b > 0; b >>= 1) {
+    res ^= a & -(b & 1);
+    a = mul2(a);
+  }
+  return res;
+}
+const sbox = /* @__PURE__ */ (() => {
+  const t = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 256; i++, x ^= mul2(x))
+    t[i] = x;
+  const box = new Uint8Array(256);
+  box[0] = 99;
+  for (let i = 0; i < 255; i++) {
+    let x = t[255 - i];
+    x |= x << 8;
+    box[t[i]] = (x ^ x >> 4 ^ x >> 5 ^ x >> 6 ^ x >> 7 ^ 99) & 255;
+  }
+  clean(t);
+  return box;
+})();
+const rotr32_8 = (n) => n << 24 | n >>> 8;
+const rotl32_8 = (n) => n << 8 | n >>> 24;
+const genEncT = (shift) => {
+  const t = new Int32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const s = sbox[i];
+    let v = mul(s, 3) << 24 | s << 16 | s << 8 | mul(s, 2);
+    for (let k = 0; k < shift; k++)
+      v = rotl32_8(v);
+    t[i] = v;
+  }
+  return t;
+};
+const TE0 = /* @__PURE__ */ genEncT(0);
+const TE1 = /* @__PURE__ */ genEncT(1);
+const TE2 = /* @__PURE__ */ genEncT(2);
+const TE3 = /* @__PURE__ */ genEncT(3);
+const xPowers = /* @__PURE__ */ (() => {
+  const p = new Uint8Array(16);
+  for (let i = 0, x = 1; i < 16; i++, x = mul2(x))
+    p[i] = x;
+  return p;
+})();
+const XK = /* @__PURE__ */ new Int32Array(60);
+const BLK = /* @__PURE__ */ new Int32Array(4);
+const IO_CHUNK = /* @__PURE__ */ new Int32Array(1024);
+const CTR_TAIL = /* @__PURE__ */ new Uint8Array(BLOCK_SIZE);
+const AEAD_TAG = /* @__PURE__ */ new Uint8Array(BLOCK_SIZE);
+const le32 = (b, i) => b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24;
+const putLE32 = (o, i, v) => {
+  o[i] = v;
+  o[i + 1] = v >>> 8;
+  o[i + 2] = v >>> 16;
+  o[i + 3] = v >>> 24;
+};
+const subWord = (w) => sbox[w & 255] | sbox[w >>> 8 & 255] << 8 | sbox[w >>> 16 & 255] << 16 | sbox[w >>> 24] << 24;
+function expandKeyInto(key, out) {
+  abytes(key, void 0, "aes key");
+  validateKeyLength(key);
+  const len = key.length;
+  const nk = len >>> 2;
+  const totalWords = len + 28;
+  for (let i = 0, p = 0; i < nk; i++, p += 4)
+    out[i] = le32(key, p);
+  for (let i = nk; i < totalWords; i++) {
+    let t = out[i - 1];
+    if (i % nk === 0)
+      t = subWord(rotr32_8(t)) ^ xPowers[i / nk - 1];
+    else if (nk > 6 && (i & 7) === 4)
+      t = subWord(t);
+    out[i] = out[i - nk] ^ t;
+  }
+  return totalWords;
+}
+function aesEncBlockXK(s0, s1, s2, s3, totalWords) {
+  const rkEnd = totalWords - 4;
+  s0 ^= XK[0];
+  s1 ^= XK[1];
+  s2 ^= XK[2];
+  s3 ^= XK[3];
+  let t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+  for (let k = 4; k < rkEnd - 4; k += 8) {
+    t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ XK[k];
+    t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ XK[k + 1];
+    t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ XK[k + 2];
+    t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ XK[k + 3];
+    s0 = TE0[t0 & 255] ^ TE1[t1 >>> 8 & 255] ^ TE2[t2 >>> 16 & 255] ^ TE3[t3 >>> 24] ^ XK[k + 4];
+    s1 = TE0[t1 & 255] ^ TE1[t2 >>> 8 & 255] ^ TE2[t3 >>> 16 & 255] ^ TE3[t0 >>> 24] ^ XK[k + 5];
+    s2 = TE0[t2 & 255] ^ TE1[t3 >>> 8 & 255] ^ TE2[t0 >>> 16 & 255] ^ TE3[t1 >>> 24] ^ XK[k + 6];
+    s3 = TE0[t3 & 255] ^ TE1[t0 >>> 8 & 255] ^ TE2[t1 >>> 16 & 255] ^ TE3[t2 >>> 24] ^ XK[k + 7];
+  }
+  t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ XK[rkEnd - 4];
+  t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ XK[rkEnd - 3];
+  t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ XK[rkEnd - 2];
+  t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ XK[rkEnd - 1];
+  BLK[0] = (sbox[t0 & 255] | sbox[t1 >>> 8 & 255] << 8 | sbox[t2 >>> 16 & 255] << 16 | sbox[t3 >>> 24] << 24) ^ XK[rkEnd];
+  BLK[1] = (sbox[t1 & 255] | sbox[t2 >>> 8 & 255] << 8 | sbox[t3 >>> 16 & 255] << 16 | sbox[t0 >>> 24] << 24) ^ XK[rkEnd + 1];
+  BLK[2] = (sbox[t2 & 255] | sbox[t3 >>> 8 & 255] << 8 | sbox[t0 >>> 16 & 255] << 16 | sbox[t1 >>> 24] << 24) ^ XK[rkEnd + 2];
+  BLK[3] = (sbox[t3 & 255] | sbox[t0 >>> 8 & 255] << 8 | sbox[t1 >>> 16 & 255] << 16 | sbox[t2 >>> 24] << 24) ^ XK[rkEnd + 3];
+}
+function ctrChunkR12Univ(r1_t0_base, u0_base, u1_base, u2_base, u3_base, lo, kb, isCtrLE, src32, dst32, p, end, o) {
+  const m0 = XK[o], m1 = XK[o + 1], m2 = XK[o + 2], m3 = XK[o + 3];
+  const m4 = XK[o + 4], m5 = XK[o + 5], m6 = XK[o + 6], m7 = XK[o + 7];
+  const m8 = XK[o + 8], m9 = XK[o + 9], m10 = XK[o + 10], m11 = XK[o + 11];
+  const m12 = XK[o + 12], m13 = XK[o + 13], m14 = XK[o + 14], m15 = XK[o + 15];
+  const m16 = XK[o + 16], m17 = XK[o + 17], m18 = XK[o + 18], m19 = XK[o + 19];
+  const m20 = XK[o + 20], m21 = XK[o + 21], m22 = XK[o + 22], m23 = XK[o + 23];
+  const m24 = XK[o + 24], m25 = XK[o + 25], m26 = XK[o + 26], m27 = XK[o + 27];
+  const m28 = XK[o + 28], m29 = XK[o + 29], m30 = XK[o + 30], m31 = XK[o + 31];
+  const k12 = XK[12], k13 = XK[13], k14 = XK[14], k15 = XK[15];
+  const k16 = XK[16], k17 = XK[17], k18 = XK[18], k19 = XK[19];
+  const k20 = XK[20], k21 = XK[21], k22 = XK[22], k23 = XK[23];
+  const k24 = XK[24], k25 = XK[25], k26 = XK[26], k27 = XK[27];
+  for (; p < end; p += 4, lo++) {
+    const rt0 = r1_t0_base ^ TE3[lo ^ kb];
+    let s0 = u0_base ^ TE0[rt0 & 255];
+    let s1 = u1_base ^ TE3[rt0 >>> 24];
+    let s2 = u2_base ^ TE2[rt0 >>> 16 & 255];
+    let s3 = u3_base ^ TE1[rt0 >>> 8 & 255];
+    let t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+    if (o > 12) {
+      t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ k12;
+      t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ k13;
+      t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ k14;
+      t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ k15;
+      s0 = TE0[t0 & 255] ^ TE1[t1 >>> 8 & 255] ^ TE2[t2 >>> 16 & 255] ^ TE3[t3 >>> 24] ^ k16;
+      s1 = TE0[t1 & 255] ^ TE1[t2 >>> 8 & 255] ^ TE2[t3 >>> 16 & 255] ^ TE3[t0 >>> 24] ^ k17;
+      s2 = TE0[t2 & 255] ^ TE1[t3 >>> 8 & 255] ^ TE2[t0 >>> 16 & 255] ^ TE3[t1 >>> 24] ^ k18;
+      s3 = TE0[t3 & 255] ^ TE1[t0 >>> 8 & 255] ^ TE2[t1 >>> 16 & 255] ^ TE3[t2 >>> 24] ^ k19;
+      if (o > 20) {
+        t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ k20;
+        t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ k21;
+        t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ k22;
+        t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ k23;
+        s0 = TE0[t0 & 255] ^ TE1[t1 >>> 8 & 255] ^ TE2[t2 >>> 16 & 255] ^ TE3[t3 >>> 24] ^ k24;
+        s1 = TE0[t1 & 255] ^ TE1[t2 >>> 8 & 255] ^ TE2[t3 >>> 16 & 255] ^ TE3[t0 >>> 24] ^ k25;
+        s2 = TE0[t2 & 255] ^ TE1[t3 >>> 8 & 255] ^ TE2[t0 >>> 16 & 255] ^ TE3[t1 >>> 24] ^ k26;
+        s3 = TE0[t3 & 255] ^ TE1[t0 >>> 8 & 255] ^ TE2[t1 >>> 16 & 255] ^ TE3[t2 >>> 24] ^ k27;
+      }
+    }
+    t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ m0;
+    t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ m1;
+    t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ m2;
+    t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ m3;
+    s0 = TE0[t0 & 255] ^ TE1[t1 >>> 8 & 255] ^ TE2[t2 >>> 16 & 255] ^ TE3[t3 >>> 24] ^ m4;
+    s1 = TE0[t1 & 255] ^ TE1[t2 >>> 8 & 255] ^ TE2[t3 >>> 16 & 255] ^ TE3[t0 >>> 24] ^ m5;
+    s2 = TE0[t2 & 255] ^ TE1[t3 >>> 8 & 255] ^ TE2[t0 >>> 16 & 255] ^ TE3[t1 >>> 24] ^ m6;
+    s3 = TE0[t3 & 255] ^ TE1[t0 >>> 8 & 255] ^ TE2[t1 >>> 16 & 255] ^ TE3[t2 >>> 24] ^ m7;
+    t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ m8;
+    t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ m9;
+    t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ m10;
+    t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ m11;
+    s0 = TE0[t0 & 255] ^ TE1[t1 >>> 8 & 255] ^ TE2[t2 >>> 16 & 255] ^ TE3[t3 >>> 24] ^ m12;
+    s1 = TE0[t1 & 255] ^ TE1[t2 >>> 8 & 255] ^ TE2[t3 >>> 16 & 255] ^ TE3[t0 >>> 24] ^ m13;
+    s2 = TE0[t2 & 255] ^ TE1[t3 >>> 8 & 255] ^ TE2[t0 >>> 16 & 255] ^ TE3[t1 >>> 24] ^ m14;
+    s3 = TE0[t3 & 255] ^ TE1[t0 >>> 8 & 255] ^ TE2[t1 >>> 16 & 255] ^ TE3[t2 >>> 24] ^ m15;
+    t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ m16;
+    t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ m17;
+    t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ m18;
+    t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ m19;
+    s0 = TE0[t0 & 255] ^ TE1[t1 >>> 8 & 255] ^ TE2[t2 >>> 16 & 255] ^ TE3[t3 >>> 24] ^ m20;
+    s1 = TE0[t1 & 255] ^ TE1[t2 >>> 8 & 255] ^ TE2[t3 >>> 16 & 255] ^ TE3[t0 >>> 24] ^ m21;
+    s2 = TE0[t2 & 255] ^ TE1[t3 >>> 8 & 255] ^ TE2[t0 >>> 16 & 255] ^ TE3[t1 >>> 24] ^ m22;
+    s3 = TE0[t3 & 255] ^ TE1[t0 >>> 8 & 255] ^ TE2[t1 >>> 16 & 255] ^ TE3[t2 >>> 24] ^ m23;
+    t0 = TE0[s0 & 255] ^ TE1[s1 >>> 8 & 255] ^ TE2[s2 >>> 16 & 255] ^ TE3[s3 >>> 24] ^ m24;
+    t1 = TE0[s1 & 255] ^ TE1[s2 >>> 8 & 255] ^ TE2[s3 >>> 16 & 255] ^ TE3[s0 >>> 24] ^ m25;
+    t2 = TE0[s2 & 255] ^ TE1[s3 >>> 8 & 255] ^ TE2[s0 >>> 16 & 255] ^ TE3[s1 >>> 24] ^ m26;
+    t3 = TE0[s3 & 255] ^ TE1[s0 >>> 8 & 255] ^ TE2[s1 >>> 16 & 255] ^ TE3[s2 >>> 24] ^ m27;
+    dst32[p] = src32[p] ^ (sbox[t0 & 255] | sbox[t1 >>> 8 & 255] << 8 | sbox[t2 >>> 16 & 255] << 16 | sbox[t3 >>> 24] << 24) ^ m28;
+    dst32[p + 1] = src32[p + 1] ^ (sbox[t1 & 255] | sbox[t2 >>> 8 & 255] << 8 | sbox[t3 >>> 16 & 255] << 16 | sbox[t0 >>> 24] << 24) ^ m29;
+    dst32[p + 2] = src32[p + 2] ^ (sbox[t2 & 255] | sbox[t3 >>> 8 & 255] << 8 | sbox[t0 >>> 16 & 255] << 16 | sbox[t1 >>> 24] << 24) ^ m30;
+    dst32[p + 3] = src32[p + 3] ^ (sbox[t3 & 255] | sbox[t0 >>> 8 & 255] << 8 | sbox[t1 >>> 16 & 255] << 16 | sbox[t2 >>> 24] << 24) ^ m31;
+  }
+}
+function ctrWordsXK(totalWords, isCtrLE, isCtr32, c0, c1, c2, c3, src32, dst32, n32) {
+  let ctrNum = byteSwap(c3) >>> 0;
+  if (n32 <= 8) {
+    for (let p2 = 0; p2 < n32; p2 += 4) {
+      c3 = byteSwap(ctrNum);
+      aesEncBlockXK(c0, c1, c2, c3, totalWords);
+      dst32[p2] = src32[p2] ^ BLK[0];
+      dst32[p2 + 1] = src32[p2 + 1] ^ BLK[1];
+      dst32[p2 + 2] = src32[p2 + 2] ^ BLK[2];
+      dst32[p2 + 3] = src32[p2 + 3] ^ BLK[3];
+      ctrNum = ctrNum + 1 >>> 0;
+    }
+    c3 = byteSwap(ctrNum);
+    BLK[0] = c0;
+    BLK[1] = c1;
+    BLK[2] = c2;
+    BLK[3] = c3;
+    return;
+  }
+  const k0 = XK[0], k1 = XK[1], k2 = XK[2], k3 = XK[3];
+  const k4 = XK[4], k5 = XK[5], k6 = XK[6], k7 = XK[7];
+  const k8 = XK[8], k9 = XK[9], k10 = XK[10], k11 = XK[11];
+  const o = totalWords - 32;
+  const kb = k3 >>> 24;
+  let r1_t0_base, r1_t1_part, r1_t2_part, r1_t3_part;
+  {
+    const s0c = c0 ^ k0, s1c = c1 ^ k1, s2c = c2 ^ k2;
+    r1_t0_base = TE0[s0c & 255] ^ TE1[s1c >>> 8 & 255] ^ TE2[s2c >>> 16 & 255] ^ k4;
+    r1_t1_part = TE0[s1c & 255] ^ TE1[s2c >>> 8 & 255] ^ TE3[s0c >>> 24] ^ k5;
+    r1_t2_part = TE0[s2c & 255] ^ TE2[s0c >>> 16 & 255] ^ TE3[s1c >>> 24] ^ k6;
+    r1_t3_part = TE1[s0c >>> 8 & 255] ^ TE2[s1c >>> 16 & 255] ^ TE3[s2c >>> 24] ^ k7;
+  }
+  let p = 0;
+  while (p < n32) {
+    const lo = ctrNum & 255;
+    const remWords = 256 - lo << 2;
+    const end = p + remWords < n32 ? p + remWords : n32;
+    let t1i, t2i, t3i;
+    {
+      const s3i = byteSwap(ctrNum) ^ k3;
+      t1i = r1_t1_part ^ TE2[s3i >>> 16 & 255];
+      t2i = r1_t2_part ^ TE1[s3i >>> 8 & 255];
+      t3i = r1_t3_part ^ TE0[s3i & 255];
+    }
+    const u0_base = TE1[t1i >>> 8 & 255] ^ TE2[t2i >>> 16 & 255] ^ TE3[t3i >>> 24] ^ k8;
+    const u1_base = TE0[t1i & 255] ^ TE1[t2i >>> 8 & 255] ^ TE2[t3i >>> 16 & 255] ^ k9;
+    const u2_base = TE0[t2i & 255] ^ TE1[t3i >>> 8 & 255] ^ TE3[t1i >>> 24] ^ k10;
+    const u3_base = TE0[t3i & 255] ^ TE2[t1i >>> 16 & 255] ^ TE3[t2i >>> 24] ^ k11;
+    ctrChunkR12Univ(r1_t0_base, u0_base, u1_base, u2_base, u3_base, lo, kb, isCtrLE, src32, dst32, p, end, o);
+    const blocksDone = end - p >>> 2;
+    const nextCtr = ctrNum + blocksDone >>> 0;
+    ctrNum = nextCtr;
+    p = end;
+  }
+  c3 = byteSwap(ctrNum);
+  BLK[0] = c0;
+  BLK[1] = c1;
+  BLK[2] = c2;
+  BLK[3] = c3;
+}
+const MAX_ALIGNED_CHUNK = 1073741824;
+function ctrCoreXK(totalWords, isCtrLE, isCtr32, c0, c1, c2, c3, src, dst) {
+  const len = src.length;
+  const full = len - len % BLOCK_SIZE;
+  if (full > 0) {
+    if (isLE && ((src.byteOffset | dst.byteOffset) & 3) === 0) {
+      let off = 0;
+      while (off < full) {
+        const chunk = full - off > MAX_ALIGNED_CHUNK ? MAX_ALIGNED_CHUNK : full - off;
+        const n32 = chunk >>> 2;
+        const s32 = new Int32Array(src.buffer, src.byteOffset + off, n32);
+        const d32 = new Int32Array(dst.buffer, dst.byteOffset + off, n32);
+        ctrWordsXK(totalWords, isCtrLE, isCtr32, c0, c1, c2, c3, s32, d32, n32);
+        c0 = BLK[0];
+        c1 = BLK[1];
+        c2 = BLK[2];
+        c3 = BLK[3];
+        off += chunk;
+      }
+    } else {
+      try {
+        let off = 0;
+        while (off < full) {
+          const chunk = full - off > 4096 ? 4096 : full - off;
+          const n32 = chunk >>> 2;
+          for (let i = 0, p = off; i < n32; i++, p += 4)
+            IO_CHUNK[i] = le32(src, p);
+          ctrWordsXK(totalWords, isCtrLE, isCtr32, c0, c1, c2, c3, IO_CHUNK, IO_CHUNK, n32);
+          c0 = BLK[0];
+          c1 = BLK[1];
+          c2 = BLK[2];
+          c3 = BLK[3];
+          for (let i = 0, p = off; i < n32; i++, p += 4)
+            putLE32(dst, p, IO_CHUNK[i]);
+          off += chunk;
+        }
+      } finally {
+        IO_CHUNK.fill(0);
+      }
+    }
+  }
+  if (full < len) {
+    aesEncBlockXK(c0, c1, c2, c3, totalWords);
+    try {
+      putLE32(CTR_TAIL, 0, BLK[0]);
+      putLE32(CTR_TAIL, 4, BLK[1]);
+      putLE32(CTR_TAIL, 8, BLK[2]);
+      putLE32(CTR_TAIL, 12, BLK[3]);
+      for (let i = full, pos = 0; i < len; i++, pos++)
+        dst[i] = src[i] ^ CTR_TAIL[pos];
+    } finally {
+      CTR_TAIL.fill(0);
+    }
+  }
+  BLK[0] = c0;
+  BLK[1] = c1;
+  BLK[2] = c2;
+  BLK[3] = c3;
+}
+function feedAeadLengths(wipeLen, aadLen, dataLen, rev) {
+  const aBits = aadLen * 8;
+  const dBits = dataLen * 8;
+  const ahi = Math.floor(aBits / 4294967296) | 0;
+  const alo = aBits | 0;
+  const dhi = Math.floor(dBits / 4294967296) | 0;
+  const dlo = dBits | 0;
+  _ghashScratchWord(wipeLen, ahi, alo, dhi, dlo);
+}
+const gcm = /* @__PURE__ */ wrapCipher({ blockSize: 16, nonceLength: 12, tagLength: 16, withAAD: true, varSizeNonce: true }, function aesgcm(key, nonce, AAD, ...extra) {
+  _checkExtraAAD(extra, true);
+  if (nonce.length < 8)
+    throw new Error("aes/gcm: invalid nonce length");
+  const tagLength = 16;
+  const is96 = nonce.length === 12;
+  function initGcm(tw, dataLen) {
+    const aadLen = AAD ? AAD.length : 0;
+    aesEncBlockXK(0, 0, 0, 0, tw);
+    const macLen = is96 ? dataLen + aadLen : dataLen + aadLen + nonce.length;
+    const wipeLen = _ghashScratchInit(byteSwap(BLK[0]), byteSwap(BLK[1]), byteSwap(BLK[2]), byteSwap(BLK[3]), macLen);
+    let j0;
+    let j1;
+    let j2;
+    let j3;
+    if (is96) {
+      j0 = le32(nonce, 0);
+      j1 = le32(nonce, 4);
+      j2 = le32(nonce, 8);
+      j3 = 16777216;
+    } else {
+      _ghashScratchUpdate(wipeLen, nonce, false);
+      const nb = nonce.length * 8;
+      _ghashScratchWord(wipeLen, 0, 0, Math.floor(nb / 4294967296) | 0, nb | 0);
+      const st = _ghashScratchState();
+      j0 = byteSwap(st[0]);
+      j1 = byteSwap(st[1]);
+      j2 = byteSwap(st[2]);
+      j3 = byteSwap(st[3]);
+      _ghashScratchReset();
+    }
+    aesEncBlockXK(j0, j1, j2, j3, tw);
+    const tm0 = byteSwap(BLK[0]);
+    const tm1 = byteSwap(BLK[1]);
+    const tm2 = byteSwap(BLK[2]);
+    const tm3 = byteSwap(BLK[3]);
+    const c3 = byteSwap(byteSwap(j3) + 1 >>> 0);
+    return { wipeLen, aadLen, j0, j1, j2, c3, tm0, tm1, tm2, tm3 };
+  }
+  return {
+    encrypt(plaintext) {
+      const len = plaintext.length;
+      let wipeLen = 0;
+      try {
+        const tw = expandKeyInto(key, XK);
+        const out = new Uint8Array(len + tagLength);
+        const g2 = initGcm(tw, len);
+        wipeLen = g2.wipeLen;
+        const ct = out.subarray(0, len);
+        ctrCoreXK(tw, false, true, g2.j0, g2.j1, g2.j2, g2.c3, plaintext, ct);
+        if (AAD && g2.aadLen)
+          _ghashScratchUpdate(wipeLen, AAD, false);
+        if (len)
+          _ghashScratchUpdate(wipeLen, ct, false);
+        feedAeadLengths(wipeLen, g2.aadLen, len, false);
+        _ghashScratchDigest(out, len, g2.tm0, g2.tm1, g2.tm2, g2.tm3, false);
+        return out;
+      } finally {
+        XK.fill(0);
+        BLK.fill(0);
+        if (wipeLen)
+          _ghashScratchWipe(wipeLen);
+      }
+    },
+    decrypt(ciphertext) {
+      const data = ciphertext.subarray(0, -tagLength);
+      const passedTag = ciphertext.subarray(-tagLength);
+      const len = data.length;
+      let wipeLen = 0;
+      try {
+        const tw = expandKeyInto(key, XK);
+        const g2 = initGcm(tw, len);
+        wipeLen = g2.wipeLen;
+        if (AAD && g2.aadLen)
+          _ghashScratchUpdate(wipeLen, AAD, false);
+        if (len)
+          _ghashScratchUpdate(wipeLen, data, false);
+        feedAeadLengths(wipeLen, g2.aadLen, len, false);
+        _ghashScratchDigest(AEAD_TAG, 0, g2.tm0, g2.tm1, g2.tm2, g2.tm3, false);
+        if (!equalBytes(AEAD_TAG, passedTag))
+          throw new Error("aes-gcm: invalid tag");
+        const out = new Uint8Array(len);
+        ctrCoreXK(tw, false, true, g2.j0, g2.j1, g2.j2, g2.c3, data, out);
+        return out;
+      } finally {
+        XK.fill(0);
+        BLK.fill(0);
+        AEAD_TAG.fill(0);
+        if (wipeLen)
+          _ghashScratchWipe(wipeLen);
+      }
+    }
+  };
+});
 const toHex = (buf) => bytesToHex(new Uint8Array(buf));
-const subtle = () => globalThis.crypto && globalThis.crypto.subtle || null;
+const defaultSubtle = () => globalThis.crypto && globalThis.crypto.subtle || null;
 const createHash = (algo) => {
   if (algo !== "sha256") throw new Error(`Unsupported hash algorithm: ${algo}`);
   const ctx = sha256.create();
@@ -13438,28 +15512,69 @@ const createHash = (algo) => {
     }
   };
 };
-const cryptoAdapter = {
-  sha1: async (str) => {
-    const s = subtle();
-    if (s) return toHex(await s.digest("SHA-1", utf8ToBytes(str)));
-    return bytesToHex(sha1(utf8ToBytes(str)));
-  },
-  sha256: async (u8) => {
-    const s = subtle();
-    if (s) return toHex(await s.digest("SHA-256", u8));
-    return bytesToHex(sha256(u8));
-  },
-  // HMAC-SHA256(key, message) em hex; key e message são strings.
-  hmacSha256: async (key, message) => {
-    const s = subtle();
-    if (s) {
-      const k = await s.importKey("raw", utf8ToBytes(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-      return toHex(await s.sign("HMAC", k, utf8ToBytes(message)));
-    }
-    return bytesToHex(hmac(sha256, utf8ToBytes(key), utf8ToBytes(message)));
-  },
-  createHash
-};
+const EMPTY = new Uint8Array(0);
+function createBrowserCryptoAdapter({ getSubtle = defaultSubtle } = {}) {
+  return {
+    sha1: async (str) => {
+      const s = getSubtle();
+      if (s) return toHex(await s.digest("SHA-1", utf8ToBytes(str)));
+      return bytesToHex(sha1(utf8ToBytes(str)));
+    },
+    sha256: async (u8) => {
+      const s = getSubtle();
+      if (s) return toHex(await s.digest("SHA-256", u8));
+      return bytesToHex(sha256(u8));
+    },
+    // HMAC-SHA256(key, message) em hex; key e message são strings.
+    hmacSha256: async (key, message) => {
+      const s = getSubtle();
+      if (s) {
+        const k = await s.importKey("raw", utf8ToBytes(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+        return toHex(await s.sign("HMAC", k, utf8ToBytes(message)));
+      }
+      return bytesToHex(hmac(sha256, utf8ToBytes(key), utf8ToBytes(message)));
+    },
+    // HKDF-SHA256 sem salt; ikm e info são strings. Devolve `length` bytes.
+    hkdfSha256: async (ikm, info, length) => {
+      const s = getSubtle();
+      if (s) {
+        const k = await s.importKey("raw", utf8ToBytes(ikm), "HKDF", false, ["deriveBits"]);
+        const bits = await s.deriveBits({ name: "HKDF", hash: "SHA-256", salt: EMPTY, info: utf8ToBytes(info) }, k, length * 8);
+        return new Uint8Array(bits);
+      }
+      return hkdf(sha256, utf8ToBytes(ikm), EMPTY, utf8ToBytes(info), length);
+    },
+    // Chave AES-256-GCM a partir de 32 bytes. O objeto devolvido é opaco.
+    aesGcmKey: async (raw) => {
+      const s = getSubtle();
+      const key = s ? await s.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]) : null;
+      return { key, raw: key ? null : raw.slice() };
+    },
+    // Cifra e devolve cifrado ‖ tag (16 bytes).
+    aesGcmSeal: async (k, nonce, plaintext, aad) => {
+      if (k.key) {
+        const s = getSubtle();
+        return new Uint8Array(await s.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 }, k.key, plaintext));
+      }
+      return gcm(k.raw, nonce, aad).encrypt(plaintext);
+    },
+    // Decifra cifrado ‖ tag. Lança se a autenticação falhar.
+    aesGcmOpen: async (k, nonce, sealed, aad) => {
+      if (k.key) {
+        const s = getSubtle();
+        return new Uint8Array(await s.decrypt({ name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 }, k.key, sealed));
+      }
+      return gcm(k.raw, nonce, aad).decrypt(sealed);
+    },
+    randomBytes: (n) => {
+      const c = globalThis.crypto;
+      if (!c || typeof c.getRandomValues !== "function") throw new Error("crypto.getRandomValues is not available");
+      return c.getRandomValues(new Uint8Array(n));
+    },
+    createHash
+  };
+}
+const cryptoAdapter = createBrowserCryptoAdapter();
 class Peerlink2 extends Peerlink$1 {
   constructor(opts = {}) {
     super({
