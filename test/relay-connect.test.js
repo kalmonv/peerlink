@@ -3,6 +3,7 @@ import Emitter from '../src/core/emitter.js';
 import PeerlinkCore from '../src/core/Peerlink.js';
 import { createNodeCryptoAdapter } from '../src/nodeCrypto.js';
 import { startRelayServer } from './helpers/relay-server.js';
+import { createRelayServer } from '../servidor/relay.js';
 
 const createTrackerClient = vi.fn();
 vi.mock('../src/core/tracker.js', () => ({ createTrackerClient: (...args) => createTrackerClient(...args) }));
@@ -268,4 +269,32 @@ describe('connectTo', () => {
     for (let i = 0; i < MAX_PENDING_INBOUND; i++) b._relayConnect.pendingInbound.add({});
     await expect(a.connectTo(b.id)).rejects.toMatchObject({ code: 'REJECTED' });
   });
+});
+
+describe('against servidor/relay.js', () => {
+  const production = async (opts) => {
+    const s = await createRelayServer({ port: 0, host: '127.0.0.1', heartbeatMs: 0, ...opts });
+    servers.push(s);
+    return s;
+  };
+
+  test('20 people joining a voice channel at once all connect to each other', async () => {
+    const s = await production();
+    const all = Array.from({ length: 20 }, () => relayCore(s, { secret: SECRET }));
+    await Promise.all(all.map((c) => c.start()));
+    await Promise.all(all.flatMap((a) => all.filter((b) => b !== a).map((b) => a.connectTo(b.id))));
+    await until(() => all.every((c) => c.peers.size === 19));
+    expect(s.stats().limited).toBe(0);
+  }, 40000);
+
+  test('a signal refused by the limit is sent again', async () => {
+    const s = await production({ limits: { signal: { rate: 10, burst: 1 } } });
+    const a = relayCore(s);
+    const others = [relayCore(s), relayCore(s), relayCore(s)];
+    await Promise.all([a, ...others].map((c) => c.start()));
+    a._relayMsg.pacer.reset({ signal: [1000, 1000] }); // sem ritmo no cliente: o servidor recusa
+    await Promise.all(others.map((o) => a.connectTo(o.id, { timeout: 5000 })));
+    expect(s.stats().limited).toBeGreaterThan(0);
+    expect(a.peers.size).toBe(3);
+  }, 15000);
 });

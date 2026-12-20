@@ -1,7 +1,7 @@
 import { PeerlinkError } from './errors.js';
 import { unrefTimer } from './utils.js';
 import { createDebug } from './debug.js';
-import { RELAY_PROTOCOL_VERSION, MAX_MESSAGE_SIZE } from './relayFrames.js';
+import { RELAY_PROTOCOL_VERSION, MAX_MESSAGE_SIZE, ID_BYTES, isHexId } from './relayFrames.js';
 
 const debug = createDebug('relay');
 
@@ -13,6 +13,7 @@ const debug = createDebug('relay');
 export const DEFAULT_RELAY = Object.freeze({
   fallback: 'none',
   acceptConnections: true,
+  presence: false,
   maxMessageSize: MAX_MESSAGE_SIZE,
   replayWindow: 60000,
   seenTtl: 180000,
@@ -74,6 +75,10 @@ export default class RelayClient {
     this.onDown = null;
     this.onServerError = null;
     this.onJoined = null;
+    this.onSocketClosed = null;
+    // Quem está na sala, segundo o servidor (só com relay.presence).
+    this.peers = new Set();
+    this._newSocket = false;
     this._onOnline = () => this._wake('online');
     this._onVisibility = () => {
       if (globalThis.document && globalThis.document.visibilityState === 'visible') this._wake('visible');
@@ -187,6 +192,7 @@ export default class RelayClient {
     }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    this._newSocket = true;
     this._joinTimer = unrefTimer(setTimeout(() => {
       if (this.ws === ws) this._fail(relayError(`Relay did not answer in ${this.joinTimeout} ms: ${url}`));
     }, this.joinTimeout));
@@ -207,7 +213,7 @@ export default class RelayClient {
 
   _sendJoin() {
     this.state = 'joining';
-    this.sendJson({ type: 'join', v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token });
+    this.sendJson({ type: 'join', v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token, ...(this.opts.presence && { presence: true }) });
   }
 
   _onMessage(data) {
@@ -226,7 +232,10 @@ export default class RelayClient {
     if (!msg || typeof msg !== 'object') return;
     switch (msg.type) {
       case 'joined':
-        if (this.state === 'joining' && msg.peerId === this.core.id) this._joined();
+        if (this.state === 'joining' && msg.peerId === this.core.id) this._joined(msg.limits);
+        return;
+      case 'presence':
+        if (this.state === 'joined' && this.opts.presence) this._onPresence(msg);
         return;
       case 'pong':
         return;
@@ -244,7 +253,7 @@ export default class RelayClient {
     }
   }
 
-  _joined() {
+  _joined(limits) {
     clearTimeout(this._joinTimer);
     this._joinTimer = null;
     this.state = 'joined';
@@ -252,10 +261,31 @@ export default class RelayClient {
     this._joinedAt = Date.now();
     debug('na sala do relay %s', this.url);
     this._schedulePing();
-    if (this.onJoined) this.onJoined();
+    // Os limites do servidor são por socket: trocar de sala no mesmo não os zera.
+    const newSocket = this._newSocket;
+    this._newSocket = false;
+    if (this.onJoined) this.onJoined({ newSocket, limits: limits && typeof limits === 'object' ? limits : null });
     if (this.onUp) this.onUp();
     this.core.emit('relayconnect', this.url);
     this._resolveWaiters();
+  }
+
+  // Presença (servidor.md, 5.6): a lista inteira ({ full, peers }) ou só as
+  // mudanças ({ in, out }). Repetições não geram evento.
+  _onPresence(msg) {
+    const ids = (list) => (Array.isArray(list) ? list : []).filter((id) => isHexId(id, ID_BYTES) && id !== this.core.id);
+    let joined = ids(msg.in);
+    let left = ids(msg.out);
+    if (msg.full === true) {
+      joined = ids(msg.peers);
+      const inside = new Set(joined);
+      left = [...this.peers].filter((id) => !inside.has(id));
+    }
+    left = left.filter((id) => this.peers.delete(id));
+    joined = joined.filter((id) => !this.peers.has(id) && this.peers.add(id));
+    // Só depois de aplicar tudo: quem ouve já vê a lista pronta.
+    for (const id of left) this.core.emit('relayleave', id);
+    for (const id of joined) this.core.emit('relayjoin', id);
   }
 
   _resolveWaiters() {
@@ -314,6 +344,7 @@ export default class RelayClient {
   }
 
   _emitDisconnect(url = this.url) {
+    this.peers.clear();
     this.core.emit('relaydisconnect', url);
   }
 
@@ -328,6 +359,7 @@ export default class RelayClient {
     ws.onopen = ws.onmessage = ws.onclose = null;
     ws.onerror = () => {};
     try { ws.close(); } catch (e) {}
+    if (this.onSocketClosed) this.onSocketClosed();
   }
 
   // ---- batimento ----

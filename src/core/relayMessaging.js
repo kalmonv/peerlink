@@ -1,13 +1,21 @@
 import { PeerlinkError } from './errors.js';
 import { createDebug, shortId } from './debug.js';
-import { FRAME, ROOM_TOPIC, isHexId, ID_BYTES, MAX_MESSAGE_SIZE, encodeClientFrame, encodeServerFrame, decodeServerFrame } from './relayFrames.js';
+import { FRAME, FRAME_NAMES, ROOM_TOPIC, isHexId, ID_BYTES, MAX_MESSAGE_SIZE, encodeClientFrame, encodeServerFrame, decodeServerFrame } from './relayFrames.js';
 import { TYPES, RELAY_MIN_VERSION } from './protocol.js';
+import RelayPacer from './relayPacer.js';
 import { deriveTopicId, packRelayData, unpackRelayData } from './relayCrypto.js';
 
 const debug = createDebug('relay');
 
 // Tópicos por socket no servidor (servidor.md, 6.5), sem contar a sala inteira.
 export const MAX_TOPICS = 64;
+// broadcast/sendTo esperando a vez (ver relayPacer.js). Acima disso, rejeitam:
+// o app está produzindo mais do que o relay aceita.
+export const MAX_QUEUED = 1000;
+// Sinalização recusada por limite: quantas vezes é reenviada, e por quanto tempo
+// uma recusa ainda interessa (o padrão de connectTo).
+const SIGNAL_RETRIES = 3;
+const SIGNAL_TTL = 30000;
 
 // broadcast, sendTo e tópicos sobre o relay (servidor.md, itens 5.3, 6.2 e 7).
 //
@@ -31,11 +39,24 @@ export default class RelayMessaging {
     this.seen = new Map();
     this._inbound = Promise.resolve();
     this._outbound = Promise.resolve();
+    this._queued = 0;
+    // A sinalização tem fila e limite próprios: uma não segura a outra.
+    this._outboundSignal = Promise.resolve();
+    // peerId → { payload, tries, at }: a última sinalização, para reenviar se o servidor recusar.
+    this._signals = new Map();
+    this.pacer = new RelayPacer();
     this.now = () => Date.now();
 
     client.onFrame = (u8) => this._enqueueInbound(u8);
     client.onServerError = (msg) => this._onServerError(msg);
-    client.onJoined = () => this._resubscribe();
+    client.onJoined = ({ newSocket, limits }) => {
+      if (newSocket) this.pacer.reset(limits);
+      this._resubscribe();
+    };
+    client.onSocketClosed = () => {
+      this._signals.clear();
+      this.pacer.wake();
+    };
   }
 
   get opts() { return this.core.opts.relay; }
@@ -109,13 +130,34 @@ export default class RelayMessaging {
   // Oferta/resposta de connectTo. Limite do protocolo, e não o relay.maxMessageSize
   // do app: um SDP sem trickle tem alguns KB.
   sendSignal(to, payload) {
-    return this._enqueueOutbound(() => this._send(FRAME.SIGNAL, { to }, payload, MAX_MESSAGE_SIZE));
+    const now = this.now();
+    for (const [id, s] of this._signals) if (now - s.at > SIGNAL_TTL) this._signals.delete(id);
+    this._signals.set(to, { payload, tries: 0, at: now });
+    return this._enqueueSignal(to, payload);
+  }
+
+  _enqueueSignal(to, payload) {
+    const run = this._outboundSignal.then(() => this._send(FRAME.SIGNAL, { to }, payload, MAX_MESSAGE_SIZE));
+    this._outboundSignal = run.then(() => {}, () => {});
+    return run;
   }
 
   _enqueueOutbound(task) {
+    if (this._queued >= MAX_QUEUED) return Promise.reject(relayFailed('Relay send queue is full'));
+    this._queued++;
     const run = this._outbound.then(task);
-    this._outbound = run.then(() => {}, () => {});
+    const done = () => { this._queued--; };
+    this._outbound = run.then(done, done);
     return run;
+  }
+
+  // Custo de um frame nos limites do servidor. O de `fanout` depende de quantos
+  // recebem, que só se sabe com presença (num tópico, a sala inteira é o teto).
+  _costs(type, bytes) {
+    const costs = { [FRAME_NAMES[type]]: 1, bytes };
+    if (type !== FRAME.PUB) costs.fanout = bytes;
+    else if (this.opts.presence) costs.fanout = bytes * this.client.peers.size;
+    return costs;
   }
 
   // Conexões WebRTC que recebem broadcast/sendTo no modo degradado: as da
@@ -137,17 +179,24 @@ export default class RelayMessaging {
       if (type !== FRAME.SIGNAL && this._degraded()) return this._sendMesh(cipher, type, target, payload, maxSize);
       throw relayFailed('Relay is not connected');
     }
-    const data = await packRelayData(cipher, {
-      type,
-      from: this.core.id,
-      topic: target.topic,
-      payload,
-      ts: this.now(),
-      maxSize
-    });
-    // A cifra pode ter mudado (troca de sala) ou o relay caído durante o await.
-    if (cipher !== this.core._relayCipher || !this.client.connected) throw relayFailed('Relay is not connected');
-    const frame = encodeClientFrame({ type, topic: target.topic, to: target.to, data });
+    const build = async () => {
+      const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+      // A cifra pode ter mudado (troca de sala) ou o relay caído durante o await.
+      check();
+      return encodeClientFrame({ type, topic: target.topic, to: target.to, data });
+    };
+    const check = () => {
+      if (cipher !== this.core._relayCipher || !this.client.connected) throw relayFailed('Relay is not connected');
+    };
+    let frame = await build();
+    let waited = false;
+    for (let wait; (wait = this.pacer.take(this._costs(type, frame.length))) > 0; waited = true) {
+      await this.pacer.sleep(wait);
+      check();
+    }
+    // Esperou a vez: refaz com o horário de agora, que quem recebe confere
+    // (relay.replayWindow). O tamanho é o mesmo, então o custo também.
+    if (waited) frame = await build();
     if (!this.client.sendBinary(frame)) throw relayFailed('Relay is not connected');
   }
 
@@ -245,7 +294,23 @@ export default class RelayMessaging {
 
   // ---- erros do servidor ----
 
+  // O servidor descartou uma sinalização: sem reenviar, connectTo só falharia no prazo.
+  _retrySignal(to) {
+    const s = this._signals.get(to);
+    if (!s || s.tries >= SIGNAL_RETRIES || this.now() - s.at > SIGNAL_TTL) return;
+    s.tries++;
+    this._enqueueSignal(to, s.payload).catch(() => {});
+  }
+
   _onServerError(msg) {
+    const wait = Number.isFinite(msg.wait) && msg.wait > 0 ? Math.min(msg.wait, 60000) : 1000;
+    if (msg.motivo === 'limite' && (msg.ref === 'pub' || msg.ref === 'to' || msg.ref === 'signal')) {
+      this.pacer.pause(msg.ref, wait);
+    }
+    if (msg.motivo === 'limite' && msg.ref === 'signal') {
+      this._retrySignal(msg.to);
+      return;
+    }
     if (msg.motivo === 'ausente' && msg.ref === 'to') {
       const err = new PeerlinkError('UNREACHABLE', `Peer ${shortId(msg.to)} is not in the relay room`);
       err.peerId = typeof msg.to === 'string' ? msg.to : null;

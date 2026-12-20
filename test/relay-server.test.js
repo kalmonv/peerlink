@@ -76,7 +76,7 @@ for (const [name, start] of Object.entries(servers)) {
     const joined = async (peerId, { room = ROOM, token = 'tok-' + peerId } = {}) => {
       const c = await client();
       c.json({ type: 'join', v: RELAY_PROTOCOL_VERSION, room, peerId, token });
-      expect(await c.next(isType('joined'))).toEqual({ type: 'joined', v: RELAY_PROTOCOL_VERSION, peerId });
+      expect(await c.next(isType('joined'))).toMatchObject({ type: 'joined', v: RELAY_PROTOCOL_VERSION, peerId });
       return c;
     };
 
@@ -242,6 +242,22 @@ for (const [name, start] of Object.entries(servers)) {
       const a = await joined(id('c').slice(0, 38) + '09');
       a.ws.send(new Uint8Array(16 * 1024 + 1));
       expect(await a.closed).toBe(1009);
+    });
+
+    test('presence: who asks gets the list on join, then who comes and goes', async () => {
+      const room = 'a7'.repeat(20);
+      const a = await joined(id('1'), { room });
+      const b = await client();
+      b.json({ type: 'join', v: 1, room, peerId: id('2'), token: 't', presence: true });
+      expect(await b.next(isType('presence'))).toEqual({ type: 'presence', full: true, peers: [id('1')] });
+      const c = await joined(id('3'), { room });
+      await b.next((m) => m.type === 'presence' && m.in.includes(id('3')));
+      c.close();
+      await b.next((m) => m.type === 'presence' && m.out.includes(id('3')));
+      a.json({ type: 'leave' });
+      await b.next((m) => m.type === 'presence' && m.out.includes(id('1')));
+      // Quem não pediu não recebe nada.
+      expect(await a.nothing(isType('presence'))).toBe(true);
     });
 
     test('empty rooms are cleaned up', async () => {

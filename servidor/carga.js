@@ -23,7 +23,9 @@ if (process.argv[2] === '--server') {
     port: 0,
     host: '127.0.0.1',
     heartbeatMs: 0,
-    limits: { join: { rate: 1e6, burst: 1e6 }, pub: { rate: 1e6, burst: 1e6 } },
+    limits: { join: { rate: 1e6, burst: 1e6 }, pub: { rate: 1e6, burst: 1e6 }, bytes: { rate: 1e12, burst: 1e12 }, fanout: { rate: 1e12, burst: 1e12 } },
+    maxConnectionsPerIp: 0,
+    connectRate: null,
   });
   process.send({ type: 'ready', url: s.url });
   let cpu = process.cpuUsage();

@@ -30,6 +30,11 @@ export function startRelayServer({ port = 0, maxPeersPerRoom = 2000, heartbeatMs
   };
   const erro = (ws, motivo, ref, extra = {}) => sendJson(ws, { type: 'erro', motivo, ref, ...extra });
 
+  // Presença (5.6), sem o agrupamento do servidor de produção.
+  const presence = (room, msg) => {
+    for (const ws of room.peers.values()) if (ws.relay.presence) sendJson(ws, { type: 'presence', ...msg });
+  };
+
   const leave = (ws) => {
     const { room: roomId, peerId } = ws.relay;
     if (!roomId) return;
@@ -50,6 +55,7 @@ export function startRelayServer({ port = 0, maxPeersPerRoom = 2000, heartbeatMs
     if (room.peers.get(peerId) === ws) {
       room.peers.delete(peerId);
       room.tokens.delete(peerId);
+      presence(room, { in: [], out: [peerId] });
     }
     if (room.peers.size === 0) rooms.delete(roomId);
   };
@@ -107,6 +113,10 @@ export function startRelayServer({ port = 0, maxPeersPerRoom = 2000, heartbeatMs
     ws.relay.peerId = peerId;
     subscribe(ws, room, ROOM_TOPIC);
     sendJson(ws, { type: 'joined', v: RELAY_PROTOCOL_VERSION, peerId });
+    ws.relay.presence = false;
+    presence(room, { in: [peerId], out: [] });
+    ws.relay.presence = msg.presence === true;
+    if (ws.relay.presence) sendJson(ws, { type: 'presence', full: true, peers: [...room.peers.keys()].filter((p) => p !== peerId) });
   };
 
   const onSub = (ws, msg, add) => {

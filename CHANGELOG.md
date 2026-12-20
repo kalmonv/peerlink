@@ -1,5 +1,16 @@
 # Changelog
 
+## Não lançado
+
+### Relay
+
+- **Presença opcional:** `relay.presence: true` dá a lista da sala em `relayPeers` e os eventos `relayjoin` e `relayleave`. Precisa do servidor novo.
+- **Envios espaçados:** o cliente respeita os limites do servidor em vez de perder mensagens numa rajada. A sinalização tem fila própria e é reenviada se o servidor a recusar.
+- **Servidor:** limites de bytes recebidos e de fan-out, de conexões por IP (com proxies confiáveis) e no total; sinalização com rajada de 40 (era 10); fecha sockets sem sala; opção `server` para usar um `https.Server`.
+- Até 32 conexões do relay no handshake ao mesmo tempo (eram 16).
+
+O protocolo continua na versão 1: clientes e servidores antigos e novos conversam entre si.
+
 ## 2.0.0
 
 ### ⚠️ Antes de atualizar

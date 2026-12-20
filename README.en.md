@@ -353,6 +353,8 @@ p.sendFile(peer, file);
 - **One copy per send.** The sender produces one copy and each peer receives one, in a single hop. The server does the fan-out.
 - **With `secret`, the server can neither read nor forge anything.** Content and topic names are encrypted (AES-256-GCM, key derived from the secret). Receivers check the sender, topic, type and timestamp (±60 s), and drop replays. The server still sees metadata: who is in the room, when, message sizes and who opens direct connections with whom.
 - **Fire and forget.** `broadcast` and `sendTo` resolve when the message leaves for the server, with no delivery receipt, and the server stores nothing. Apps that need guarantees recover what was missed themselves. A `sendTo` to someone not in the room produces a `relaywarning` with `UNREACHABLE`.
+- **Pacing.** The server limits each socket's message rate and bytes. Peerlink knows those limits and spaces its sends: in a burst, promises take longer to resolve and nothing is lost. With more than 1000 sends queued, new ones reject with `RELAY_FAILED`.
+- **Presence (optional).** With `relay.presence: true`, `relayPeers` lists who is in the room and `relayjoin`/`relayleave` report changes. Ids are declared: identity is still up to the app.
 - **Order.** Between one sender and one receiver, messages arrive in the order they were sent.
 - **Automatic reconnection**, with a randomized wait (the whole room does not come back at the same instant when the server restarts) and zombie-socket detection. Subscribed topics survive drops, `pause`/`resume` and room changes.
 - **`connectTo`** opens a WebRTC connection to a specific peer (`peer.source === 'relay'`), with the usual handshake and `secret` proof. If both sides call it at the same time, a single connection remains. With `acceptConnections: false`, the peer refuses (`REJECTED`).
@@ -396,6 +398,7 @@ Full typings are in [`types/index.d.ts`](types/index.d.ts). Events are typed in 
 | `relay.urls` | — | WebSocket URLs of the [relay server](#-relay-server-large-rooms), in order: one at a time, moving to the next on failure. Without the `relay` option, nothing changes. |
 | `relay.fallback` | `'none'` | Without a relay: `'none'` only reconnects; `'room'` falls back to the tracker after 5 to 15 s (small rooms only). |
 | `relay.acceptConnections` | `true` | Accept `connectTo` from other peers (`false` → `REJECTED`). |
+| `relay.presence` | `false` | Ask the server for the room list (`relayPeers`, `relayjoin`, `relayleave`). |
 | `relay.maxMessageSize` | `15360` | Largest `broadcast`/`sendTo` payload, in bytes (above it: `TOO_LARGE`). |
 | `relay.replayWindow` | `60000` | Accepted window (ms) for message timestamps. |
 | `relay.seenTtl` | `180000` | Lifetime (ms) of the seen-message cache; at least 2 × `replayWindow`. |
@@ -425,6 +428,7 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `subscribe(topic)` / `unsubscribe(topic)` | `void` | Relay: subscribe to or leave a topic (up to 64). Can be called before `start()`. |
 | `connectTo(peerId, { timeout?, signal? })` | `Promise<PeerHandle>` | Relay: WebRTC connection to a peer in the room (`peer.source === 'relay'`). With a live connection, resolves with it. Rejects with `TIMEOUT` (30 s), `ABORTED`, `UNREACHABLE`, `REJECTED`, `AUTH_FAILED`, `PEER_CLOSED` or `RELAY_FAILED`. |
 | `relayConnected` | `boolean` | `true` while a relay is connected and joined. |
+| `relayPeers` | `Set<string>` | With `relay.presence`: ids of who is in the relay room, without us. |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, reply, msg]>` | Message (string, JSON or `Uint8Array`). |
 | `sendFile(peer, source, opts)` | `FileTransfer` | Options: `name`, `mime`, `size`, `hash`, `sha256` (hash declared in the offer), `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | One-way stream to the peer. |
@@ -467,6 +471,7 @@ Metadata (for streams, offers and media) is limited to 64 KiB.
 | `relayconnect` | `url` | Joined the relay room, including after a drop or a room change. |
 | `relaydisconnect` | `url` | The relay dropped or the instance left the room (`pause()`, `destroy()`, room change). Reconnection is automatic. |
 | `relaywarning` | `err` | Recoverable relay failure (`RELAY_FAILED`), or `UNREACHABLE` when a `sendTo` was for a peer not in the room (`err.peerId`). |
+| `relayjoin` / `relayleave` | `peerId` | With `relay.presence`: a peer entered or left the room. When we drop, only `relaydisconnect` fires. |
 | `error` | `err` | `PeerlinkError` with an `err.code` (see below). |
 
 ### Errors (`PeerlinkError.code`)
@@ -566,7 +571,7 @@ You can host your own TURN server with [coturn](https://github.com/coturn/coturn
   - With `secret`, the server cannot read content or topic names, forge messages, swap the sender, topic or type, or replay old messages (±60 s window and a 180 s cache). Without `secret`, content passes through the server in plain text.
   - The server still sees metadata: who is in the room, when they join and leave, message sizes and times, topics (hashed) and who opens direct connections with whom. It can drop someone's messages (selective censorship) or go down.
   - `secret` proves the sender knows the secret, not who they are: author identity is up to the app.
-  - In `connectTo` signaling the server cannot put itself in the middle (the `secret` proof binds the DTLS fingerprints), and the id declared in HELLO must be the peer the server reported. At most 16 relay connections are in handshake at once, so nobody can make a peer open connections endlessly.
+  - In `connectTo` signaling the server cannot put itself in the middle (the `secret` proof binds the DTLS fingerprints), and the id declared in HELLO must be the peer the server reported. At most 32 relay connections are in handshake at once, so nobody can make a peer open connections endlessly.
   - Someone removed from a group still knows the `secret`. To restrict content to members, the app should encrypt with its own key and rotate it on each removal.
 - **Incoming data:**
   - Declared file sizes and `maxFileSize` are validated, and `offer.name` arrives sanitized (no path, no forbidden characters, no reserved Windows names).

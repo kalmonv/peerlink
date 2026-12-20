@@ -10,7 +10,8 @@ export const DEFAULT_CONNECT_TIMEOUT = 30000;
 // Conexões de entrada (ofertas recebidas) ainda sem handshake: acima disso, as
 // ofertas novas são recusadas. Limita quantos RTCPeerConnection alguém da
 // sala consegue fazer a gente abrir.
-export const MAX_PENDING_INBOUND = 16;
+// Cabe uma sala de voz de 20 pessoas em que todos entram ao mesmo tempo.
+export const MAX_PENDING_INBOUND = 32;
 
 const SID_RE = /^[0-9a-f]{16}$/;
 

@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { test, expect, vi, afterEach, describe } from 'vitest';
 import { WebSocket } from 'ws';
 import PeerlinkCore from '../src/core/Peerlink.js';
@@ -112,14 +113,17 @@ describe('rate limits', () => {
     expect((await b.next(isPub)).data).toEqual(Uint8Array.of(3));
   });
 
-  test('signal has a burst of 10 by default', async () => {
+  test('signal has a burst of 40 by default; the error says who it was for and how long to wait', async () => {
     const s = await start();
     const a = await joined(s, id('1'));
     const b = await joined(s, id('2'));
-    for (let i = 0; i < 10; i++) a.bin({ type: FRAME.SIGNAL, to: id('2'), data: Uint8Array.of(i) });
-    for (let i = 0; i < 10; i++) await b.next((m) => m.binary && m.type === FRAME.SIGNAL);
-    a.bin({ type: FRAME.SIGNAL, to: id('2'), data: Uint8Array.of(10) });
-    expect(await a.next(isErro('limite'))).toMatchObject({ ref: 'signal' });
+    for (let i = 0; i < 40; i++) a.bin({ type: FRAME.SIGNAL, to: id('2'), data: Uint8Array.of(i) });
+    for (let i = 0; i < 40; i++) await b.next((m) => m.binary && m.type === FRAME.SIGNAL);
+    a.bin({ type: FRAME.SIGNAL, to: id('2'), data: Uint8Array.of(40) });
+    const e = await a.next(isErro('limite'));
+    expect(e).toMatchObject({ ref: 'signal', to: id('2') });
+    expect(e.wait).toBeGreaterThan(0);
+    expect(e.wait).toBeLessThanOrEqual(500);
   });
 
   test('join is limited per socket', async () => {
@@ -147,10 +151,126 @@ describe('rate limits', () => {
   });
 });
 
+describe('byte limits', () => {
+  const pub = (n) => ({ type: FRAME.PUB, topic: '', data: new Uint8Array(n) });
+
+  test('received bytes are limited, whatever the number of messages', async () => {
+    const s = await start({ limits: { bytes: { rate: 0.001, burst: 2000 } } });
+    const a = await joined(s, id('1'));
+    const b = await joined(s, id('2'));
+    a.bin(pub(1500));
+    await b.next(isPub);
+    a.bin(pub(1500));
+    expect(await a.next(isErro('limite'))).toMatchObject({ ref: 'pub' });
+    a.bin(pub(100)); // o recusado não gastou o balde
+    await b.next(isPub);
+  });
+
+  test('fan-out counts bytes times receivers', async () => {
+    const s = await start({ limits: { fanout: { rate: 0.001, burst: 3000 } } });
+    const a = await joined(s, id('1'));
+    const b = await joined(s, id('2'));
+    a.bin(pub(900)); // 1 destinatário
+    await b.next(isPub);
+    await joined(s, id('3'));
+    await joined(s, id('4'));
+    a.bin(pub(900)); // 3 destinatários
+    expect(await a.next(isErro('limite'))).toMatchObject({ ref: 'pub' });
+  });
+});
+
+describe('limits per IP', () => {
+  const via = (ip) => ({ headers: { 'x-forwarded-for': ip } });
+
+  test('open connections; closing one frees its place', async () => {
+    const s = await start({ maxConnectionsPerIp: 2 });
+    const a = await connect(s.url);
+    await connect(s.url);
+    await expect(connect(s.url)).rejects.toThrow(/429/);
+    expect(s.stats().refused).toBe(1);
+    a.ws.close();
+    await a.closed;
+    await sleep(20);
+    await connect(s.url);
+  });
+
+  test('rate of new connections, even if each one closes', async () => {
+    const s = await start({ connectRate: { rate: 0.001, burst: 2 } });
+    for (let i = 0; i < 2; i++) (await connect(s.url)).ws.close();
+    await sleep(20);
+    await expect(connect(s.url)).rejects.toThrow(/429/);
+  });
+
+  test('the forwarded address only counts coming from a trusted proxy', async () => {
+    const trusted = await start({ maxConnectionsPerIp: 1, trustedProxies: ['127.0.0.0/8'] });
+    await connect(trusted.url, via('203.0.113.1'));
+    await connect(trusted.url, via('203.0.113.2'));
+    // O cliente pode inventar o começo da lista, não o último valor.
+    await expect(connect(trusted.url, via('9.9.9.9, 203.0.113.1'))).rejects.toThrow(/429/);
+
+    const direct = await start({ maxConnectionsPerIp: 1 });
+    await connect(direct.url, via('203.0.113.1'));
+    await expect(connect(direct.url, via('203.0.113.2'))).rejects.toThrow(/429/);
+  });
+
+  test('IPv6 counts by /64', async () => {
+    const s = await start({ maxConnectionsPerIp: 1, trustedProxies: ['127.0.0.1'] });
+    await connect(s.url, via('2001:db8:0:1::1'));
+    await expect(connect(s.url, via('2001:0db8::1:ffff:0:0:2'))).rejects.toThrow(/429/);
+    await connect(s.url, via('2001:db8:0:2::1'));
+  });
+
+  test('total connections', async () => {
+    const s = await start({ maxConnections: 1 });
+    await connect(s.url);
+    await expect(connect(s.url)).rejects.toThrow(/503/);
+  });
+
+  test('a socket that never joins is closed', async () => {
+    const s = await start({ heartbeatMs: 20, roomlessMs: 60 });
+    const idle = await connect(s.url);
+    const member = await joined(s, id('1'));
+    expect(await idle.closed).toBe(CLOSE.SEM_SALA);
+    expect(member.ws.readyState).toBe(WebSocket.OPEN);
+  });
+});
+
+describe('presence', () => {
+  test('changes are grouped, and a quick reconnect is not announced as a leave', async () => {
+    const s = await start({ presenceDelayMs: 100 });
+    const w = await connect(s.url);
+    w.json({ type: 'join', v: 1, room: ROOM, peerId: id('f'), token: 't', presence: true });
+    await w.next((m) => m.type === 'presence' && m.full);
+    const a = await joined(s, id('1'));
+    await joined(s, id('2'));
+    const m = await w.next((x) => x.type === 'presence' && x.in.includes(id('1')));
+    expect(m.in).toContain(id('2'));
+    a.ws.close();
+    await a.closed;
+    await joined(s, id('1'));
+    await sleep(200);
+    expect(w.inbox.filter((x) => x.type === 'presence' && x.out.length)).toEqual([]);
+  });
+
+  test('who lost an update because of a full queue gets the whole list later', async () => {
+    const s = await start({ presenceDelayMs: 10 });
+    const w = await connect(s.url);
+    w.json({ type: 'join', v: 1, room: ROOM, peerId: id('f'), token: 't', presence: true });
+    await w.next((m) => m.type === 'presence' && m.full);
+    const sock = s.rooms.get(ROOM).peers.get(id('f'));
+    Object.defineProperty(sock, 'bufferedAmount', { configurable: true, get: () => 300 * 1024 });
+    await joined(s, id('1'));
+    await sleep(100);
+    expect(w.inbox.filter((m) => m.type === 'presence')).toEqual([]);
+    delete sock.bufferedAmount;
+    expect(await w.next((m) => m.type === 'presence', 3000)).toEqual({ type: 'presence', full: true, peers: [id('1')] });
+  });
+});
+
 describe('backpressure', () => {
   test('a slow reader gets messages dropped, then closed if its queue does not drain; the room goes on', async () => {
     const s = await start({
-      limits: { pub: { rate: 1e6, burst: 1e6 } },
+      limits: { pub: { rate: 1e6, burst: 1e6 }, bytes: { rate: 1e12, burst: 1e12 }, fanout: { rate: 1e12, burst: 1e12 } },
       backpressure: { drop: 64 * 1024, close: 64 * 1024 * 1024, closeAfterMs: 300 }
     });
     const a = await joined(s, id('1'));
@@ -187,7 +307,7 @@ describe('backpressure', () => {
 
 test('a reader that was slow for a moment and drained stays connected', async () => {
   const s = await start({
-    limits: { pub: { rate: 1e6, burst: 1e6 } },
+    limits: { pub: { rate: 1e6, burst: 1e6 }, bytes: { rate: 1e12, burst: 1e12 }, fanout: { rate: 1e12, burst: 1e12 } },
     backpressure: { drop: 64 * 1024, close: 64 * 1024 * 1024, closeAfterMs: 3000 }
   });
   const a = await joined(s, id('1'));
@@ -231,6 +351,22 @@ test('close() tells clients with 1001 (they reconnect)', async () => {
   expect(await a.closed).toBe(1001);
 });
 
+test('runs on an existing HTTP server, which keeps serving requests', async () => {
+  const server = http.createServer((req, res) => res.end('ok'));
+  const starting = createRelayServer({ server, heartbeatMs: 0 });
+  server.listen(0, '127.0.0.1');
+  const s = await starting;
+  expect(s.port).toBe(server.address().port);
+  const a = await joined(s, id('1'));
+  const b = await joined(s, id('2'));
+  a.bin({ type: FRAME.PUB, topic: '', data: Uint8Array.of(7) });
+  await b.next(isPub);
+  expect(await (await fetch(s.url.replace('ws:', 'http:'))).text()).toBe('ok');
+  await s.close();
+  expect(await a.closed).toBe(1001);
+  await new Promise((r) => server.close(r));
+});
+
 test('stats count rooms, peers and traffic', async () => {
   const s = await start();
   const a = await joined(s, id('1'));
@@ -261,13 +397,13 @@ describe('Peerlink against the production server', () => {
       await sleep(10);
     }
   };
-  const core = (s, secret) => {
+  const core = (s, secret, relay) => {
     const c = new PeerlinkCore({
       identifier: 'sala-prod',
       secret,
       env: 'node',
       cryptoAdapter: nodeCrypto,
-      relay: { urls: [s.url], reconnect: { min: 50, max: 200 } }
+      relay: { urls: [s.url], reconnect: { min: 50, max: 200 }, ...relay }
     });
     c.on('error', () => {});
     c.got = { broadcast: [], direct: [], warnings: [] };
@@ -305,6 +441,38 @@ describe('Peerlink against the production server', () => {
       await until(() => a.got.warnings.some((e) => e.code === 'UNREACHABLE'));
     });
   }
+
+  test('a burst over the limit is spaced by the client: nothing is lost', async () => {
+    const s = await start({ limits: { pub: { rate: 100, burst: 20 } } });
+    const a = core(s);
+    const b = core(s);
+    await Promise.all([a.start(), b.start()]);
+    await Promise.all(Array.from({ length: 100 }, (_, i) => a.broadcast(i)));
+    await until(() => b.got.broadcast.length === 100);
+    expect(b.got.broadcast.map((m) => m.data)).toEqual(Array.from({ length: 100 }, (_, i) => i));
+    expect(s.stats().limited).toBe(0);
+  }, 15000);
+
+  test('relay.presence: relayPeers, relayjoin and relayleave', async () => {
+    const s = await start({ presenceDelayMs: 10 });
+    const a = core(s, undefined, { presence: true });
+    const log = [];
+    a.on('relayjoin', (p) => log.push(['in', p]));
+    a.on('relayleave', (p) => log.push(['out', p]));
+    const b = core(s);
+    await b.start();
+    await a.start();
+    await until(() => a.relayPeers.has(b.id));
+    const c = core(s);
+    await c.start();
+    await until(() => a.relayPeers.size === 2);
+    c.pause();
+    await until(() => a.relayPeers.size === 1);
+    expect(log).toEqual([['in', b.id], ['in', c.id], ['out', c.id]]);
+    expect(b.relayPeers.size).toBe(0);
+    a.pause();
+    expect(a.relayPeers.size).toBe(0);
+  });
 
   test('reconnects after the server restarts on the same port, and topics come back', async () => {
     const s1 = await createRelayServer({ port: 0, host: '127.0.0.1', heartbeatMs: 0 });

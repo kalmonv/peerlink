@@ -3303,6 +3303,7 @@ const debug$4 = createDebug("relay");
 const DEFAULT_RELAY = Object.freeze({
   fallback: "none",
   acceptConnections: true,
+  presence: false,
   maxMessageSize: MAX_MESSAGE_SIZE,
   replayWindow: 6e4,
   seenTtl: 18e4,
@@ -3348,6 +3349,9 @@ class RelayClient {
     this.onDown = null;
     this.onServerError = null;
     this.onJoined = null;
+    this.onSocketClosed = null;
+    this.peers = /* @__PURE__ */ new Set();
+    this._newSocket = false;
     this._onOnline = () => this._wake("online");
     this._onVisibility = () => {
       if (globalThis.document && globalThis.document.visibilityState === "visible") this._wake("visible");
@@ -3452,6 +3456,7 @@ class RelayClient {
     }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this._newSocket = true;
     this._joinTimer = unrefTimer(setTimeout(() => {
       if (this.ws === ws) this._fail(relayError(`Relay did not answer in ${this.joinTimeout} ms: ${url}`));
     }, this.joinTimeout));
@@ -3472,7 +3477,7 @@ class RelayClient {
   }
   _sendJoin() {
     this.state = "joining";
-    this.sendJson({ type: "join", v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token });
+    this.sendJson({ type: "join", v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token, ...this.opts.presence && { presence: true } });
   }
   _onMessage(data) {
     this._alive();
@@ -3490,7 +3495,10 @@ class RelayClient {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
       case "joined":
-        if (this.state === "joining" && msg.peerId === this.core.id) this._joined();
+        if (this.state === "joining" && msg.peerId === this.core.id) this._joined(msg.limits);
+        return;
+      case "presence":
+        if (this.state === "joined" && this.opts.presence) this._onPresence(msg);
         return;
       case "pong":
         return;
@@ -3507,7 +3515,7 @@ class RelayClient {
         debug$4("mensagem desconhecida do relay: %s", msg.type);
     }
   }
-  _joined() {
+  _joined(limits) {
     clearTimeout(this._joinTimer);
     this._joinTimer = null;
     this.state = "joined";
@@ -3515,10 +3523,28 @@ class RelayClient {
     this._joinedAt = Date.now();
     debug$4("na sala do relay %s", this.url);
     this._schedulePing();
-    if (this.onJoined) this.onJoined();
+    const newSocket = this._newSocket;
+    this._newSocket = false;
+    if (this.onJoined) this.onJoined({ newSocket, limits: limits && typeof limits === "object" ? limits : null });
     if (this.onUp) this.onUp();
     this.core.emit("relayconnect", this.url);
     this._resolveWaiters();
+  }
+  // Presença (servidor.md, 5.6): a lista inteira ({ full, peers }) ou só as
+  // mudanças ({ in, out }). Repetições não geram evento.
+  _onPresence(msg) {
+    const ids = (list) => (Array.isArray(list) ? list : []).filter((id) => isHexId(id, ID_BYTES) && id !== this.core.id);
+    let joined = ids(msg.in);
+    let left = ids(msg.out);
+    if (msg.full === true) {
+      joined = ids(msg.peers);
+      const inside = new Set(joined);
+      left = [...this.peers].filter((id) => !inside.has(id));
+    }
+    left = left.filter((id) => this.peers.delete(id));
+    joined = joined.filter((id) => !this.peers.has(id) && this.peers.add(id));
+    for (const id of left) this.core.emit("relayleave", id);
+    for (const id of joined) this.core.emit("relayjoin", id);
   }
   _resolveWaiters() {
     const waiters = this._joinedWaiters;
@@ -3570,6 +3596,7 @@ class RelayClient {
     this._retryTimer = null;
   }
   _emitDisconnect(url = this.url) {
+    this.peers.clear();
     this.core.emit("relaydisconnect", url);
   }
   _closeSocket() {
@@ -3587,6 +3614,7 @@ class RelayClient {
       ws.close();
     } catch (e) {
     }
+    if (this.onSocketClosed) this.onSocketClosed();
   }
   // ---- batimento ----
   // Qualquer coisa recebida prova que o socket vive.
@@ -3622,6 +3650,68 @@ class RelayClient {
     const method = on ? "addEventListener" : "removeEventListener";
     if (typeof g[method] === "function" && doc) g[method]("online", this._onOnline);
     if (doc && typeof doc[method] === "function") doc[method]("visibilitychange", this._onVisibility);
+  }
+}
+const RATE_SLACK = 0.9;
+const BURST_SLACK = 0.8;
+const DEFAULT_LIMITS = Object.freeze({ pub: [20, 50], to: [20, 20], signal: [0.5, 10] });
+class RelayPacer {
+  constructor(now2 = () => performance.now()) {
+    this.now = now2;
+    this.buckets = /* @__PURE__ */ new Map();
+    this.sleepers = /* @__PURE__ */ new Set();
+    this.pausedUntil = /* @__PURE__ */ new Map();
+    this.reset();
+  }
+  // Socket novo: os baldes do servidor começam cheios.
+  reset(limits = null) {
+    const t = this.now();
+    this.buckets.clear();
+    this.pausedUntil.clear();
+    for (const [name, def] of Object.entries({ ...DEFAULT_LIMITS, ...limits })) {
+      if (!Array.isArray(def) || !(def[0] > 0) || !(def[1] > 0)) continue;
+      const [rate, burst] = def;
+      this.buckets.set(name, { rate: rate * RATE_SLACK, burst, cap: Math.max(1, burst * BURST_SLACK), tokens: Math.max(1, burst * BURST_SLACK), at: t });
+    }
+    this.wake();
+  }
+  // Ms até `costs` ({ balde: custo }) caber; 0 = já foi descontado.
+  take(costs) {
+    const t = this.now();
+    let wait = 0;
+    const used = [];
+    for (const [name, cost] of Object.entries(costs)) {
+      wait = Math.max(wait, (this.pausedUntil.get(name) || 0) - t);
+      const b = this.buckets.get(name);
+      if (!b) continue;
+      b.tokens = Math.min(b.cap, b.tokens + (t - b.at) / 1e3 * b.rate);
+      b.at = t;
+      const missing = Math.min(cost, b.cap) - b.tokens;
+      if (missing > 0) wait = Math.max(wait, missing / b.rate * 1e3);
+      used.push([b, Math.min(cost, b.burst)]);
+    }
+    if (wait > 0) return Math.ceil(wait);
+    for (const [b, cost] of used) b.tokens -= cost;
+    return 0;
+  }
+  // O servidor recusou mesmo assim: nada deste tipo sai antes de `ms`.
+  pause(name, ms) {
+    this.pausedUntil.set(name, this.now() + ms);
+  }
+  sleep(ms) {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.sleepers.delete(done);
+        resolve();
+      };
+      const timer = unrefTimer(setTimeout(done, ms));
+      this.sleepers.add(done);
+    });
+  }
+  // Acorda quem espera (o relay caiu ou a sala mudou: quem esperava decide de novo).
+  wake() {
+    for (const done of [...this.sleepers]) done();
   }
 }
 const ROOM_CONTEXT = "peerlink-relay|";
@@ -3728,6 +3818,9 @@ async function unpackRelayData(cipher, { type, from, topic = ROOM_TOPIC, data })
 }
 const debug$3 = createDebug("relay");
 const MAX_TOPICS = 64;
+const MAX_QUEUED = 1e3;
+const SIGNAL_RETRIES = 3;
+const SIGNAL_TTL = 3e4;
 class RelayMessaging {
   constructor(core, client) {
     this.core = core;
@@ -3740,10 +3833,21 @@ class RelayMessaging {
     this.seen = /* @__PURE__ */ new Map();
     this._inbound = Promise.resolve();
     this._outbound = Promise.resolve();
+    this._queued = 0;
+    this._outboundSignal = Promise.resolve();
+    this._signals = /* @__PURE__ */ new Map();
+    this.pacer = new RelayPacer();
     this.now = () => Date.now();
     client.onFrame = (u8) => this._enqueueInbound(u8);
     client.onServerError = (msg) => this._onServerError(msg);
-    client.onJoined = () => this._resubscribe();
+    client.onJoined = ({ newSocket, limits }) => {
+      if (newSocket) this.pacer.reset(limits);
+      this._resubscribe();
+    };
+    client.onSocketClosed = () => {
+      this._signals.clear();
+      this.pacer.wake();
+    };
   }
   get opts() {
     return this.core.opts.relay;
@@ -3807,14 +3911,35 @@ class RelayMessaging {
   // Oferta/resposta de connectTo. Limite do protocolo, e não o relay.maxMessageSize
   // do app: um SDP sem trickle tem alguns KB.
   sendSignal(to, payload) {
-    return this._enqueueOutbound(() => this._send(FRAME.SIGNAL, { to }, payload, MAX_MESSAGE_SIZE));
+    const now2 = this.now();
+    for (const [id, s] of this._signals) if (now2 - s.at > SIGNAL_TTL) this._signals.delete(id);
+    this._signals.set(to, { payload, tries: 0, at: now2 });
+    return this._enqueueSignal(to, payload);
   }
-  _enqueueOutbound(task) {
-    const run = this._outbound.then(task);
-    this._outbound = run.then(() => {
+  _enqueueSignal(to, payload) {
+    const run = this._outboundSignal.then(() => this._send(FRAME.SIGNAL, { to }, payload, MAX_MESSAGE_SIZE));
+    this._outboundSignal = run.then(() => {
     }, () => {
     });
     return run;
+  }
+  _enqueueOutbound(task) {
+    if (this._queued >= MAX_QUEUED) return Promise.reject(relayFailed("Relay send queue is full"));
+    this._queued++;
+    const run = this._outbound.then(task);
+    const done = () => {
+      this._queued--;
+    };
+    this._outbound = run.then(done, done);
+    return run;
+  }
+  // Custo de um frame nos limites do servidor. O de `fanout` depende de quantos
+  // recebem, que só se sabe com presença (num tópico, a sala inteira é o teto).
+  _costs(type, bytes) {
+    const costs = { [FRAME_NAMES[type]]: 1, bytes };
+    if (type !== FRAME.PUB) costs.fanout = bytes;
+    else if (this.opts.presence) costs.fanout = bytes * this.client.peers.size;
+    return costs;
   }
   // Conexões WebRTC que recebem broadcast/sendTo no modo degradado: as da
   // sala (tracker ou connectTo), vivas e com o frame RELAY (protocolo v4+).
@@ -3832,16 +3957,21 @@ class RelayMessaging {
       if (type !== FRAME.SIGNAL && this._degraded()) return this._sendMesh(cipher, type, target, payload, maxSize);
       throw relayFailed("Relay is not connected");
     }
-    const data = await packRelayData(cipher, {
-      type,
-      from: this.core.id,
-      topic: target.topic,
-      payload,
-      ts: this.now(),
-      maxSize
-    });
-    if (cipher !== this.core._relayCipher || !this.client.connected) throw relayFailed("Relay is not connected");
-    const frame = encodeClientFrame({ type, topic: target.topic, to: target.to, data });
+    const build = async () => {
+      const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+      check();
+      return encodeClientFrame({ type, topic: target.topic, to: target.to, data });
+    };
+    const check = () => {
+      if (cipher !== this.core._relayCipher || !this.client.connected) throw relayFailed("Relay is not connected");
+    };
+    let frame = await build();
+    let waited = false;
+    for (let wait; (wait = this.pacer.take(this._costs(type, frame.length))) > 0; waited = true) {
+      await this.pacer.sleep(wait);
+      check();
+    }
+    if (waited) frame = await build();
     if (!this.client.sendBinary(frame)) throw relayFailed("Relay is not connected");
   }
   // Modo degradado (servidor.md, 8): o mesmo `data` cifrado vai num frame RELAY
@@ -3926,7 +4056,23 @@ class RelayMessaging {
     }
   }
   // ---- erros do servidor ----
+  // O servidor descartou uma sinalização: sem reenviar, connectTo só falharia no prazo.
+  _retrySignal(to) {
+    const s = this._signals.get(to);
+    if (!s || s.tries >= SIGNAL_RETRIES || this.now() - s.at > SIGNAL_TTL) return;
+    s.tries++;
+    this._enqueueSignal(to, s.payload).catch(() => {
+    });
+  }
   _onServerError(msg) {
+    const wait = Number.isFinite(msg.wait) && msg.wait > 0 ? Math.min(msg.wait, 6e4) : 1e3;
+    if (msg.motivo === "limite" && (msg.ref === "pub" || msg.ref === "to" || msg.ref === "signal")) {
+      this.pacer.pause(msg.ref, wait);
+    }
+    if (msg.motivo === "limite" && msg.ref === "signal") {
+      this._retrySignal(msg.to);
+      return;
+    }
     if (msg.motivo === "ausente" && msg.ref === "to") {
       const err2 = new PeerlinkError("UNREACHABLE", `Peer ${shortId(msg.to)} is not in the relay room`);
       err2.peerId = typeof msg.to === "string" ? msg.to : null;
@@ -3952,7 +4098,7 @@ function relayFailed(message, cause) {
 }
 const debug$2 = createDebug("relay");
 const DEFAULT_CONNECT_TIMEOUT = 3e4;
-const MAX_PENDING_INBOUND = 16;
+const MAX_PENDING_INBOUND = 32;
 const SID_RE = /^[0-9a-f]{16}$/;
 class RelayConnect {
   constructor(core, messaging) {
@@ -4371,6 +4517,7 @@ function validateRelayOptions(r, o) {
   if (typeof r.acceptConnections !== "boolean") {
     throw new TypeError("relay.acceptConnections must be a boolean");
   }
+  if (typeof r.presence !== "boolean") throw new TypeError("relay.presence must be a boolean");
   if (!posInt(r.maxMessageSize) || r.maxMessageSize > MAX_MESSAGE_SIZE) {
     throw new RangeError(`relay.maxMessageSize must be an integer between 1 and ${MAX_MESSAGE_SIZE}`);
   }
@@ -4497,6 +4644,10 @@ let Peerlink$1 = class Peerlink extends Emitter {
   // true enquanto há um relay conectado e na sala.
   get relayConnected() {
     return !!this._relay && this._relay.connected;
+  }
+  // Ids de quem está na sala do relay (cópia), com relay.presence ligado.
+  get relayPeers() {
+    return new Set(this._relay ? this._relay.peers : []);
   }
   // Cliente do tracker da sala (null fora dela). Mantido como propriedade da
   // instância por compatibilidade (diagnóstico, testes).

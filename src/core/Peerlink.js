@@ -102,6 +102,7 @@ function validateRelayOptions(r, o) {
   if (typeof r.acceptConnections !== 'boolean') {
     throw new TypeError('relay.acceptConnections must be a boolean');
   }
+  if (typeof r.presence !== 'boolean') throw new TypeError('relay.presence must be a boolean');
   if (!posInt(r.maxMessageSize) || r.maxMessageSize > RELAY_MAX_MESSAGE_SIZE) {
     throw new RangeError(`relay.maxMessageSize must be an integer between 1 and ${RELAY_MAX_MESSAGE_SIZE}`);
   }
@@ -246,6 +247,11 @@ export default class Peerlink extends Emitter {
   // true enquanto há um relay conectado e na sala.
   get relayConnected() {
     return !!this._relay && this._relay.connected;
+  }
+
+  // Ids de quem está na sala do relay (cópia), com relay.presence ligado.
+  get relayPeers() {
+    return new Set(this._relay ? this._relay.peers : []);
   }
 
   // Cliente do tracker da sala (null fora dela). Mantido como propriedade da

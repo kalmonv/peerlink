@@ -8,6 +8,10 @@ import { createRelayServer } from './relay.js';
 //   MAX_PEERS_PER_ROOM   teto de peers por sala (padrão 2000)
 //   ALLOWED_ORIGINS      origens de navegador aceitas, separadas por vírgula
 //                        (padrão: todas). Ex.: https://app.exemplo.com
+//   MAX_CONNECTIONS_PER_IP  conexões abertas por IP (padrão 200; 0 desliga)
+//   TRUSTED_PROXIES      IPs ou CIDRs dos proxies na frente, separados por vírgula
+//   IP_HEADER            cabeçalho com o IP do cliente, aceito só desses proxies
+//                        (padrão x-forwarded-for)
 //   STATS_INTERVAL       segundos entre linhas de estatística no log (0 desliga; padrão 60)
 //
 // Em produção, rode atrás de um proxy com TLS (wss://): nginx, Caddy etc.
@@ -20,6 +24,9 @@ const config = {
   host: env.HOST || undefined,
   maxPeersPerRoom: int(env.MAX_PEERS_PER_ROOM, 2000),
   origins: (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  maxConnectionsPerIp: int(env.MAX_CONNECTIONS_PER_IP, 200),
+  trustedProxies: (env.TRUSTED_PROXIES || '').split(',').map((s) => s.trim()).filter(Boolean),
+  ipHeader: env.IP_HEADER || 'x-forwarded-for',
   log: (fmt, ...args) => console.log(`[relay] ${fmt}`, ...args),
 };
 

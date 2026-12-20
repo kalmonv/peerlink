@@ -156,6 +156,11 @@ export interface RelayOptions {
   fallback?: 'none' | 'room';
   /** Responde às ofertas de connectTo vindas do relay. Padrão true. */
   acceptConnections?: boolean;
+  /**
+   * Pede ao servidor a lista da sala: relayPeers, 'relayjoin' e 'relayleave'. Os ids são
+   * declarados, não provados. Padrão false.
+   */
+  presence?: boolean;
   /** Payload máximo de broadcast e sendTo (bytes), até 15360. Padrão 15360. */
   maxMessageSize?: number;
   /** Janela aceita para o horário das mensagens (ms). Padrão 60000. */
@@ -517,6 +522,10 @@ export interface PeerlinkEvents {
    * 'UNREACHABLE' quando um sendTo era para um peer fora da sala (err.peerId).
    */
   relaywarning: [err: PeerlinkError & { peerId?: string | null }];
+  /** Com relay.presence: um peer entrou na sala (inclui quem já estava, ao entrarmos). */
+  relayjoin: [peerId: string];
+  /** Com relay.presence: um peer saiu. Não é emitido quando nós caímos (veja relaydisconnect). */
+  relayleave: [peerId: string];
   /** Mensagem da sala ou de um tópico assinado, recebida pelo relay. */
   broadcast: [msg: RelayMessage & { topic: string }];
   /** Mensagem de sendTo endereçada a nós. */
@@ -561,10 +570,12 @@ declare class Peerlink {
   start(): Promise<void>;
   /** true enquanto há um relay conectado e na sala. */
   readonly relayConnected: boolean;
+  /** Ids de quem está na sala do relay, sem nós (cópia). Vazio sem relay.presence ou fora da sala. */
+  readonly relayPeers: Set<string>;
   /**
    * Relay: envia para a sala, ou só para quem assina `topic`. Resolve quando sai para o
    * servidor, não quando chega. Rejeita com RELAY_FAILED sem relay conectado e TOO_LARGE
-   * acima de relay.maxMessageSize.
+   * acima de relay.maxMessageSize. Acima do ritmo do servidor, espera a vez.
    */
   broadcast(data: MessagePayload, opts?: { topic?: string }): Promise<void>;
   /**

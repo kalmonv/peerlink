@@ -353,12 +353,14 @@ p.sendFile(peer, arquivo);
 - **Uma cópia por envio.** Quem envia gera uma cópia e cada peer recebe uma, em um salto. O servidor faz o fan-out.
 - **Com `secret`, o servidor não lê nem forja nada.** O conteúdo e os nomes dos tópicos vão cifrados (AES-256-GCM, chave derivada do segredo). Quem recebe confere o remetente, o tópico, o tipo, o horário (±60 s) e descarta repetições. O servidor ainda vê metadados: quem está na sala, quando, o tamanho das mensagens e quem abre conexão direta com quem.
 - **"Envia e esquece".** `broadcast` e `sendTo` resolvem quando a mensagem sai para o servidor, sem confirmação de entrega, e o servidor não guarda nada. Quem precisa de garantia recupera o que faltou no app. Um `sendTo` para quem não está na sala gera um `relaywarning` com `UNREACHABLE`.
+- **Ritmo.** O servidor limita a frequência e os bytes de cada socket. O Peerlink conhece esses limites e espaça os envios: numa rajada, as promessas demoram mais a resolver, e nada se perde. Com mais de 1000 envios na fila, os novos rejeitam com `RELAY_FAILED`.
+- **Presença (opcional).** Com `relay.presence: true`, `relayPeers` lista quem está na sala, e `relayjoin`/`relayleave` avisam as mudanças. Os ids são declarados: a identidade continua sendo assunto do app.
 - **Ordem.** Entre um remetente e um destinatário, as mensagens chegam na ordem do envio.
 - **Reconexão automática**, com espera sorteada (a sala inteira não volta no mesmo instante quando o servidor reinicia) e detecção de socket zumbi. Os tópicos assinados continuam valendo depois de quedas, `pause`/`resume` e troca de sala.
 - **`connectTo`** abre uma conexão WebRTC com um peer específico (`peer.source === 'relay'`), com o mesmo handshake e a mesma prova do `secret` de sempre. Se os dois lados chamam ao mesmo tempo, fica uma conexão só. Com `acceptConnections: false`, o peer recusa (`REJECTED`).
 - **Sem servidor:** por padrão (`fallback: 'none'`), o Peerlink só tenta reconectar, e `broadcast` rejeita com `RELAY_FAILED`. Com `fallback: 'room'`, depois de 5 a 15 s sem relay a sala volta ao tracker (malha completa) e `broadcast`/`sendTo` passam pelas conexões WebRTC. Use `'room'` só se as salas do app forem pequenas: numa sala grande, todos iriam ao tracker de uma vez.
 
-> **⚠️ Ligar o relay é uma migração do app inteiro.** Com o relay de pé, a instância não entra no tracker, e a sala do relay tem outro hash. Clientes com relay e clientes sem relay na mesma sala **não se veem**, sem nenhum erro. E `peers` passa a listar só as conexões WebRTC abertas (`connectTo`, `listen`, `dial` e modo degradado), não a sala: para falar com a sala, use `broadcast`. Não há lista da sala no relay; a presença é assunto do app.
+> **⚠️ Ligar o relay é uma migração do app inteiro.** Com o relay de pé, a instância não entra no tracker, e a sala do relay tem outro hash. Clientes com relay e clientes sem relay na mesma sala **não se veem**, sem nenhum erro. E `peers` passa a listar só as conexões WebRTC abertas (`connectTo`, `listen`, `dial` e modo degradado), não a sala: para falar com a sala, use `broadcast`. Para a lista da sala, ligue `relay.presence`.
 
 O protocolo do servidor (frames, limites, segurança) está descrito em [`servidor.md`](servidor.md), e o servidor de referência fica em [`servidor/`](servidor).
 
@@ -396,6 +398,7 @@ Os tipos completos estão em [`types/index.d.ts`](types/index.d.ts). Os eventos 
 | `relay.urls` | — | URLs WebSocket do [servidor relay](#-servidor-relay-salas-grandes), em ordem: usa uma por vez e passa à próxima se falhar. Sem a opção `relay`, nada muda. |
 | `relay.fallback` | `'none'` | Sem relay: `'none'` só tenta reconectar; `'room'` volta ao tracker depois de 5 a 15 s (só para salas pequenas). |
 | `relay.acceptConnections` | `true` | Aceita `connectTo` de outros peers (`false` → `REJECTED`). |
+| `relay.presence` | `false` | Pede ao servidor a lista da sala (`relayPeers`, `relayjoin`, `relayleave`). |
 | `relay.maxMessageSize` | `15360` | Maior payload de `broadcast`/`sendTo`, em bytes (acima: `TOO_LARGE`). |
 | `relay.replayWindow` | `60000` | Janela (ms) aceita para o horário das mensagens. |
 | `relay.seenTtl` | `180000` | Validade (ms) do cache de mensagens já vistas; ao menos 2 × `replayWindow`. |
@@ -425,6 +428,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `subscribe(topic)` / `unsubscribe(topic)` | `void` | Relay: assina ou deixa um tópico (até 64). Pode ser chamado antes do `start()`. |
 | `connectTo(peerId, { timeout?, signal? })` | `Promise<PeerHandle>` | Relay: conexão WebRTC com um peer da sala (`peer.source === 'relay'`). Com conexão viva, resolve com ela. Rejeita com `TIMEOUT` (30 s), `ABORTED`, `UNREACHABLE`, `REJECTED`, `AUTH_FAILED`, `PEER_CLOSED` ou `RELAY_FAILED`. |
 | `relayConnected` | `boolean` | `true` enquanto há um relay conectado e na sala. |
+| `relayPeers` | `Set<string>` | Com `relay.presence`: ids de quem está na sala do relay, sem nós. |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, resposta, msg]>` | Mensagem (string, JSON ou `Uint8Array`). |
 | `sendFile(peer, origem, opts)` | `FileTransfer` | Opções `name`, `mime`, `size`, `hash`, `sha256` (hash declarado na oferta) e `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | Stream unidirecional para o peer. |
@@ -467,6 +471,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `relayconnect` | `url` | Entrou na sala do relay, inclusive depois de uma queda ou troca de sala. |
 | `relaydisconnect` | `url` | O relay caiu ou a instância saiu da sala (`pause()`, `destroy()`, troca de sala). A reconexão é automática. |
 | `relaywarning` | `err` | Falha recuperável do relay (`RELAY_FAILED`), ou `UNREACHABLE` quando um `sendTo` era para um peer fora da sala (`err.peerId`). |
+| `relayjoin` / `relayleave` | `peerId` | Com `relay.presence`: um peer entrou ou saiu da sala. Numa queda nossa, só vem `relaydisconnect`. |
 | `error` | `err` | `PeerlinkError` com `err.code` (veja abaixo). |
 
 ### Erros (`PeerlinkError.code`)
@@ -566,7 +571,7 @@ Você pode hospedar o seu próprio TURN com o [coturn](https://github.com/coturn
   - Com `secret`, o servidor não lê o conteúdo nem os nomes dos tópicos, não forja mensagens, não troca o remetente, o tópico ou o tipo, e não repete mensagens antigas (janela de ±60 s e cache de 180 s). Sem `secret`, o conteúdo passa em texto pelo servidor.
   - O servidor ainda vê metadados: quem está na sala, quando entra e sai, o tamanho e o horário das mensagens, os tópicos (em hash) e quem abre conexão direta com quem. Ele pode descartar mensagens de alguém (censura seletiva) ou cair.
   - O `secret` prova que o remetente conhece o segredo, não quem ele é: a identidade do autor é do app.
-  - Na sinalização do `connectTo`, o servidor não consegue se colocar no meio (a prova do `secret` amarra as fingerprints DTLS), e o id declarado no HELLO tem de ser o peer que o servidor informou. No máximo 16 conexões do relay ficam no handshake ao mesmo tempo, para que ninguém faça um peer abrir conexões sem fim.
+  - Na sinalização do `connectTo`, o servidor não consegue se colocar no meio (a prova do `secret` amarra as fingerprints DTLS), e o id declarado no HELLO tem de ser o peer que o servidor informou. No máximo 32 conexões do relay ficam no handshake ao mesmo tempo, para que ninguém faça um peer abrir conexões sem fim.
   - Quem foi expulso de um grupo continua sabendo o `secret`. Para restringir conteúdo a membros, o app deve cifrar com uma chave própria e trocá-la a cada expulsão.
 - **Dados recebidos:**
   - O tamanho declarado dos arquivos e o `maxFileSize` são validados, e `offer.name` chega sanitizado (sem caminho, caracteres proibidos ou nomes reservados do Windows).

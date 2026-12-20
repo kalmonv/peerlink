@@ -64,10 +64,10 @@ Os nomes são sugestões.
 
 ```js
 // cliente → servidor
-{ type: 'join', v: 1, room: '<hash da sala, 40 hex>', peerId: '<40 hex>', token: '<segredo da sessão>' }
+{ type: 'join', v: 1, room: '<hash da sala, 40 hex>', peerId: '<40 hex>', token: '<segredo da sessão>', presence: true }
 
 // servidor → cliente
-{ type: 'joined', v: 1, peerId: '<40 hex>' }
+{ type: 'joined', v: 1, peerId: '<40 hex>', limits: { pub: [20, 50], ... } }
 
 // cliente → servidor
 { type: 'leave' }
@@ -76,7 +76,8 @@ Os nomes são sugestões.
 - `v` é a versão do protocolo. Se o servidor não fala essa versão, responde `versao` e fecha o socket.
 - `room` é um hash, nunca o `identifier`. Com `secret`, ele também depende do segredo (item 6.1).
 - `token` protege o peerId (item 6.4).
-- Ninguém é avisado de quem entra ou sai. A presença é assunto do app (item 9).
+- `presence` é opcional: pede a lista da sala e os avisos de entrada e saída (item 5.6). Sem ele, nada disso é enviado.
+- `limits` são os limites de conteúdo do socket, `[por segundo, rajada]` (item 6.5). O cliente espaça os envios por eles.
 
 ```js
 // cliente → servidor, quando o socket fica calado
@@ -128,7 +129,7 @@ Um frame binário com tipo desconhecido ou curto demais para o cabeçalho é res
 ### **5.4 Erros**
 
 ```js
-{ type: 'erro', motivo: '<motivo>', ref: '<type da mensagem que falhou>', to: '<peerId, se houver>' }
+{ type: 'erro', motivo: '<motivo>', ref: '<type da mensagem que falhou>', to: '<peerId, se houver>', wait: <ms, só em limite de frequência> }
 ```
 
 | `motivo` | Quando |
@@ -147,6 +148,24 @@ Um frame binário com tipo desconhecido ou curto demais para o cabeçalho é res
 - Entre um remetente e um destinatário, as mensagens chegam **na ordem** em que foram enviadas, porque o WebSocket é ordenado.
 - **Não há confirmação.** `broadcast` e `sendTo` são "envia e esquece". Quem precisa de garantia recupera o que faltou no app, como o `resumo` do Faladaí.
 - O servidor **não guarda nada**. Quem estava desconectado não recebe o que passou nesse intervalo.
+
+### **5.6 Presença (opcional)**
+
+Só para quem mandou `presence: true` no `join`:
+
+```js
+// logo depois do joined, e sempre que o servidor não conseguiu entregar uma mudança
+{ type: 'presence', full: true, peers: ['<peerId>', ...] }
+
+// depois, as mudanças
+{ type: 'presence', in: ['<peerId>', ...], out: ['<peerId>', ...] }
+```
+
+- As mudanças são agrupadas por 250 ms. Quando o servidor reinicia e a sala inteira volta, cada um recebe poucas mensagens grandes, e não uma por peer.
+- Quem cai e volta dentro desse tempo não aparece como saída.
+- Uma mensagem de um peer pode chegar antes do aviso de que ele entrou.
+- O peerId é declarado. Saber **quem** é a pessoa continua com o app.
+- O servidor já via quem está na sala (item 6.6). Com a presença, isso também chega a todos que conhecem o `room`.
 
 ## **6. Segurança**
 
@@ -220,13 +239,26 @@ O `token` são 32 bytes aleatórios gerados pelo Peerlink ao criar a instância.
 | `join` | 5 por minuto |
 | `pub` | 20 por segundo, com rajada de 50 |
 | `to` | 20 por segundo |
-| `signal` | 30 por minuto, com rajada de 10 |
+| `signal` | 2 por segundo, com rajada de 40 (quem entra numa voz manda uma oferta por participante) |
+| Bytes recebidos (`pub`, `to`, `signal`) | 64 KiB por segundo, com rajada de 256 KiB |
+| Fan-out (bytes × destinatários) | 1 MiB por segundo, com rajada de 8 MiB |
+| Tempo sem sala | 30 s (fecha com `4010`) |
 | `sub`, `unsub`, `leave` e `ping` | 10 por segundo, com rajada de 20 |
 | Peers por sala | 2.000 |
 
 Quem passa do limite recebe `limite`, e a mensagem é descartada. Se insistir, o socket é fechado com o código `4008`: são tolerados 20 excessos seguidos, e a tolerância se recupera em 2 por segundo. Quem só passa um pouco do ritmo de vez em quando perde mensagens, mas não é desconectado.
 
-Os limites são por socket. Um limite de conexões por IP fica a cargo do proxy na frente do servidor (nginx, Caddy).
+O erro leva `wait`, o tempo até caber. O cliente conhece os limites pelo `joined` e espaça os envios com folga (80% da rajada e 90% do ritmo), então só esbarra neles quando a rede atrasa e junta mensagens. Uma sinalização recusada é reenviada até 3 vezes.
+
+Reconectar zeraria os limites por socket, por isso há também os limites por conexão:
+
+| Limite | Valor inicial |
+|---|---|
+| Conexões abertas no total (também é o teto de salas) | 5.000 (HTTP 503) |
+| Conexões abertas por IP | 200 (HTTP 429) |
+| Conexões novas por IP | 2 por segundo, com rajada de 200 (HTTP 429) |
+
+O IPv6 é contado por `/64`. Atrás de um proxy, todos chegam com o IP dele: liste-o em `trustedProxies`, e o IP do cliente vem do cabeçalho `ipHeader`. O cabeçalho só vale vindo desses endereços, porque qualquer um pode inventá-lo.
 
 ### **6.6 O que o servidor ainda vê e ainda pode fazer**
 
@@ -264,6 +296,7 @@ const pl = new Peerlink({
 | `relay.urls` | — | URLs WebSocket do relay. Sem elas, o relay fica desligado. Uma tentativa que falha (sem conexão, sem `joined` em 10 s ou `versao`) passa para a próxima URL. Uma recusa passageira (`peer-em-uso`, `sala-cheia`) e a queda de uma sessão que funcionava tentam de novo a mesma URL. |
 | `relay.fallback` | `'none'` | O que fazer quando nenhum relay responde (item 8). `'room'` só para apps de salas pequenas. |
 | `relay.acceptConnections` | `true` | Responde às ofertas de `connectTo` vindas do relay. |
+| `relay.presence` | `false` | Pede a lista da sala (item 5.6): `relayPeers`, `relayjoin` e `relayleave`. |
 | `relay.maxMessageSize` | 15 KiB | Payload máximo de `broadcast` e `sendTo`. O resto dos 16 KB do servidor fica para o cabeçalho do frame, o nonce, a tag do GCM e os campos de `texto` (item 6.2). Acima: `TOO_LARGE`. |
 | `relay.replayWindow` | `60000` | Janela aceita para o `ts` das mensagens. |
 | `relay.seenTtl` | `180000` | Validade do cache de hashes; deve ser maior que 2 × `replayWindow`. |
@@ -297,7 +330,7 @@ No Node 18 a 21, que não têm `WebSocket` global, o Peerlink carrega o pacote `
 
 `sid` identifica a tentativa (8 bytes em hex): a resposta só vale para a oferta atual. Depois de conectar, o handshake é o de sempre (HELLO e, com `secret`, a prova HMAC amarrada às fingerprints DTLS), com uma regra a mais: **o id declarado no HELLO tem de ser o peer que o servidor informou**. Se não for, a conexão fecha com `auth`.
 
-**Limite de entrada.** Cada oferta recebida abre um `RTCPeerConnection`. Para que alguém da sala não faça um peer abrir conexões sem fim, há no máximo 16 conexões do relay no handshake ao mesmo tempo; acima disso, as ofertas novas recebem `reject`. O limite de `signal` por socket no servidor (item 6.5) completa a defesa.
+**Limite de entrada.** Cada oferta recebida abre um `RTCPeerConnection`. Para que alguém da sala não faça um peer abrir conexões sem fim, há no máximo 32 conexões do relay no handshake ao mesmo tempo; acima disso, as ofertas novas recebem `reject`. O limite de `signal` por socket no servidor (item 6.5) completa a defesa.
 
 ### **7.3 Novos eventos**
 
@@ -308,6 +341,7 @@ No Node 18 a 21, que não têm `WebSocket` global, o Peerlink carrega o pacote `
 | `relayconnect` | `url` | Entrou na sala do relay, inclusive depois de uma queda. |
 | `relaydisconnect` | `url` | O relay caiu ou a instância saiu da sala. A reconexão é automática. |
 | `relaywarning` | `err` | Falha recuperável do relay (`RELAY_FAILED`), ou `UNREACHABLE` quando um `sendTo` era para um peer fora da sala (`err.peerId`). |
+| `relayjoin`, `relayleave` | `peerId` | Com `relay.presence`: um peer entrou ou saiu. Numa queda nossa, só vem `relaydisconnect`. |
 
 As mensagens que falham na decifração, no `from`, no tópico, na janela ou na deduplicação são descartadas sem evento. A deduplicação usa o tipo do frame junto do hash. O cache não é limpo em `pause` nem na troca de sala, para que um replay não passe logo depois de voltar. No modo de depuração, elas aparecem no log.
 
@@ -331,7 +365,7 @@ As mensagens que falham na decifração, no `from`, no tópico, na janela ou na 
 
 - a mudança vai em destaque no changelog e no JSDoc de `peers` em `types/`;
 - no modo de depuração (`peerlink:core`), a primeira entrada na sala do relay registra um aviso que aponta para `broadcast` (detectar o acesso a `peers` não é possível: o próprio Peerlink lê o mapa o tempo todo);
-- não existe lista da sala no relay. Quem precisa dela monta pela presença do app (item 9).
+- a lista da sala, com `relay.presence`, está em `relayPeers` (item 5.6).
 
 ### **7.5 Tipos**
 
@@ -477,12 +511,15 @@ cd servidor && npm install && npm start
 | `PORT` | `9001` | Porta |
 | `HOST` | todas | Interface |
 | `MAX_PEERS_PER_ROOM` | `2000` | Teto de peers por sala |
+| `MAX_CONNECTIONS_PER_IP` | `200` | Conexões abertas por IP (`0` desliga) |
+| `TRUSTED_PROXIES` | nenhum | IPs ou CIDRs dos proxies na frente, separados por vírgula |
+| `IP_HEADER` | `x-forwarded-for` | Cabeçalho com o IP do cliente, aceito só desses proxies |
 | `ALLOWED_ORIGINS` | todas | Origens de navegador aceitas, separadas por vírgula. Clientes sem `Origin` (Node) passam sempre |
 | `STATS_INTERVAL` | `60` | Segundos entre linhas de estatística no log (`0` desliga) |
 
-- O TLS (`wss://`) fica no proxy.
+- O TLS (`wss://`) fica no proxy ou, em código, num `https.Server` passado em `server`.
 - No `SIGTERM`, o servidor fecha os sockets com `1001`, e os clientes reconectam com a espera sorteada.
-- Códigos de fechamento: `4001` versão, `4002` substituído por uma reconexão com o mesmo token, `4008` insistiu no limite, `4009` lento demais, `1009` frame acima de 16 KB.
+- Códigos de fechamento: `4001` versão, `4002` substituído por uma reconexão com o mesmo token, `4008` insistiu no limite, `4009` lento demais, `4010` sem sala por 30 s, `1009` frame acima de 16 KB.
 
 ## **11. Implementação e carga**
 
