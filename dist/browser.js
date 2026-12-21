@@ -5436,14 +5436,7 @@ var _eval = EvalError;
 var range = RangeError;
 var ref = ReferenceError;
 var syntax = SyntaxError;
-var type;
-var hasRequiredType;
-function requireType() {
-  if (hasRequiredType) return type;
-  hasRequiredType = 1;
-  type = TypeError;
-  return type;
-}
+var type = TypeError;
 var uri = URIError;
 var abs$1 = Math.abs;
 var floor$1 = Math.floor;
@@ -5587,7 +5580,7 @@ var $call$2 = functionCall;
 var $reflectApply = reflectApply$1;
 var actualApply$1 = $reflectApply || bind$4.call($call$2, $apply$2);
 var bind$3 = functionBind;
-var $TypeError$4 = requireType();
+var $TypeError$4 = type;
 var $call$1 = functionCall;
 var $actualApply = actualApply$1;
 var callBindApplyHelpers = function callBindBasic(args) {
@@ -5644,7 +5637,7 @@ var $EvalError = _eval;
 var $RangeError = range;
 var $ReferenceError = ref;
 var $SyntaxError$1 = syntax;
-var $TypeError$3 = requireType();
+var $TypeError$3 = type;
 var $URIError = uri;
 var abs = abs$1;
 var floor = floor$1;
@@ -6055,7 +6048,7 @@ var isRegex$1 = fn;
 var callBound$2 = callBound$5;
 var isRegex = isRegex$1;
 var $exec = callBound$2("RegExp.prototype.exec");
-var $TypeError$2 = requireType();
+var $TypeError$2 = type;
 var safeRegexTest$1 = function regexTester(regex) {
   if (!isRegex(regex)) {
     throw new $TypeError$2("`regex` must be a RegExp");
@@ -6293,7 +6286,7 @@ var availableTypedArrays$1 = function availableTypedArrays() {
 var callBind$1 = { exports: {} };
 var $defineProperty$1 = esDefineProperty;
 var $SyntaxError = syntax;
-var $TypeError$1 = requireType();
+var $TypeError$1 = type;
 var gopd = gopd$1;
 var defineDataProperty = function defineDataProperty2(obj, property, value) {
   if (!obj || typeof obj !== "object" && typeof obj !== "function") {
@@ -6351,7 +6344,7 @@ var GetIntrinsic2 = getIntrinsic;
 var define = defineDataProperty;
 var hasDescriptors = hasPropertyDescriptors_1();
 var gOPD$1 = gopd$1;
-var $TypeError = requireType();
+var $TypeError = type;
 var $floor = GetIntrinsic2("%Math.floor%");
 var setFunctionLength = function setFunctionLength2(fn2, length) {
   if (typeof fn2 !== "function") {

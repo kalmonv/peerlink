@@ -1,6 +1,6 @@
 {
   "name": "@kalmonv/peerlink",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "P2P WebRTC signaling over WebTorrent trackers with E2E streaming and files",
   "keywords": [
     "p2p",

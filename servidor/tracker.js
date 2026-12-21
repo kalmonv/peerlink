@@ -67,16 +67,36 @@ function contarPeers() {
   return n;
 }
 
+// A biblioteca não apaga salas vazias: conta só as que têm alguém.
+const contarSalas = () => Object.values(tracker.torrents).filter((sala) => sala.peers?.length > 0).length;
+let conexoes = 0; // a biblioteca desliga o `clients` do ws
+const resumo = () => `${conexoes} conexão(ões), ${contarPeers()} peer(s) em ${contarSalas()} sala(s)`;
+
+// Só o começo dos identificadores: basta para acompanhar e não expõe a sala inteira no log.
+const curto = (id) => String(id ?? '?').slice(0, 8);
+const naSala = (hash) => tracker.torrents[hash]?.peers?.length ?? 0;
+tracker.on('start', (peer, p) => log(`[tracker] + peer ${curto(peer)} entrou na sala ${curto(p.info_hash)} (${naSala(p.info_hash)} na sala) | ${resumo()}`));
+tracker.on('stop', (peer, p) => log(`[tracker] - peer ${curto(peer)} saiu da sala ${curto(p.info_hash)} (${naSala(p.info_hash)} na sala) | ${resumo()}`));
+
 const responder = (req, res) => {
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-  res.end(`tracker ativo (${contarPeers()} peer(s) em ${Object.keys(tracker.torrents).length} sala(s))\n`);
+  res.end(`tracker ativo (${contarPeers()} peer(s) em ${contarSalas()} sala(s))\n`);
 };
 const servidor = comTls
   ? https.createServer({ cert: fs.readFileSync(cfg.cert), key: fs.readFileSync(cfg.key) }, responder)
   : http.createServer(responder);
 
 servidor.on('upgrade', (req, socket, head) => {
-  tracker.ws.handleUpgrade(req, socket, head, (ws) => tracker.ws.emit('connection', ws, req));
+  tracker.ws.handleUpgrade(req, socket, head, (ws) => {
+    tracker.ws.emit('connection', ws, req);
+    conexoes++;
+    log(`[tracker] conexão aberta | ${resumo()}`);
+    // Depois do ouvinte da biblioteca, que já tirou o peer das salas.
+    ws.on('close', () => {
+      conexoes--;
+      log(`[tracker] conexão fechada | ${resumo()}`);
+    });
+  });
 });
 servidor.on('error', (err) => {
   console.error('[tracker] falha no servidor:', err.message);
@@ -87,7 +107,7 @@ servidor.listen(cfg.porta, cfg.host, () => {
 });
 
 const INTERVALO_RESUMO_MS = 10 * 60 * 1000;
-setInterval(() => log(`[tracker] ${contarPeers()} peer(s) em ${Object.keys(tracker.torrents).length} sala(s)`), INTERVALO_RESUMO_MS).unref();
+setInterval(() => log(`[tracker] resumo: ${resumo()}`), INTERVALO_RESUMO_MS).unref();
 
 // ---------- encerramento ----------
 
