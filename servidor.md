@@ -67,7 +67,7 @@ Os nomes são sugestões.
 { type: 'join', v: 1, room: '<hash da sala, 40 hex>', peerId: '<40 hex>', token: '<segredo da sessão>', presence: true }
 
 // servidor → cliente
-{ type: 'joined', v: 1, peerId: '<40 hex>', limits: { pub: [20, 50], ... } }
+{ type: 'joined', v: 1, peerId: '<40 hex>', limits: { pub: [20, 50], ... }, now: 1766289600000 }
 
 // cliente → servidor
 { type: 'leave' }
@@ -78,6 +78,7 @@ Os nomes são sugestões.
 - `token` protege o peerId (item 6.4).
 - `presence` é opcional: pede a lista da sala e os avisos de entrada e saída (item 5.6). Sem ele, nada disso é enviado.
 - `limits` são os limites de conteúdo do socket, `[por segundo, rajada]` (item 6.5). O cliente espaça os envios por eles.
+- `now` é a hora do servidor (ms desde 1970). O cliente a compara com a dele, descontando metade da ida e volta do `join`: com o relógio local errado em mais que a janela contra repetição (`relay.replayWindow`, item 6.2), os outros descartariam tudo o que ele manda, e ele tudo o que recebe. Opcional: um servidor antigo não manda, e nada muda.
 
 ```js
 // cliente → servidor, quando o socket fica calado

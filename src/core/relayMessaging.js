@@ -16,6 +16,12 @@ export const MAX_QUEUED = 1000;
 // uma recusa ainda interessa (o padrão de connectTo).
 const SIGNAL_RETRIES = 3;
 const SIGNAL_TTL = 30000;
+// Relógio (servidor.md, joined.now). Abaixo de CLOCK_TOLERANCE, a diferença medida é
+// ruído da ida e volta e não muda nada. A partir de CLOCK_WARN, a metade da janela
+// padrão contra repetição, avisa com CLOCK_SKEW: sem a correção (ou com ela
+// desligada), as mensagens começariam a ser descartadas por quem tem a hora certa.
+export const CLOCK_TOLERANCE = 1000;
+export const CLOCK_WARN = 30000;
 
 // broadcast, sendTo e tópicos sobre o relay (servidor.md, itens 5.3, 6.2 e 7).
 //
@@ -45,12 +51,20 @@ export default class RelayMessaging {
     // peerId → { payload, tries, at }: a última sinalização, para reenviar se o servidor recusar.
     this._signals = new Map();
     this.pacer = new RelayPacer();
-    this.now = () => Date.now();
+    // Relógio local, para prazos (sinalização). O horário das mensagens e a janela
+    // contra repetição usam time(): este mais a correção pelo servidor.
+    this.now = () => client.now();
+    // Diferença medida no último joined (servidor − local, ms), ou null se o
+    // servidor não informa a hora; e a parte dela que está em uso.
+    this.clockOffset = null;
+    this._clockApplied = 0;
+    this._clockWarned = null;
 
     client.onFrame = (u8) => this._enqueueInbound(u8);
     client.onServerError = (msg) => this._onServerError(msg);
-    client.onJoined = ({ newSocket, limits }) => {
+    client.onJoined = ({ newSocket, limits, clock }) => {
       if (newSocket) this.pacer.reset(limits);
+      if (clock) this._onClock(clock);
       this._resubscribe();
     };
     client.onSocketClosed = () => {
@@ -60,6 +74,32 @@ export default class RelayMessaging {
   }
 
   get opts() { return this.core.opts.relay; }
+
+  // Hora usada no horário das mensagens e na janela contra repetição.
+  time() { return this.now() + this._clockApplied; }
+
+  // Com relay.syncClock (padrão), passa a contar a hora pelo servidor quando a
+  // diferença passa do ruído: um relógio local errado em mais que a janela faria
+  // os outros descartarem tudo o que mandamos, e nós tudo o que eles mandam.
+  // Confia no servidor: mentindo a hora, ele faria aceitar mensagens repetidas
+  // mais antigas que a janela (as que ele mesmo guardou).
+  _onClock({ offset }) {
+    this.clockOffset = offset;
+    const big = Math.abs(offset) > CLOCK_TOLERANCE;
+    this._clockApplied = this.opts.syncClock !== false && big ? offset : 0;
+    if (Math.abs(offset) < CLOCK_WARN) {
+      this._clockWarned = null;
+      return;
+    }
+    // Um aviso por diferença: reconectar com o mesmo relógio errado não repete.
+    if (this._clockWarned !== null && Math.abs(offset - this._clockWarned) < CLOCK_WARN / 2) return;
+    this._clockWarned = offset;
+    const s = Math.round(offset / 1000);
+    const err = new PeerlinkError('CLOCK_SKEW', `Local clock is ${Math.abs(s)} s ${s > 0 ? 'behind' : 'ahead of'} the relay server${this._clockApplied ? ' (corrected)' : ''}`);
+    err.offset = offset;
+    err.corrected = this._clockApplied !== 0;
+    this.core.emit('relaywarning', err);
+  }
 
   // ---- tópicos ----
 
@@ -180,7 +220,7 @@ export default class RelayMessaging {
       throw relayFailed('Relay is not connected');
     }
     const build = async () => {
-      const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+      const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.time(), maxSize });
       // A cifra pode ter mudado (troca de sala) ou o relay caído durante o await.
       check();
       return encodeClientFrame({ type, topic: target.topic, to: target.to, data });
@@ -216,7 +256,7 @@ export default class RelayMessaging {
     } else {
       peers = this._meshPeers();
     }
-    const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+    const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.time(), maxSize });
     if (cipher !== this.core._relayCipher) throw relayFailed('Relay room changed');
     const frame = encodeServerFrame({ type, from: this.core.id, topic: target.topic, data });
     for (const peer of peers) peer.sendRaw(TYPES.RELAY, 0, 0, 0, frame);
@@ -266,7 +306,7 @@ export default class RelayMessaging {
     // Duplicata: mesmo tipo e mesmos bytes (item 6.2, passo 4).
     const id = await this.core.opts.cryptoAdapter.sha256(f.data);
     const key = f.type + ':' + id;
-    const now = this.now();
+    const now = this.time();
     this._pruneSeen(now);
     if (this.seen.has(key)) throw new Error('duplicate');
     const msg = await unpackRelayData(cipher, { type: f.type, from: f.from, topic: f.topic, data: f.data });

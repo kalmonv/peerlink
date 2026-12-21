@@ -8,6 +8,7 @@
 - **Envios espaçados:** o cliente respeita os limites do servidor em vez de perder mensagens numa rajada. A sinalização tem fila própria e é reenviada se o servidor a recusar.
 - **Servidor:** limites de bytes recebidos e de fan-out, de conexões por IP (com proxies confiáveis) e no total; sinalização com rajada de 40 (era 10); fecha sockets sem sala; opção `server` para usar um `https.Server`.
 - Até 32 conexões do relay no handshake ao mesmo tempo (eram 16).
+- **Relógio errado:** o servidor manda a hora dele no `joined` (`now`). Com o relógio local a mais de 1 s dele, o cliente passa a contar o horário das mensagens pela hora do servidor (`relay.syncClock`, padrão `true`): antes, um aparelho com o relógio errado em mais que `replayWindow` (60 s) ficava mudo na sala, sem erro. A partir de 30 s, `relaywarning` avisa com `CLOCK_SKEW` (`err.offset`, `err.corrected`), e `relayClockOffset` dá a diferença. Com um servidor antigo, nada muda.
 
 O protocolo continua na versão 1: clientes e servidores antigos e novos conversam entre si.
 

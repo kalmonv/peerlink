@@ -351,3 +351,82 @@ describe('a malicious server', () => {
     expect(msg.seen.size).toBe(0);
   });
 });
+
+describe('relógio errado (joined.now)', () => {
+  const MIN2 = 120000;
+  // a com a hora certa; b com o relógio deslocado em `desvio` ms (negativo: atrasado).
+  const dupla = async ({ desvio, relayB = {}, servidor = {} }) => {
+    const s = await startRelayServer(servidor);
+    servers.push(s);
+    const a = relayCore(s, { secret: SECRET });
+    const b = relayCore(s, { secret: SECRET, relay: relayB });
+    b._relay.now = () => Date.now() + desvio;
+    await Promise.all([a.start(), b.start()]);
+    return { s, a, b };
+  };
+  const avisos = (c) => c.inbox.warnings.filter((e) => e.code === 'CLOCK_SKEW');
+  const trocam = async (a, b) => {
+    await a.broadcast('de a');
+    await b.broadcast('de b');
+    await until(() => b.inbox.broadcast.length === 1 && a.inbox.broadcast.length === 1, 2000);
+  };
+
+  test('2 min atrasado: conta a hora pelo servidor, os dois se ouvem, e avisa', async () => {
+    const { a, b } = await dupla({ desvio: -MIN2 });
+    expect(Math.abs(b.relayClockOffset - MIN2)).toBeLessThan(500);
+    expect(Math.abs(a.relayClockOffset)).toBeLessThan(500);
+    await trocam(a, b);
+    expect(a.inbox.broadcast[0].data).toBe('de b');
+    expect(avisos(b)).toHaveLength(1);
+    expect(avisos(b)[0]).toMatchObject({ corrected: true });
+    expect(Math.abs(avisos(b)[0].offset - MIN2)).toBeLessThan(500);
+    expect(avisos(a)).toHaveLength(0);
+  });
+
+  test('adiantado também', async () => {
+    const { a, b } = await dupla({ desvio: 10 * MIN2 });
+    await trocam(a, b);
+    expect(avisos(b)[0].offset).toBeLessThan(-10 * MIN2 + 500);
+  });
+
+  test('com syncClock: false, só avisa: os outros seguem descartando', async () => {
+    const { a, b } = await dupla({ desvio: -MIN2, relayB: { syncClock: false } });
+    expect(avisos(b)).toHaveLength(1);
+    expect(avisos(b)[0]).toMatchObject({ corrected: false });
+    await a.broadcast('de a');
+    await b.broadcast('de b');
+    await sleep(200);
+    expect(b.inbox.broadcast).toEqual([]);
+    expect(a.inbox.broadcast).toEqual([]);
+  });
+
+  test('diferença pequena (ruído da ida e volta): não corrige nem avisa', async () => {
+    const { a, b } = await dupla({ desvio: -400 });
+    expect(b._relayMsg._clockApplied).toBe(0);
+    await trocam(a, b);
+    expect(avisos(b)).toHaveLength(0);
+  });
+
+  test('abaixo do aviso: corrige em silêncio', async () => {
+    const { a, b } = await dupla({ desvio: -10000 });
+    expect(Math.abs(b._relayMsg._clockApplied - 10000)).toBeLessThan(500);
+    await trocam(a, b);
+    expect(avisos(b)).toHaveLength(0);
+  });
+
+  test('servidor antigo, sem a hora: nada muda', async () => {
+    const { b } = await dupla({ desvio: -MIN2, servidor: { sendNow: false } });
+    expect(b.relayClockOffset).toBe(null);
+    expect(b._relayMsg._clockApplied).toBe(0);
+    expect(avisos(b)).toHaveLength(0);
+  });
+
+  test('reconectar com o mesmo relógio errado não repete o aviso', async () => {
+    const { s, a, b } = await dupla({ desvio: -MIN2 });
+    s.dropAll();
+    await until(() => !b.relayConnected);
+    await until(() => a.relayConnected && b.relayConnected, 3000);
+    await trocam(a, b);
+    expect(avisos(b)).toHaveLength(1);
+  });
+});

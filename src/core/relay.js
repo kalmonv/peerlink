@@ -17,6 +17,7 @@ export const DEFAULT_RELAY = Object.freeze({
   maxMessageSize: MAX_MESSAGE_SIZE,
   replayWindow: 60000,
   seenTtl: 180000,
+  syncClock: true,
   reconnect: Object.freeze({ min: 1000, max: 30000 })
 });
 
@@ -64,6 +65,8 @@ export default class RelayClient {
     this._pongTimer = null;
     this._joinedWaiters = [];
     this._joinedAt = 0;
+    // Relógio local (trocável nos testes, para imitar um aparelho com a hora errada).
+    this.now = () => Date.now();
     this.pingInterval = RELAY_PING_INTERVAL;
     this.pingTimeout = RELAY_PING_TIMEOUT;
     this.joinTimeout = RELAY_JOIN_TIMEOUT;
@@ -213,6 +216,7 @@ export default class RelayClient {
 
   _sendJoin() {
     this.state = 'joining';
+    this._joinSentAt = this.now();
     this.sendJson({ type: 'join', v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token, ...(this.opts.presence && { presence: true }) });
   }
 
@@ -232,7 +236,7 @@ export default class RelayClient {
     if (!msg || typeof msg !== 'object') return;
     switch (msg.type) {
       case 'joined':
-        if (this.state === 'joining' && msg.peerId === this.core.id) this._joined(msg.limits);
+        if (this.state === 'joining' && msg.peerId === this.core.id) this._joined(msg.limits, msg.now);
         return;
       case 'presence':
         if (this.state === 'joined' && this.opts.presence) this._onPresence(msg);
@@ -253,7 +257,12 @@ export default class RelayClient {
     }
   }
 
-  _joined(limits) {
+  _joined(limits, serverNow) {
+    // Relógio: a hora do servidor contra o meio do caminho do join (erro de até metade da ida e volta).
+    const at = this.now();
+    const clock = Number.isFinite(serverNow) && this._joinSentAt
+      ? { offset: Math.round(serverNow - (this._joinSentAt + at) / 2), rtt: at - this._joinSentAt }
+      : null;
     clearTimeout(this._joinTimer);
     this._joinTimer = null;
     this.state = 'joined';
@@ -264,7 +273,7 @@ export default class RelayClient {
     // Os limites do servidor são por socket: trocar de sala no mesmo não os zera.
     const newSocket = this._newSocket;
     this._newSocket = false;
-    if (this.onJoined) this.onJoined({ newSocket, limits: limits && typeof limits === 'object' ? limits : null });
+    if (this.onJoined) this.onJoined({ newSocket, limits: limits && typeof limits === 'object' ? limits : null, clock });
     if (this.onUp) this.onUp();
     this.core.emit('relayconnect', this.url);
     this._resolveWaiters();

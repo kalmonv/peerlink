@@ -103,6 +103,7 @@ function validateRelayOptions(r, o) {
     throw new TypeError('relay.acceptConnections must be a boolean');
   }
   if (typeof r.presence !== 'boolean') throw new TypeError('relay.presence must be a boolean');
+  if (typeof r.syncClock !== 'boolean') throw new TypeError('relay.syncClock must be a boolean');
   if (!posInt(r.maxMessageSize) || r.maxMessageSize > RELAY_MAX_MESSAGE_SIZE) {
     throw new RangeError(`relay.maxMessageSize must be an integer between 1 and ${RELAY_MAX_MESSAGE_SIZE}`);
   }
@@ -247,6 +248,12 @@ export default class Peerlink extends Emitter {
   // true enquanto há um relay conectado e na sala.
   get relayConnected() {
     return !!this._relay && this._relay.connected;
+  }
+
+  // Hora do servidor relay menos a local, medida no último joined (ms; positiva: o
+  // relógio local está atrasado), ou null sem relay ou com um servidor que não informa a hora.
+  get relayClockOffset() {
+    return this._relayMsg ? this._relayMsg.clockOffset : null;
   }
 
   // Ids de quem está na sala do relay (cópia), com relay.presence ligado.

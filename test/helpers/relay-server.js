@@ -15,7 +15,8 @@ const MAX_TOKEN_LENGTH = 256;
 
 const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
 
-export function startRelayServer({ port = 0, maxPeersPerRoom = 2000, heartbeatMs = 0 } = {}) {
+// now: relógio do servidor (o `now` do joined); sendNow: false imita um servidor antigo, sem a hora no joined.
+export function startRelayServer({ port = 0, maxPeersPerRoom = 2000, heartbeatMs = 0, now = () => Date.now(), sendNow = true } = {}) {
   // room → { peers: Map<peerId, ws>, tokens: Map<peerId, hash>, topics: Map<topic, Set<ws>> }
   const rooms = new Map();
   const wss = new WebSocketServer({ port, maxPayload: SERVER_MAX_PAYLOAD, perMessageDeflate: false });
@@ -112,7 +113,7 @@ export function startRelayServer({ port = 0, maxPeersPerRoom = 2000, heartbeatMs
     ws.relay.room = roomId;
     ws.relay.peerId = peerId;
     subscribe(ws, room, ROOM_TOPIC);
-    sendJson(ws, { type: 'joined', v: RELAY_PROTOCOL_VERSION, peerId });
+    sendJson(ws, { type: 'joined', v: RELAY_PROTOCOL_VERSION, peerId, ...(sendNow && { now: now() }) });
     ws.relay.presence = false;
     presence(room, { in: [peerId], out: [] });
     ws.relay.presence = msg.presence === true;

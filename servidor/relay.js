@@ -378,7 +378,9 @@ export function createRelayServer(options = {}) {
     ws.relay.peerId = peerId;
     ws.relay.from = Buffer.from(peerId, 'hex');
     subscribe(ws, room, ROOM_TOPIC);
-    sendJson(ws, { type: 'joined', v: PROTOCOL_VERSION, peerId, limits: contentLimits });
+    // now: a hora do servidor, para o cliente corrigir um relógio errado (fora da janela contra repetição, nada
+    // dele seria aceito pelos outros).
+    sendJson(ws, { type: 'joined', v: PROTOCOL_VERSION, peerId, limits: contentLimits, now: now() });
     presenceChanged(room, peerId, true);
     if (msg.presence === true) {
       room.watchers.add(ws);

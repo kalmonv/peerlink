@@ -40,7 +40,8 @@ export type PeerlinkErrorCode =
   | 'UNSUPPORTED'
   | 'AUTH_FAILED'
   | 'RELAY_FAILED'
-  | 'UNREACHABLE';
+  | 'UNREACHABLE'
+  | 'CLOCK_SKEW';
 
 /** Mensagem recebida pelo relay ('broadcast' e 'direct'). */
 export interface RelayMessage<T = any> {
@@ -167,6 +168,11 @@ export interface RelayOptions {
   replayWindow?: number;
   /** Validade do cache de mensagens já vistas (ms), ao menos 2 × replayWindow. Padrão 180000. */
   seenTtl?: number;
+  /**
+   * Conta o horário das mensagens pela hora do servidor (joined.now) quando o relógio local
+   * difere mais de 1 s. Confia no servidor para a hora. false: só avisa (CLOCK_SKEW). Padrão true.
+   */
+  syncClock?: boolean;
   /**
    * Reconexão. A primeira tentativa depois de uma queda espera um tempo sorteado entre 0 e
    * `min`; as seguintes sorteiam entre `min` e um teto que dobra até `max`.
@@ -518,10 +524,12 @@ export interface PeerlinkEvents {
   /** Par do relayconnect: o relay caiu ou a instância saiu da sala (pause, destroy, troca de sala). */
   relaydisconnect: [url: string];
   /**
-   * Falha recuperável do relay (a reconexão continua sozinha), code 'RELAY_FAILED'; ou
-   * 'UNREACHABLE' quando um sendTo era para um peer fora da sala (err.peerId).
+   * Falha recuperável do relay (a reconexão continua sozinha), code 'RELAY_FAILED';
+   * 'UNREACHABLE' quando um sendTo era para um peer fora da sala (err.peerId); ou
+   * 'CLOCK_SKEW' quando o relógio local difere 30 s ou mais do servidor (err.offset em ms;
+   * err.corrected, se relay.syncClock corrigiu).
    */
-  relaywarning: [err: PeerlinkError & { peerId?: string | null }];
+  relaywarning: [err: PeerlinkError & { peerId?: string | null; offset?: number; corrected?: boolean }];
   /** Com relay.presence: um peer entrou na sala (inclui quem já estava, ao entrarmos). */
   relayjoin: [peerId: string];
   /** Com relay.presence: um peer saiu. Não é emitido quando nós caímos (veja relaydisconnect). */
@@ -572,6 +580,11 @@ declare class Peerlink {
   readonly relayConnected: boolean;
   /** Ids de quem está na sala do relay, sem nós (cópia). Vazio sem relay.presence ou fora da sala. */
   readonly relayPeers: Set<string>;
+  /**
+   * Hora do servidor relay menos a local, medida no último joined (ms; positiva: o relógio
+   * local está atrasado). null sem relay ou com um servidor que não manda a hora.
+   */
+  readonly relayClockOffset: number | null;
   /**
    * Relay: envia para a sala, ou só para quem assina `topic`. Resolve quando sai para o
    * servidor, não quando chega. Rejeita com RELAY_FAILED sem relay conectado e TOO_LARGE

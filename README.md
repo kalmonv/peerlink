@@ -402,6 +402,7 @@ Os tipos completos estão em [`types/index.d.ts`](types/index.d.ts). Os eventos 
 | `relay.maxMessageSize` | `15360` | Maior payload de `broadcast`/`sendTo`, em bytes (acima: `TOO_LARGE`). |
 | `relay.replayWindow` | `60000` | Janela (ms) aceita para o horário das mensagens. |
 | `relay.seenTtl` | `180000` | Validade (ms) do cache de mensagens já vistas; ao menos 2 × `replayWindow`. |
+| `relay.syncClock` | `true` | Conta o horário das mensagens pela hora do servidor quando o relógio local difere mais de 1 s (o servidor manda a dele no `joined`). Sem isso, um aparelho com o relógio errado em mais que `replayWindow` fica mudo na sala, sem erro. Confia no servidor: mentindo a hora, ele faria aceitar mensagens repetidas mais antigas que a janela. `false`: só avisa (`CLOCK_SKEW`). |
 | `relay.reconnect` | `{ min: 1000, max: 30000 }` | A primeira tentativa depois de uma queda espera um tempo sorteado entre 0 e `min`; as seguintes, entre `min` e um teto que dobra até `max`. |
 | `WebSocket` | global, ou `ws` | Implementação de WebSocket do relay. No Node 18 a 21, sem WebSocket global, o pacote `ws` é carregado no `start()`. |
 | `trackerReconnect.timeout` | `15000` | Anúncio sem resposta por esse tempo: o socket é dado como morto (a rede caiu sem o TCP perceber), fechado e reconectado. Se outra sala (desta ou de outra instância) usa o mesmo tracker, ela manda antes um anúncio de confirmação, sem ofertas: se ele tiver resposta, o socket fica (o tracker só ignorou aquela sala). `0` desliga. |
@@ -429,6 +430,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `connectTo(peerId, { timeout?, signal? })` | `Promise<PeerHandle>` | Relay: conexão WebRTC com um peer da sala (`peer.source === 'relay'`). Com conexão viva, resolve com ela. Rejeita com `TIMEOUT` (30 s), `ABORTED`, `UNREACHABLE`, `REJECTED`, `AUTH_FAILED`, `PEER_CLOSED` ou `RELAY_FAILED`. |
 | `relayConnected` | `boolean` | `true` enquanto há um relay conectado e na sala. |
 | `relayPeers` | `Set<string>` | Com `relay.presence`: ids de quem está na sala do relay, sem nós. |
+| `relayClockOffset` | `number \| null` | Hora do servidor relay menos a local, medida no último `joined` (ms; positiva: o relógio local está atrasado). `null` sem relay ou com um servidor que não manda a hora. |
 | `send(peer, data, { awaitReply })` | `Promise<[peer, resposta, msg]>` | Mensagem (string, JSON ou `Uint8Array`). |
 | `sendFile(peer, origem, opts)` | `FileTransfer` | Opções `name`, `mime`, `size`, `hash`, `sha256` (hash declarado na oferta) e `signal` (`AbortSignal`). |
 | `createStream(peer, meta)` | `Promise<WritableStream>` | Stream unidirecional para o peer. |
@@ -470,7 +472,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `direct` | `msg` | Relay: mensagem de `sendTo` para nós. `msg = { from, data, id }`. |
 | `relayconnect` | `url` | Entrou na sala do relay, inclusive depois de uma queda ou troca de sala. |
 | `relaydisconnect` | `url` | O relay caiu ou a instância saiu da sala (`pause()`, `destroy()`, troca de sala). A reconexão é automática. |
-| `relaywarning` | `err` | Falha recuperável do relay (`RELAY_FAILED`), ou `UNREACHABLE` quando um `sendTo` era para um peer fora da sala (`err.peerId`). |
+| `relaywarning` | `err` | Falha recuperável do relay (`RELAY_FAILED`); `UNREACHABLE` quando um `sendTo` era para um peer fora da sala (`err.peerId`); ou `CLOCK_SKEW` quando o relógio local difere 30 s ou mais do servidor (`err.offset`, ms; `err.corrected`, se `relay.syncClock` corrigiu). |
 | `relayjoin` / `relayleave` | `peerId` | Com `relay.presence`: um peer entrou ou saiu da sala. Numa queda nossa, só vem `relaydisconnect`. |
 | `error` | `err` | `PeerlinkError` com `err.code` (veja abaixo). |
 
@@ -489,6 +491,7 @@ Metadados (de streams, ofertas e mídia) são limitados a 64 KiB.
 | `TRACKER_FAILED` | Falha de tracker (erro original em `err.cause`). |
 | `RELAY_FAILED` | Relay indisponível ou sem a opção `relay`. |
 | `UNREACHABLE` | O peer não está na sala do relay (ou, no modo degradado, não há conexão com ele). `err.peerId` diz qual. |
+| `CLOCK_SKEW` | Só em `relaywarning`: o relógio local difere 30 s ou mais do servidor relay. `err.offset` (ms) é a diferença; `err.corrected`, se `relay.syncClock` passou a contar pela hora do servidor. Um aviso por diferença: reconectar com o mesmo relógio não repete. |
 | `LISTENER` | Um listener seu lançou exceção (original em `err.cause`, evento em `err.event`). |
 | `WRTC_MISSING` | Node sem `@roamhq/wrtc`. |
 | `UNSUPPORTED` | Recurso indisponível no ambiente (ex.: `sendMedia` no Node). |

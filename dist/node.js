@@ -3283,6 +3283,7 @@ const DEFAULT_RELAY = Object.freeze({
   maxMessageSize: MAX_MESSAGE_SIZE,
   replayWindow: 6e4,
   seenTtl: 18e4,
+  syncClock: true,
   reconnect: Object.freeze({ min: 1e3, max: 3e4 })
 });
 const RELAY_JOIN_TIMEOUT = 1e4;
@@ -3316,6 +3317,7 @@ class RelayClient {
     this._pongTimer = null;
     this._joinedWaiters = [];
     this._joinedAt = 0;
+    this.now = () => Date.now();
     this.pingInterval = RELAY_PING_INTERVAL;
     this.pingTimeout = RELAY_PING_TIMEOUT;
     this.joinTimeout = RELAY_JOIN_TIMEOUT;
@@ -3453,6 +3455,7 @@ class RelayClient {
   }
   _sendJoin() {
     this.state = "joining";
+    this._joinSentAt = this.now();
     this.sendJson({ type: "join", v: RELAY_PROTOCOL_VERSION, room: this.room, peerId: this.core.id, token: this.token, ...this.opts.presence && { presence: true } });
   }
   _onMessage(data) {
@@ -3471,7 +3474,7 @@ class RelayClient {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
       case "joined":
-        if (this.state === "joining" && msg.peerId === this.core.id) this._joined(msg.limits);
+        if (this.state === "joining" && msg.peerId === this.core.id) this._joined(msg.limits, msg.now);
         return;
       case "presence":
         if (this.state === "joined" && this.opts.presence) this._onPresence(msg);
@@ -3491,7 +3494,9 @@ class RelayClient {
         debug$4("mensagem desconhecida do relay: %s", msg.type);
     }
   }
-  _joined(limits) {
+  _joined(limits, serverNow) {
+    const at = this.now();
+    const clock = Number.isFinite(serverNow) && this._joinSentAt ? { offset: Math.round(serverNow - (this._joinSentAt + at) / 2), rtt: at - this._joinSentAt } : null;
     clearTimeout(this._joinTimer);
     this._joinTimer = null;
     this.state = "joined";
@@ -3501,7 +3506,7 @@ class RelayClient {
     this._schedulePing();
     const newSocket = this._newSocket;
     this._newSocket = false;
-    if (this.onJoined) this.onJoined({ newSocket, limits: limits && typeof limits === "object" ? limits : null });
+    if (this.onJoined) this.onJoined({ newSocket, limits: limits && typeof limits === "object" ? limits : null, clock });
     if (this.onUp) this.onUp();
     this.core.emit("relayconnect", this.url);
     this._resolveWaiters();
@@ -3797,6 +3802,8 @@ const MAX_TOPICS = 64;
 const MAX_QUEUED = 1e3;
 const SIGNAL_RETRIES = 3;
 const SIGNAL_TTL = 3e4;
+const CLOCK_TOLERANCE = 1e3;
+const CLOCK_WARN = 3e4;
 class RelayMessaging {
   constructor(core, client) {
     this.core = core;
@@ -3813,11 +3820,15 @@ class RelayMessaging {
     this._outboundSignal = Promise.resolve();
     this._signals = /* @__PURE__ */ new Map();
     this.pacer = new RelayPacer();
-    this.now = () => Date.now();
+    this.now = () => client.now();
+    this.clockOffset = null;
+    this._clockApplied = 0;
+    this._clockWarned = null;
     client.onFrame = (u8) => this._enqueueInbound(u8);
     client.onServerError = (msg) => this._onServerError(msg);
-    client.onJoined = ({ newSocket, limits }) => {
+    client.onJoined = ({ newSocket, limits, clock }) => {
       if (newSocket) this.pacer.reset(limits);
+      if (clock) this._onClock(clock);
       this._resubscribe();
     };
     client.onSocketClosed = () => {
@@ -3827,6 +3838,31 @@ class RelayMessaging {
   }
   get opts() {
     return this.core.opts.relay;
+  }
+  // Hora usada no horário das mensagens e na janela contra repetição.
+  time() {
+    return this.now() + this._clockApplied;
+  }
+  // Com relay.syncClock (padrão), passa a contar a hora pelo servidor quando a
+  // diferença passa do ruído: um relógio local errado em mais que a janela faria
+  // os outros descartarem tudo o que mandamos, e nós tudo o que eles mandam.
+  // Confia no servidor: mentindo a hora, ele faria aceitar mensagens repetidas
+  // mais antigas que a janela (as que ele mesmo guardou).
+  _onClock({ offset }) {
+    this.clockOffset = offset;
+    const big = Math.abs(offset) > CLOCK_TOLERANCE;
+    this._clockApplied = this.opts.syncClock !== false && big ? offset : 0;
+    if (Math.abs(offset) < CLOCK_WARN) {
+      this._clockWarned = null;
+      return;
+    }
+    if (this._clockWarned !== null && Math.abs(offset - this._clockWarned) < CLOCK_WARN / 2) return;
+    this._clockWarned = offset;
+    const s = Math.round(offset / 1e3);
+    const err = new PeerlinkError("CLOCK_SKEW", `Local clock is ${Math.abs(s)} s ${s > 0 ? "behind" : "ahead of"} the relay server${this._clockApplied ? " (corrected)" : ""}`);
+    err.offset = offset;
+    err.corrected = this._clockApplied !== 0;
+    this.core.emit("relaywarning", err);
   }
   // ---- tópicos ----
   async _topicId(name) {
@@ -3934,7 +3970,7 @@ class RelayMessaging {
       throw relayFailed("Relay is not connected");
     }
     const build = async () => {
-      const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+      const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.time(), maxSize });
       check();
       return encodeClientFrame({ type, topic: target.topic, to: target.to, data });
     };
@@ -3966,7 +4002,7 @@ class RelayMessaging {
     } else {
       peers = this._meshPeers();
     }
-    const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.now(), maxSize });
+    const data = await packRelayData(cipher, { type, from: this.core.id, topic: target.topic, payload, ts: this.time(), maxSize });
     if (cipher !== this.core._relayCipher) throw relayFailed("Relay room changed");
     const frame = encodeServerFrame({ type, from: this.core.id, topic: target.topic, data });
     for (const peer of peers) peer.sendRaw(TYPES.RELAY, 0, 0, 0, frame);
@@ -4009,7 +4045,7 @@ class RelayMessaging {
     }
     const id = await this.core.opts.cryptoAdapter.sha256(f.data);
     const key = f.type + ":" + id;
-    const now2 = this.now();
+    const now2 = this.time();
     this._pruneSeen(now2);
     if (this.seen.has(key)) throw new Error("duplicate");
     const msg = await unpackRelayData(cipher, { type: f.type, from: f.from, topic: f.topic, data: f.data });
@@ -4494,6 +4530,7 @@ function validateRelayOptions(r, o) {
     throw new TypeError("relay.acceptConnections must be a boolean");
   }
   if (typeof r.presence !== "boolean") throw new TypeError("relay.presence must be a boolean");
+  if (typeof r.syncClock !== "boolean") throw new TypeError("relay.syncClock must be a boolean");
   if (!posInt(r.maxMessageSize) || r.maxMessageSize > MAX_MESSAGE_SIZE) {
     throw new RangeError(`relay.maxMessageSize must be an integer between 1 and ${MAX_MESSAGE_SIZE}`);
   }
@@ -4620,6 +4657,11 @@ let Peerlink$1 = class Peerlink extends Emitter {
   // true enquanto há um relay conectado e na sala.
   get relayConnected() {
     return !!this._relay && this._relay.connected;
+  }
+  // Hora do servidor relay menos a local, medida no último joined (ms; positiva: o
+  // relógio local está atrasado), ou null sem relay ou com um servidor que não informa a hora.
+  get relayClockOffset() {
+    return this._relayMsg ? this._relayMsg.clockOffset : null;
   }
   // Ids de quem está na sala do relay (cópia), com relay.presence ligado.
   get relayPeers() {

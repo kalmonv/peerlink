@@ -103,6 +103,15 @@ for (const [name, start] of Object.entries(servers)) {
       expect(await c.next(isErro('sem-sala'))).toMatchObject({ ref: 'sub' });
     });
 
+    test('joined carries the server time (now), for clients with a wrong clock', async () => {
+      const c = await client();
+      const antes = Date.now();
+      c.json({ type: 'join', v: RELAY_PROTOCOL_VERSION, room: 'a1'.repeat(20), peerId: id('7'), token: 'tok-7' });
+      const m = await c.next(isType('joined'));
+      expect(m.now).toBeGreaterThanOrEqual(antes);
+      expect(m.now).toBeLessThanOrEqual(Date.now());
+    });
+
     test('pub reaches everyone in the room except the sender, with from set by the server', async () => {
       const a = await joined(id('a'));
       const b = await joined(id('b'));
